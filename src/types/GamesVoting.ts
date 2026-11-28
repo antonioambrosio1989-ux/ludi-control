@@ -36,6 +36,7 @@ export type VotingCandidate = {
   label: string;
   description?: string;
   imageUrl?: string;
+  videoUrl?: string;
   playerId?: string;
   teamId?: string;
   teamName?: string;

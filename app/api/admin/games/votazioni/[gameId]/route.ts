@@ -13,6 +13,7 @@ import {
   listVotingPolls,
   resetVotingPoll,
   reorderVotingPolls,
+  finalizeBestOfMonthAward,
   updateBestOfMonthConfig,
   updateCeremonyAwardConfig,
   updateManOfTheMatchConfig,
@@ -182,6 +183,22 @@ export async function POST(
       return NextResponse.json({ success: true });
     }
 
+    if (action === "best-of-month-finalize") {
+      const awardKey = String(body.awardKey ?? "") as BestOfMonthAwardKey;
+      if (!( ["player_of_the_month", "goal_of_the_month", "save_of_the_month"] as string[]).includes(awardKey)) {
+        throw new Error("INVALID_AWARD");
+      }
+      await finalizeBestOfMonthAward(pollId, {
+        awardKey,
+        resolvedPublicWinnerCandidateId: body.resolvedPublicWinnerCandidateId === undefined
+          ? undefined : String(body.resolvedPublicWinnerCandidateId),
+        refereeCandidateId: String(body.refereeCandidateId ?? ""),
+        organizer1CandidateId: String(body.organizer1CandidateId ?? ""),
+        organizer2CandidateId: String(body.organizer2CandidateId ?? ""),
+      });
+      return NextResponse.json({ success: true });
+    }
+
     if (action === "reset") {
       await resetVotingPoll(pollId);
       return NextResponse.json({ success: true });
@@ -223,6 +240,13 @@ function apiError(error: unknown) {
     INCOMPLETE_CANDIDATE_LIST: "Il file deve contenere tutti i giocatori esportati.",
     BUILD_XI_ONLY: "Questa operazione è disponibile soltanto per una votazione BUILD XI.",
     INVALID_MONTH: "Seleziona il mese della votazione.",
+    INVALID_AWARD: "Categoria premio non valida.",
+    INVALID_BEST_OF_MONTH_SELECTION: "Seleziona un candidato valido per ogni voto interno.",
+    BEST_OF_MONTH_NOT_CLOSED: "Chiudi la votazione prima di finalizzare i premi.",
+    BEST_OF_MONTH_ALREADY_FINALIZED: "Questo premio Ã¨ giÃ  stato finalizzato.",
+    BEST_OF_MONTH_NO_PUBLIC_RESULT: "Il premio non ha ancora ricevuto voti pubblici.",
+    BEST_OF_MONTH_POLL_TIE_REQUIRES_WINNER: "Risolvi la paritÃ  del voto pubblico scegliendo uno dei primi classificati.",
+    BEST_OF_MONTH_PLAYER_REQUIRED: "Impossibile identificare univocamente il profilo del vincitore.",
     INVALID_VOTING_WINDOW: "Imposta una data e un orario di apertura validi.",
     MATCH_NOT_FOUND: "Partita non trovata tra le competizioni in corso.",
     MATCH_ALREADY_STARTED: "La partita selezionata è già iniziata.",

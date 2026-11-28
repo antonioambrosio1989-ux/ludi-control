@@ -498,8 +498,7 @@ export async function listBestOfMonthPlayerOptions(
           document.data();
 
         if (
-          seasonPlayer.status ===
-          "withdrawn"
+          ["withdrawn", "inactive", "transferred"].includes(String(seasonPlayer.status))
         ) {
           return [];
         }

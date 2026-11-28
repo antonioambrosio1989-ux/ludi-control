@@ -394,6 +394,15 @@ export const ourFileRouter = {
    * ==========================================================
    */
 
+  bestOfTheMonthVideoUploader: uploadThing({ video: { maxFileSize: "128MB", maxFileCount: 1 } })
+    .middleware(async ({ req }) => {
+      const admin = await requireUploadThingAdmin(req);
+      return { uploadedBy: admin.uid, category: "best-of-the-month-video" };
+    })
+    .onUploadComplete(async ({ file, metadata }) => {
+      return trackCompletedUpload({ file, source: "best-of-the-month-video", uploadedBy: metadata.uploadedBy });
+    }),
+
   bestOfTheMonthImageUploader:
     uploadThing({
       image: {

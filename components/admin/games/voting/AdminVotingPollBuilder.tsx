@@ -22,6 +22,8 @@ import { useRouter } from "next/navigation";
 
 import AppShell from "@/components/ui/AppShell";
 import ScorePredictionPosterUploader from "./ScorePredictionPosterUploader";
+import BestOfMonthCandidateBuilder from "./BestOfMonthCandidateBuilder";
+import BestOfMonthFinalizationPanel from "./BestOfMonthFinalizationPanel";
 import { useAuth } from "@/src/hooks/useAuth";
 import {
   BEST_OF_MONTH_AWARD_LABELS,
@@ -41,6 +43,7 @@ type Preview = {
   poll: GamesVotingPoll;
   candidates: BuildXiCandidate[];
   matchOptions: VotingMatchOption[];
+  bestOfMonthPlayerOptions?: VotingCandidate[];
   results: VotingAdminResults;
 };
 
@@ -352,6 +355,23 @@ export default function AdminVotingPollBuilder({
     );
   }
 
+  async function finalizeMonthlyAward(input: {
+    awardKey: BestOfMonthAwardKey;
+    resolvedPublicWinnerCandidateId?: string;
+    refereeCandidateId: string;
+    organizer1CandidateId: string;
+    organizer2CandidateId: string;
+  }) {
+    const confirmed = window.confirm(
+      `Finalizzare ${BEST_OF_MONTH_AWARD_LABELS[input.awardKey]}? La decisione verrÃ  registrata anche nel profilo del vincitore e non sarÃ  modificabile da questa schermata.`,
+    );
+    if (!confirmed) return;
+    await run(
+      () => postAction({ action: "best-of-month-finalize", ...input }),
+      "Premio finalizzato e riconoscimento registrato nel profilo giocatore.",
+    );
+  }
+
   async function downloadTemplate() {
     await run(async () => {
       const response = await request(
@@ -387,7 +407,7 @@ export default function AdminVotingPollBuilder({
         opensAtMs,
         awards: monthlyAwards,
       }),
-      "Best Of The Month salvato. La chiusura è impostata automaticamente a 5 giorni dall'apertura.",
+      "Best Of The Month salvato. Chiusura automatica dopo 3 giorni.",
     );
   }
 
@@ -509,6 +529,7 @@ export default function AdminVotingPollBuilder({
             monthKey={monthKey}
             opensAtLocal={opensAtLocal}
             awards={monthlyAwards}
+            playerOptions={preview.bestOfMonthPlayerOptions ?? []}
             disabled={busy || !["setup", "ready"].includes(poll.status)}
             onMonthChange={setMonthKey}
             onOpensChange={setOpensAtLocal}
@@ -570,6 +591,13 @@ export default function AdminVotingPollBuilder({
           status={poll.status}
           busy={busy}
           onSetStatus={(status) => void setStatus(status)}
+        />
+
+        <BestOfMonthFinalizationPanel
+          poll={poll}
+          results={preview.results.awards}
+          busy={busy}
+          onFinalize={(input) => void finalizeMonthlyAward(input)}
         />
 
         <ResultsPanel
@@ -655,6 +683,7 @@ function BestOfMonthBuilder({
   monthKey,
   opensAtLocal,
   awards,
+  playerOptions,
   disabled,
   onMonthChange,
   onOpensChange,
@@ -666,6 +695,7 @@ function BestOfMonthBuilder({
   monthKey: string;
   opensAtLocal: string;
   awards: Record<BestOfMonthAwardKey, VotingCandidate[]>;
+  playerOptions: VotingCandidate[];
   disabled: boolean;
   onMonthChange: (value: string) => void;
   onOpensChange: (value: string) => void;
@@ -673,7 +703,7 @@ function BestOfMonthBuilder({
   onSave: () => void;
 }) {
   const closesAt = opensAtLocal
-    ? new Date(new Date(opensAtLocal).getTime() + 5 * 24 * 60 * 60 * 1000)
+    ? new Date(new Date(opensAtLocal).getTime() + 3 * 24 * 60 * 60 * 1000)
     : null;
   return (
     <Panel title="Best Of The Month">
@@ -686,21 +716,12 @@ function BestOfMonthBuilder({
         </Field>
       </div>
       <div className="mt-3 rounded-[14px] bg-blue-50 px-4 py-3 text-xs font-bold text-blue-800">
-        Chiusura automatica: {closesAt ? closesAt.toLocaleString("it-IT") : "5 giorni dopo l'apertura"}
+        Chiusura automatica: {closesAt ? closesAt.toLocaleString("it-IT") : "3 giorni dopo l'apertura"}
       </div>
 
-      <div className="mt-5 space-y-5">
-        {BEST_OF_MONTH_KEYS.map((key) => (
-          <div key={key} className="rounded-[18px] bg-[#F5F5F2] p-4">
-            <h3 className="font-black uppercase text-[#06142E]">{BEST_OF_MONTH_AWARD_LABELS[key]}</h3>
-            <CandidateEditor
-              candidates={awards[key]}
-              disabled={disabled}
-              onChange={(next) => onAwardsChange({ ...awards, [key]: next })}
-            />
-            <ShareLink gameId={gameId} pollId={pollId} awardKey={key} />
-          </div>
-        ))}
+      <BestOfMonthCandidateBuilder awards={awards} options={playerOptions} disabled={disabled} onChange={onAwardsChange} />
+      <div className="mt-2 grid gap-2 sm:grid-cols-3">
+        {BEST_OF_MONTH_KEYS.map((key) => <ShareLink key={key} gameId={gameId} pollId={pollId} awardKey={key} />)}
       </div>
 
       <SaveButton disabled={disabled} onClick={onSave}>Salva mese e candidati</SaveButton>

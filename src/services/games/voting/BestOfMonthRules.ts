@@ -79,10 +79,10 @@ export function isBestOfMonthConfigReady(
     (
       key,
     ) =>
-      isBestOfMonthAwardReady(
-        awards[
-          key
-        ],
+      isBestOfMonthAwardReady(awards[key]) &&
+      awards[key].candidates.every((candidate) =>
+        Boolean(candidate.playerId?.trim() && candidate.teamId?.trim()) &&
+        Boolean((key === "player_of_the_month" ? candidate.imageUrl : candidate.videoUrl)?.trim())
       ),
   );
 }

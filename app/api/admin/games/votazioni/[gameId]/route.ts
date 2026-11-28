@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
+import { listBestOfMonthMonthlySuggestions } from "@/src/server/games/voting/BestOfMonthMonthlyRanking";
 import {
   changeVotingStatus,
   createBuildXiWorkbook,
@@ -39,6 +40,13 @@ export async function GET(
     const pollId = request.nextUrl.searchParams.get("pollId");
     const matchId = request.nextUrl.searchParams.get("matchId");
     const players = request.nextUrl.searchParams.get("players");
+    if (request.nextUrl.searchParams.get("monthSuggestions") === "1") {
+      if (!pollId) throw new Error("VOTING_NOT_FOUND");
+      await assertPollBelongsToGame(pollId, gameId);
+      const poll = await getVotingPoll(pollId);
+      const monthKey = String(request.nextUrl.searchParams.get("monthKey") ?? "");
+      return NextResponse.json({ suggestions: await listBestOfMonthMonthlySuggestions(poll, monthKey) }, { headers: { "Cache-Control": "no-store" } });
+    }
 
     if (matchId && (players === "lineup" || players === "roster")) {
       return NextResponse.json(

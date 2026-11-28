@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2, Upload } from "lucide-react";
 import { useFirebaseIdToken } from "@/src/hooks/useFirebaseIdToken";
 import { useUploadThing } from "@/src/utils/uploadthing";
@@ -40,12 +40,15 @@ async function checkFourByFive(file: File, kind: "image" | "video") {
 }
 
 export default function BestOfMonthCandidateBuilder({
-  awards, options, disabled, onChange,
+  awards, options, disabled, onChange, gameId, pollId, monthKey,
 }: {
   awards: Record<BestOfMonthAwardKey, VotingCandidate[]>;
   options: VotingCandidate[];
   disabled: boolean;
   onChange: (value: Record<BestOfMonthAwardKey, VotingCandidate[]>) => void;
+  gameId: string;
+  pollId: string;
+  monthKey: string;
 }) {
   const { idToken } = useFirebaseIdToken();
   const [uploading, setUploading] = useState<string | null>(null);
@@ -53,6 +56,52 @@ export default function BestOfMonthCandidateBuilder({
   const headers = (): Record<string, string> => idToken ? { Authorization: `Bearer ${idToken}` } : {};
   const photoUpload = useUploadThing("bestOfTheMonthImageUploader", { headers });
   const videoUpload = useUploadThing("bestOfTheMonthVideoUploader", { headers });
+
+  type MonthlySuggestion = {
+    playerId: string; label: string; teamId: string; teamName: string;
+    appearances: number; teamMatches: number; ratedMatches: number; averageVote: number;
+  };
+  const [suggestions, setSuggestions] = useState<MonthlySuggestion[]>([]);
+  const [suggestionsMonth, setSuggestionsMonth] = useState("");
+  const [suggestionsLoading, setSuggestionsLoading] = useState(false);
+  const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey) || !idToken) return;
+    const controller = new AbortController();
+    let active = true;
+    const load = async () => {
+      setSuggestionsLoading(true);
+      setSuggestionsError(null);
+      setSuggestions([]);
+      try {
+        const query = new URLSearchParams({ monthSuggestions: "1", pollId, monthKey });
+        const response = await fetch(
+          `/api/admin/games/votazioni/${encodeURIComponent(gameId)}?${query}`,
+          { headers: { Authorization: `Bearer ${idToken}` }, signal: controller.signal },
+        );
+        const data = await response.json() as { suggestions?: MonthlySuggestion[]; error?: string };
+        if (!response.ok) throw new Error(data.error || "Calcolo suggerimenti non riuscito.");
+        if (active) { setSuggestions(data.suggestions ?? []); setSuggestionsMonth(monthKey); }
+      } catch (reason) {
+        if (active) setSuggestionsError(reason instanceof Error ? reason.message : "Errore nel calcolo.");
+      } finally {
+        if (active) setSuggestionsLoading(false);
+      }
+    };
+    void load();
+    return () => { active = false; controller.abort(); };
+  }, [gameId, pollId, monthKey, idToken, refresh]);
+
+  function addMonthlySuggestion(suggestion: MonthlySuggestion) {
+    const existing = awards.player_of_the_month.some(candidate => candidate.playerId === suggestion.playerId || candidate.id === suggestion.playerId);
+    if (existing || disabled) return;
+    setCandidates("player_of_the_month", [
+      ...awards.player_of_the_month,
+      { id: suggestion.playerId, playerId: suggestion.playerId, label: suggestion.label,
+        teamId: suggestion.teamId, teamName: suggestion.teamName },
+    ]);
+  }
 
   const teams = useMemo(() => {
     const map = new Map<string, string>();
@@ -91,6 +140,37 @@ export default function BestOfMonthCandidateBuilder({
   return (
     <div className="mt-5 space-y-5">
       {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-xs font-bold text-red-700">{error}</p>}
+      <section className="rounded-[18px] border border-[#06142E]/10 bg-white p-4">
+        <div className="flex items-start justify-between gap-3">
+          <div>
+            <h3 className="text-sm font-black uppercase text-[#06142E]">I 6 migliori del mese</h3>
+            <p className="mt-1 text-xs text-[#06142E]/60">Media voto dei tabellini pubblicati · Minimo 50% di presenze rispetto alle partite della squadra nel mese.</p>
+          </div>
+          <button type="button" className="rounded-lg border border-[#06142E]/20 px-3 py-2 text-[10px] font-black uppercase text-[#06142E]" disabled={suggestionsLoading || !monthKey} onClick={() => setRefresh(value => value + 1)}>Aggiorna</button>
+        </div>
+        {!monthKey ? <p className="mt-3 text-xs text-[#06142E]/50">Seleziona prima il mese.</p> : null}
+        {suggestionsLoading ? <p className="mt-3 text-xs text-[#06142E]/50">Calcolo della classifica mensile...</p> : null}
+        {suggestionsError ? <p role="alert" className="mt-3 text-xs font-bold text-red-700">{suggestionsError}</p> : null}
+        {!suggestionsLoading && !suggestionsError && monthKey && (suggestionsMonth === monthKey && suggestions.length === 0) ? <p className="mt-3 text-xs text-[#06142E]/50">Nessun giocatore con presenze e voti sufficienti per questo mese.</p> : null}
+        <div className="mt-3 space-y-2">
+          {(suggestionsMonth === monthKey ? suggestions : []).map((suggestion, index) => {
+            const selected = awards.player_of_the_month.some(candidate => candidate.playerId === suggestion.playerId || candidate.id === suggestion.playerId);
+            return (
+              <div key={`${suggestion.teamId}-${suggestion.playerId}`} className="flex items-center gap-2 rounded-xl bg-[#F5F5F2] px-3 py-2">
+                <span className="w-5 shrink-0 text-xs font-black text-[#06142E]/50">{index + 1}°</span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-xs font-black text-[#06142E]">{suggestion.label}</p>
+                  <p className="text-[10px] text-[#06142E]/55">{suggestion.teamName} · {suggestion.appearances}/{suggestion.teamMatches} presenze · {suggestion.ratedMatches} voti</p>
+                </div>
+                <span className="text-sm font-black tabular-nums text-[#06142E]">{suggestion.averageVote.toFixed(2).replace(".", ",")}</span>
+                <button type="button" className="rounded-lg bg-[#06142E] px-2 py-2 text-[10px] font-bold text-white disabled:opacity-40" disabled={selected || disabled} onClick={() => addMonthlySuggestion(suggestion)}>{selected ? "Presente" : "Aggiungi"}</button>
+              </div>
+            );
+          })}
+        </div>
+        <p className="mt-3 text-[10px] text-[#06142E]/50">I suggerimenti non modificano le nomination finché non premi Aggiungi. La foto 4:5 andrà caricata nel candidato.</p>
+      </section>
+
       {AWARDS.map((key) => {
         const kind = key === "player_of_the_month" ? "image" : "video";
         return (

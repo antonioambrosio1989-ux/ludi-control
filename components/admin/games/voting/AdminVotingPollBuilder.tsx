@@ -719,7 +719,7 @@ function BestOfMonthBuilder({
         Chiusura automatica: {closesAt ? closesAt.toLocaleString("it-IT") : "3 giorni dopo l'apertura"}
       </div>
 
-      <BestOfMonthCandidateBuilder awards={awards} options={playerOptions} disabled={disabled} onChange={onAwardsChange} />
+      <BestOfMonthCandidateBuilder awards={awards} options={playerOptions} disabled={disabled} onChange={onAwardsChange} gameId={gameId} pollId={pollId} monthKey={monthKey} />
       <div className="mt-2 grid gap-2 sm:grid-cols-3">
         {BEST_OF_MONTH_KEYS.map((key) => <ShareLink key={key} gameId={gameId} pollId={pollId} awardKey={key} />)}
       </div>

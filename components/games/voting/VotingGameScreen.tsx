@@ -1,11 +1,12 @@
 "use client";
 /* eslint-disable react-hooks/set-state-in-effect, @next/next/no-img-element */
 
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Check,
   ChevronDown,
   ChevronLeft,
+  ChevronRight,
   ChevronUp,
   Clock3,
   Copy,
@@ -791,18 +792,28 @@ function BestOfMonthRuntime({
     const locked = isBestAwardLocked(runtime, activeAwardKey) || runtime.poll.status !== "published";
     return (
       <RuntimeShell poll={runtime.poll} demoMode={demoMode} onBack={onBack} error={error} eyebrow={config.monthLabel}>
-        <h2 className="mt-4 text-2xl font-black uppercase text-[#06142E]">{award.title}</h2>
-        <p className="mt-1 text-sm font-bold text-[#06142E]/45">Scegli un solo candidato.</p>
+        <h2 className="mt-4 scroll-mt-28 text-2xl font-black uppercase text-[#06142E]">{award.title}</h2>
+        <p className="mt-1 text-sm font-bold text-[#06142E]/45">Scorri le foto o i video, poi scegli un solo nome.</p>
         {locked && isBestAwardLocked(runtime, activeAwardKey) ? <LockedMessage demoMode={demoMode} /> : null}
-        <div className="mt-5 space-y-3">
+        <BestOfMonthMediaSlider
+          key={activeAwardKey}
+          awardKey={activeAwardKey}
+          candidates={award.candidates}
+          selectedId={selections[activeAwardKey]}
+        />
+        <h3 className="mt-6 text-sm font-black uppercase text-[#06142E]">Chi vuoi votare?</h3>
+        <div className="mt-3 space-y-2">
           {award.candidates.map((candidate) => (
-            <CandidateCard
+            <button
               key={candidate.id}
-              candidate={candidate}
-              selected={selections[activeAwardKey] === candidate.id}
+              type="button"
               disabled={locked}
               onClick={() => onSelect(activeAwardKey, candidate.id)}
-            />
+              className={`flex min-h-12 w-full items-center justify-between gap-3 rounded-[14px] border px-4 py-3 text-left text-xs font-black uppercase ${selections[activeAwardKey] === candidate.id ? "border-[#0B5FFF] bg-[#0B5FFF]/[0.07] text-[#06142E]" : "border-[#06142E]/10 bg-[#F5F5F2] text-[#06142E]"} disabled:opacity-70`}
+            >
+              <span>{candidate.label}</span>
+              <span className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full border-2 ${selections[activeAwardKey] === candidate.id ? "border-[#0B5FFF] bg-[#0B5FFF] text-white" : "border-[#06142E]/20 bg-white text-transparent"}`}><Check size={14}/></span>
+            </button>
           ))}
         </div>
         {!locked ? (
@@ -868,6 +879,21 @@ function BestOfMonthRuntime({
                           : "Non aperto"}
                 </span>
               </div>
+
+                <div className="mt-4 grid grid-cols-2 gap-3">
+                  {config.awards[key].candidates.slice(0, 4).map((candidate) => (
+                    <div key={candidate.id} className="min-w-0">
+                      <div className="aspect-[4/5] overflow-hidden rounded-[12px] bg-white/10">
+                        {candidate.imageUrl ? (
+                          <img src={candidate.imageUrl} alt={`Anteprima di ${candidate.label}`} loading="lazy" className="h-full w-full object-cover" />
+                        ) : (
+                          <div className="flex h-full items-center justify-center px-2 text-center text-[10px] font-bold text-white/55">{key === "player_of_the_month" ? "Foto non caricata" : "Copertina non caricata"}</div>
+                        )}
+                      </div>
+                      <p className="mt-1.5 truncate text-[11px] font-black uppercase text-white">{candidate.label}</p>
+                    </div>
+                  ))}
+                </div>
               {winner ? (
                 <div className="mt-4 flex items-center gap-3 rounded-[14px] bg-white/[0.10] p-3">
                   <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full bg-white">
@@ -934,6 +960,116 @@ function BestOfMonthRuntime({
         })}
       </div>
     </RuntimeShell>
+  );
+}
+
+
+/** Galleria BOTM. Una sola slide attiva, video in autoplay silenzioso e pausa al cambio. */
+function BestOfMonthMediaSlider({
+  awardKey,
+  candidates,
+  selectedId,
+}: {
+  awardKey: BestOfMonthAwardKey;
+  candidates: VotingCandidate[];
+  selectedId?: string;
+}) {
+  const [activeIndex, setActiveIndex] = useState(0);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const sliderRef = useRef<HTMLElement | null>(null);
+  const lastSelectedId = useRef(selectedId);
+  const touchX = useRef<number | null>(null);
+  const active = candidates[activeIndex];
+  const videoMode = awardKey !== "player_of_the_month";
+  const mediaUrl = videoMode ? active?.videoUrl : active?.imageUrl;
+
+  // Una nuova scelta porta alla relativa slide, senza trasformare la navigazione in un voto.
+  // Il ritorno alla galleria avviene solo dopo un cambio di nominativo (non all'apertura).
+  useEffect(() => {
+    const changed = lastSelectedId.current !== selectedId;
+    lastSelectedId.current = selectedId;
+    if (!selectedId) return;
+    const index = candidates.findIndex((candidate) => candidate.id === selectedId);
+    if (index < 0) return;
+    setActiveIndex(index);
+    if (changed) {
+      sliderRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, [selectedId, candidates]);
+
+  const navigate = (next: number) => {
+    if (candidates.length === 0) return;
+    if (videoRef.current) {
+      videoRef.current.pause();
+      videoRef.current.currentTime = 0;
+    }
+    setActiveIndex((next + candidates.length) % candidates.length);
+  };
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || !videoMode) return;
+    video.muted = true;
+    video.currentTime = 0;
+    void video.play().catch(() => {
+      // Autoplay puo essere bloccato dal browser: restano disponibili i controlli.
+    });
+    return () => { video.pause(); };
+  }, [activeIndex, videoMode, mediaUrl]);
+
+  useEffect(() => {
+    const pauseOnHidden = () => {
+      if (document.hidden) videoRef.current?.pause();
+      else if (videoRef.current) void videoRef.current.play().catch(() => {});
+    };
+    document.addEventListener("visibilitychange", pauseOnHidden);
+    return () => document.removeEventListener("visibilitychange", pauseOnHidden);
+  }, []);
+
+  if (!active) return <p className="mt-4 text-sm text-[#06142E]/50">Nessun candidato disponibile.</p>;
+
+  return (
+    <section ref={sliderRef} className="mt-5 scroll-mt-28" aria-label="Galleria dei candidati">
+      <div
+        className="relative mx-auto max-w-[420px] overflow-hidden rounded-[20px] bg-[#06142E]"
+        onTouchStart={(event) => {touchX.current = event.touches[0]?.clientX ?? null;}}
+        onTouchEnd={(event) => {
+          const start = touchX.current;
+          touchX.current = null;
+          const end = event.changedTouches[0]?.clientX;
+          if (start === null || end === undefined || Math.abs(end - start) < 45) return;
+          navigate(activeIndex + (end < start ? 1 : -1));
+        }}
+      >
+        <div className="aspect-[4/5] w-full">
+          {mediaUrl ? videoMode ? (
+            <video key={active.id} ref={videoRef} src={mediaUrl} autoPlay muted loop playsInline controls preload="metadata" aria-label={`Video di ${active.label}`} className="h-full w-full object-contain" />
+          ) : (
+            <img src={mediaUrl} alt={`Foto di ${active.label}`} className="h-full w-full object-contain" />
+          ) : (
+            <div className="flex h-full w-full items-center justify-center px-6 text-center text-sm font-bold text-white/60">{videoMode ? "Video non caricato" : "Foto non caricata"}</div>
+          )}
+        </div>
+        {candidates.length > 1 ? <>
+          <button type="button" aria-label="Candidato precedente" onClick={() => navigate(activeIndex - 1)} className="absolute left-2 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/50 text-white"><ChevronLeft size={22}/></button>
+          <button type="button" aria-label="Candidato successivo" onClick={() => navigate(activeIndex + 1)} className="absolute right-2 top-1/2 z-10 flex h-10 w-10 -translate-y-1/2 items-center justify-center rounded-full bg-black/50 text-white"><ChevronRight size={22}/></button>
+        </> : null}
+      </div>
+      <div className="mx-auto mt-3 flex max-w-[420px] items-center justify-between gap-3">
+        <p className="min-w-0 flex-1 truncate text-sm font-black uppercase text-[#06142E]">{active.label}</p>
+        <p className="text-xs font-bold tabular-nums text-[#06142E]/45">{activeIndex + 1} / {candidates.length}</p>
+      </div>
+      <div className="mt-3 flex justify-center gap-2" aria-label="Seleziona slide">
+        {candidates.map((candidate, index) => (
+          <button key={candidate.id} type="button" aria-label={`Mostra ${candidate.label}`} aria-current={index === activeIndex ? "true" : undefined} onClick={() => navigate(index)} className={`h-2 rounded-full transition-all ${index === activeIndex ? "w-7 bg-[#0B5FFF]" : "w-2 bg-[#06142E]/20"}`}/>
+        ))}
+      </div>
+      <p className="mt-2 text-center text-[11px] font-bold text-[#06142E]/50">
+        {selectedId
+          ? `Voto selezionato: ${candidates.find((candidate) => candidate.id === selectedId)?.label ?? ""}. Scorrere le slide non modifica il voto.`
+          : "Scorrere le slide non seleziona alcun voto."}
+      </p>
+    </section>
   );
 }
 

@@ -664,6 +664,11 @@ function readCandidateArray(
                   ),
               }
             : {}),
+          ...(record.videoUrl
+            ? {
+                videoUrl: String(record.videoUrl),
+              }
+            : {}),
           ...(record.playerId
             ? {
                 playerId:

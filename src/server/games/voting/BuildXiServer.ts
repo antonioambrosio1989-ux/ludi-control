@@ -115,7 +115,7 @@ const POLLS = "gamesVotingPolls";
 /* Nome storico mantenuto per non perdere le submission BUILD XI esistenti. */
 const SUBMISSIONS = "gamesBuildXiSubmissions";
 const ELIGIBILITY_RATE = 0.6;
-const FIVE_DAYS_MS = 5 * 24 * 60 * 60 * 1000;
+const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000; // LUDI BOTM 72H MEDIA V1
 type PlainDoc = { id: string; data: Record<string, unknown> };
 
 type CompetitionIdentity = {
@@ -348,7 +348,7 @@ export async function updateBestOfMonthConfig(
   if (!/^\d{4}-\d{2}$/.test(monthKey)) throw new Error("INVALID_MONTH");
   const opensAtMs = Number(input.opensAtMs);
   if (!Number.isFinite(opensAtMs) || opensAtMs <= 0) throw new Error("INVALID_VOTING_WINDOW");
-  const closesAtMs = opensAtMs + FIVE_DAYS_MS;
+  const closesAtMs = opensAtMs + THREE_DAYS_MS;
 
   const awards = Object.fromEntries(
     BEST_OF_MONTH_KEYS.map((key) => [
@@ -3764,6 +3764,7 @@ function normalizeCandidates(input: VotingCandidate[], minimum: number): VotingC
       label,
       ...(candidate.description?.trim() ? { description: candidate.description.trim() } : {}),
       ...(candidate.imageUrl?.trim() ? { imageUrl: candidate.imageUrl.trim() } : {}),
+      ...(candidate.videoUrl?.trim() ? { videoUrl: candidate.videoUrl.trim() } : {}),
       ...(candidate.playerId?.trim() ? { playerId: candidate.playerId.trim() } : {}),
       ...(candidate.teamId?.trim() ? { teamId: candidate.teamId.trim() } : {}),
       ...(candidate.teamName?.trim() ? { teamName: candidate.teamName.trim() } : {}),

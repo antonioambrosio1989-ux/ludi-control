@@ -10,14 +10,12 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:rules:vitest": "vitest run --config vitest.rules.config.mts",
-    "test:rules": "firebase emulators:exec --only firestore --project demo-ludi-os-rules \"npm run test:rules:vitest\"",
-    "migrate:match-report-season-ids": "node scripts/backfill-match-report-season-ids.mjs"
+    "test:rules": "firebase emulators:exec --only firestore --project demo-ludi-os-rules \"npm run test:rules:vitest\""
   },
   "dependencies": {
     "@uploadthing/react": "^7.3.3",
     "firebase": "^12.16.0",
     "firebase-admin": "^14.3.0",
-    "html-to-image": "^1.11.13",
     "lucide-react": "^1.25.0",
     "mammoth": "^1.12.1",
     "next": "^16.3.3",

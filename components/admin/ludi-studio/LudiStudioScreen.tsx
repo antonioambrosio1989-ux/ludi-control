@@ -845,12 +845,35 @@ export default function LudiStudioScreen() {
     [matches, todayKey],
   );
 
+  // LUDI_SCORE_PREDICTION_UPCOMING_ONLY_V1
+  // Le date e gli orari dei match sono locali al torneo (Italia).
+  // Nessun match con tabellino e nessun match già iniziato è pronosticabile.
+  const scorePredictionMatches = useMemo(() => {
+    const now = new Date();
+    const dateKey = localDateKey(now);
+    const timeKey = [now.getHours(), now.getMinutes()]
+      .map((value) => String(value).padStart(2, "0"))
+      .join(":");
+    return matches
+      .filter((match) => {
+        if (reportsByMatchId.has(String(match.id))) return false;
+        return match.date > dateKey ||
+          (match.date === dateKey && match.time > timeKey);
+      })
+      .slice()
+      .sort((first, second) =>
+        (first.date + "|" + first.time).localeCompare(second.date + "|" + second.time),
+      );
+  }, [matches, reportsByMatchId]);
+
   const selectableMatches =
     templateType === "matchday"
       ? todayMatches
       : templateType === "match_report"
         ? publishedReportMatches
-        : matches;
+        : templateType === "score_prediction"
+          ? scorePredictionMatches
+          : matches;
 
   const selectedMatchId =
     selectableMatches.some(
@@ -2104,7 +2127,7 @@ export default function LudiStudioScreen() {
                     <MatchSelect
                       label="Partita"
                       value={selectedMatchId}
-                      matches={matches}
+                      matches={templateType === "score_prediction" ? scorePredictionMatches : matches}
                       onChange={setSelectedMatchId}
                       toSvgMatch={toSvgMatch}
                     />

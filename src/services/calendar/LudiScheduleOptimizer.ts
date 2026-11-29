@@ -149,6 +149,10 @@ export function optimizeLudiSchedule(input: Input): OptimizedCalendar {
   let visited = 0;
   let searchTruncated = false;
   let winner: Candidate[] = [];
+  // Il riposo e una scelta obbligatoria e indipendente dagli slot disponibili.
+  // Anche una giornata parziale deve avere esattamente un RIPOSO idoneo.
+  let candidateBye: string | undefined;
+  let winnerBye: string | undefined;
   let winnerScore = -1;
   let winnerTie = Number.POSITIVE_INFINITY;
 
@@ -204,6 +208,7 @@ export function optimizeLudiSchedule(input: Input): OptimizedCalendar {
       (assigned.length === winner.length &&
         (score > winnerScore || (score === winnerScore && tie < winnerTie)))) {
       winner = assigned.slice();
+      winnerBye = candidateBye;
       winnerScore = score;
       winnerTie = tie;
     }
@@ -254,15 +259,19 @@ export function optimizeLudiSchedule(input: Input): OptimizedCalendar {
 
   if (target > 0) {
     if (teamIds.length % 2 === 1) {
+      // Scegliamo prima il RIPOSO solo tra chi ne ha diritto. Poi ricerchiamo
+      // gli incontri sui rimanenti: se gli slot non bastano, possono restare
+      // partite DA INCASTRARE, ma nessun riposo irregolare.
       for (const bye of eligibleByeTeams.slice().sort((a,b) => hash(a,salt) - hash(b,salt))) {
         if (searchTruncated || winner.length === target) break;
-        search(teamIds.filter(t => t !== bye), [], false);
+        candidateBye = bye;
+        search(teamIds.filter(t => t !== bye), [], true);
       }
     } else {
       search(teamIds, [], false);
-    }
-    if (winner.length < target && !searchTruncated) {
-      search(teamIds, [], true);
+      if (winner.length < target && !searchTruncated) {
+        search(teamIds, [], true);
+      }
     }
   }
   const output = winner.map((item, index) => {
@@ -276,20 +285,16 @@ export function optimizeLudiSchedule(input: Input): OptimizedCalendar {
       awayTeamId: home === item.first ? item.second : item.first,
     };
   }).sort((a, b) => `${a.date}|${a.time}`.localeCompare(`${b.date}|${b.time}`));
-  // A giornata completa e numero dispari, esplicitiamo il riposo nel calendario.
-  // Una gara fittizia non prenota nessun giorno/orario del centro sportivo.
-  if (teamIds.length % 2 === 1 && winner.length === target) {
-    const participants = new Set(output.flatMap((match) => [match.homeTeamId, match.awayTeamId]));
-    const idle = teamIds.filter((team) => !participants.has(team));
-    if (idle.length === 1 && eligibleByeTeams.includes(idle[0])) {
-      output.push({
-        id: `generated-bye-${targetMatchweek}-${idle[0]}`,
-        date: weekStart,
-        time: "00:00",
-        homeTeamId: idle[0],
-        awayTeamId: LUDI_BYE_TEAM_ID,
-      });
-    }
+  // Il RIPOSO viene registrato anche in una giornata con gare da incastrare.
+  // Non occupa alcuno slot del centro sportivo e non sostituisce una gara vera.
+  if (teamIds.length % 2 === 1 && winnerBye && eligibleByeTeams.includes(winnerBye)) {
+    output.push({
+      id: `generated-bye-${targetMatchweek}-${winnerBye}`,
+      date: weekStart,
+      time: "00:00",
+      homeTeamId: winnerBye,
+      awayTeamId: LUDI_BYE_TEAM_ID,
+    });
   }
   return Object.assign(output, { searchTruncated });
 }

@@ -41,8 +41,8 @@ describe("RIPOSO — squadra virtuale e riposi distribuiti", () => {
     const teams = ["A", "B", "C", "D", "E"];
     const availability = { A: ["0|20:30"], B: ["0|20:30"], C: [], D: [], E: [] };
     const result = optimizeLudiSchedule({ teamIds: teams, matches: [], availability, weekStart: monday, targetMatchweek: 1, salt: 1 });
-    expect(result).toHaveLength(1);
-    expect(result.some((match) => match.awayTeamId === LUDI_BYE_TEAM_ID)).toBe(false);
+    expect(result.filter((match) => match.awayTeamId !== LUDI_BYE_TEAM_ID)).toHaveLength(1);
+    expect(result.filter((match) => match.awayTeamId === LUDI_BYE_TEAM_ID)).toHaveLength(1);
   });
 
   it("Squadre pari: nessuna pseudo-partita", () => {

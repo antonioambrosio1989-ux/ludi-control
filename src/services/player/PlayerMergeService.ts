@@ -69,6 +69,17 @@ export class PlayerMergeService {
   }: MergePlayerProfilesInput): Promise<
     MergePlayerProfilesResult
   > {
+    // LUDI MERGE GUARD 14J-B: blocco prima di qualunque scrittura
+    // Fail-closed: il merge rimane disabilitato fino alla certificazione
+    // della migrazione atomica di seasonPlayers e seasonPlayerKeys.
+    // La funzione evita un ramo incondizionatamente irraggiungibile
+    // per TypeScript, mantenendo lo stop a runtime.
+    if (!isPlayerMergeMigrationCertified()) {
+      throw new Error(
+        "Unione profili sospesa in sicurezza: completare la migrazione atomica del registro univoco prima di riprovare."
+      );
+    }
+
     let normalizedTargetPlayerId =
       targetPlayerId.trim();
 
@@ -438,4 +449,8 @@ if (
       sourcePlayerName,
     };
   }
+}
+/** Non abilitare senza migrazione verificata, test emulator e rollback. */
+function isPlayerMergeMigrationCertified(): boolean {
+  return false;
 }

@@ -83,7 +83,7 @@ export function buildHistoricalSeasonAchievements({
     }
 
     const eligiblePlayers =
-      archive.championsPlayerStats.filter(
+      archive.regularSeasonPlayers.filter(
         (player) =>
           player.teamCode ===
           standing.teamCode,

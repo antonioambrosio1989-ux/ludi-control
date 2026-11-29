@@ -1,4 +1,4 @@
-import { parseTemporaryGoalkeeperId } from "@/src/services/match/TemporaryMatchPlayer";
+import { parseTemporaryGoalkeeperId, parseTemporaryLineupGuestId } from "@/src/services/match/TemporaryMatchPlayer";
 import type {
   MatchweekAwardPlayer,
 } from "@/src/application/matchweek-awards/MatchweekAwardsEngine";
@@ -358,7 +358,9 @@ export class MatchweekDataBuilder {
         return existing;
       }
 
-      const temporaryGoalkeeper = parseTemporaryGoalkeeperId(playerId);
+      const temporaryPlayer =
+        parseTemporaryGoalkeeperId(playerId) ??
+        parseTemporaryLineupGuestId(playerId);
 
       const player =
         playersById.get(
@@ -371,7 +373,7 @@ export class MatchweekDataBuilder {
         );
 
       const resolvedTeamId =
-        temporaryGoalkeeper?.teamId ||
+        temporaryPlayer?.teamId ||
         teamId ||
         String(
           seasonPlayer?.teamId ??
@@ -390,7 +392,7 @@ export class MatchweekDataBuilder {
         playerName:
   player
     ? `${player.firstName} ${player.lastName}`.trim()
-    : temporaryGoalkeeper?.name ?? "Giocatore non disponibile",
+    : temporaryPlayer?.name ?? "Giocatore non disponibile",
 
 photoUrl:
   player?.photoUrl
@@ -406,7 +408,7 @@ teamId:
           "Squadra non disponibile",
 
         role:
-          temporaryGoalkeeper?.role ?? seasonPlayer?.role,
+          temporaryPlayer?.role ?? seasonPlayer?.role,
 
         appearances:
           0,
@@ -672,7 +674,8 @@ teamId:
               mvpPlayerId,
 
             teamId:
-              parseTemporaryGoalkeeperId(mvpPlayerId)?.teamId ??
+              (parseTemporaryGoalkeeperId(mvpPlayerId) ??
+                parseTemporaryLineupGuestId(mvpPlayerId))?.teamId ??
               String(
                 seasonPlayer?.teamId ??
                   "",
@@ -867,7 +870,8 @@ function addGoalkeeperCleanSheet({
       );
 
     if (
-      (seasonPlayer?.role ?? parseTemporaryGoalkeeperId(playerId)?.role) !==
+      (seasonPlayer?.role ?? (parseTemporaryGoalkeeperId(playerId) ??
+        parseTemporaryLineupGuestId(playerId))?.role) !==
       "Portiere"
     ) {
       continue;

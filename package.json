@@ -10,17 +10,15 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:rules:vitest": "vitest run --config vitest.rules.config.mts",
-    "test:rules": "firebase emulators:exec --only firestore --project demo-ludi-os-rules \"npm run test:rules:vitest\"",
-    "migrate:match-report-season-ids": "node scripts/backfill-match-report-season-ids.mjs"
+    "test:rules": "firebase emulators:exec --only firestore --project demo-ludi-os-rules \"npm run test:rules:vitest\""
   },
   "dependencies": {
     "@uploadthing/react": "^7.3.3",
-    "firebase": "^12.16.0",
-    "firebase-admin": "^14.3.0",
-    "html-to-image": "^1.11.13",
+    "firebase": "12.19.0",
+    "firebase-admin": "14.5.1",
     "lucide-react": "^1.25.0",
     "mammoth": "^1.12.1",
-    "next": "^16.3.3",
+    "next": "16.4.6",
     "openai": "^7.4.0",
     "react": "19.2.4",
     "react-dom": "19.2.4",
@@ -36,18 +34,21 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "eslint": "^9",
-    "eslint-config-next": "^16.3.3",
+    "eslint-config-next": "16.4.6",
     "tailwindcss": "^4",
     "typescript": "^5",
     "vitest": "^4.1.11"
   },
   "engines": {
-    "node": ">=22"
+    "node": "22.x"
   },
   "overrides": {
     "jwks-rsa": {
       "jose": "4.15.9"
-    }
+    },
+    "@grpc/grpc-js": "1.14.7",
+    "effect": "3.22.2",
+    "@effect/platform": "0.97.2"
   },
   "description": "Centro di Controllo separato per Ludis League"
 }

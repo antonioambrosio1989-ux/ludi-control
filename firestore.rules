@@ -393,13 +393,26 @@ service cloud.firestore {
      * ========================================================
      */
 
-    match /seasons/{documentId} {
-      allow read:
-        if true;
-
-      allow create, update, delete:
-        if isAdmin();
+    // A server-side gallery retention job locks just its competition until complete.
+    // The lock document is not client-writable, including by admins.
+    function gallerySeasonUnlocked(data) {
+      let competitionId = data.get('competitionId', '');
+      return !(competitionId is string) || competitionId == ''
+        || !exists(/databases/$(database)/documents/galleryMaintenanceLocks/$(competitionId));
     }
+
+    match /seasons/{documentId} {
+      allow read: if true;
+      allow create: if isAdmin() && gallerySeasonUnlocked(request.resource.data);
+      allow update: if isAdmin() && gallerySeasonUnlocked(resource.data)
+        && gallerySeasonUnlocked(request.resource.data);
+      allow delete: if isAdmin() && gallerySeasonUnlocked(resource.data);
+    }
+
+    match /galleryMaintenanceLocks/{id} { allow read, write: if false; }
+    match /galleryMaintenanceConfig/{id} { allow read, write: if false; }
+    match /galleryMaintenanceRuns/{id} { allow read, write: if false; }
+    match /galleryMaintenanceTombstones/{id} { allow read, write: if false; }
 
     /*
      * Sottocollezione utilizzata per

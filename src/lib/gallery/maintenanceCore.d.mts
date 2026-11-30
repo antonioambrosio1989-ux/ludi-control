@@ -1,0 +1,31 @@
+export type MaintenancePhase = "public" | "private" | "metadata";
+export type BucketKind = "public" | "private";
+export type MaintenanceJob = {
+  id: string;
+  albumId: string;
+  competitionId: string;
+  seasonId: string;
+  successorId: string;
+  phase: MaintenancePhase;
+  leaseId: string | null;
+  leaseUntil: number;
+  startedAt: number;
+  objects: number;
+  bytes: number;
+  photos: number;
+};
+export type MaintenanceResult = { job: MaintenanceJob; done: boolean };
+export type ObjectPage = { objects: { key: string; bytes: number }[]; truncated: boolean };
+export type MaintenanceIO = {
+  assertReady(job: MaintenanceJob): Promise<void>;
+  list(kind: BucketKind, prefix: string): Promise<ObjectPage>;
+  remove(kind: BucketKind, keys: string[]): Promise<void>;
+  advance(job: MaintenanceJob, delta: { phase: MaintenancePhase; objects: number; bytes: number }): Promise<MaintenanceResult>;
+  deleteMetadata(job: MaintenanceJob): Promise<MaintenanceResult>;
+};
+export function validId(value: unknown): value is string;
+export function expirySuccessor(album: Record<string, unknown>, seasons: Record<string, unknown>[], now?: number, existingJobId?: string | null): string | null;
+export function albumPrefix(kind: BucketKind, albumId: string): string;
+export function validAlbumObject(kind: BucketKind, albumId: string, key: unknown): boolean;
+export function validPage(kind: BucketKind, albumId: string, page: ObjectPage): ObjectPage["objects"];
+export function executeMaintenanceStep(job: MaintenanceJob, io: MaintenanceIO): Promise<MaintenanceResult>;

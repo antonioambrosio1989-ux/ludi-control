@@ -55,3 +55,8 @@ ludi-os-*.json
 
 .secrets/
 /app.zip
+.ludi-backups/
+.ludi-gallery-reports/
+firestore-debug.log
+firebase-debug.log
+firebase-debug.*.log

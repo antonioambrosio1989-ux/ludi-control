@@ -1,0 +1,13 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {expiryReason,orphanReason} from './gallery-maintenance-policy.mjs';
+const old={id:'old',competitionId:'league',status:'completed',isCurrent:false,startYear:2026};
+const next={id:'new',competitionId:'league',status:'active',isCurrent:true,startYear:2027};
+const album={id:'a',competitionId:'league',seasonId:'old',status:'published'};
+test('successor same competition',()=>assert.equal(expiryReason(album,[old,next]),'new'));
+test('draft, different competition, ambiguous active, no successor, gap',()=>{for(const seasons of [[old],[old,{...next,status:'draft'}],[old,{...next,competitionId:'other'}],[old,next,{...next,id:'x'}],[old,{...next,startYear:2028}]])assert.equal(expiryReason(album,seasons),null);});
+test('protected album',()=>{for(const a of [{...album,status:'deleting'},{...album,uploadUntil:Date.now()+10000},{...album,publicationJob:{}},{...album,competitionId:'other'}])assert.equal(expiryReason(a,[old,next]),null);});
+const p='a'.repeat(64),now=Date.now(),obj={kind:'private',key:`gallery/staging/a/${p}/hd.jpg`,modified:now-90000000};
+test('referenced photo preserved',()=>assert.equal(orphanReason(obj,new Map([['a',album]]),new Map([['a',new Set([p])]]),now),null));
+test('old unreferenced candidate only',()=>assert.ok(orphanReason(obj,new Map([['a',album]]),new Map([['a',new Set()]]),now)));
+test('fresh object and active upload protected',()=>{assert.equal(orphanReason({...obj,modified:now},new Map(),new Map(),now),null);assert.equal(orphanReason(obj,new Map([['a',{...album,uploadUntil:now+1000}]]),new Map([['a',new Set()]]),now),null);});

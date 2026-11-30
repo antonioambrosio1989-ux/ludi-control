@@ -47,7 +47,7 @@ const contentSecurityPolicy = [
    * ==========================================================
    */
 
-  "img-src 'self' data: blob: https://firebasestorage.googleapis.com https://*.ufs.sh https://utfs.io https://*.fbcdn.net https://*.cdninstagram.com https://i.ytimg.com https://img.youtube.com",
+  "img-src 'self' data: blob: https://firebasestorage.googleapis.com https://*.ufs.sh https://utfs.io https://*.fbcdn.net https://*.cdninstagram.com https://i.ytimg.com https://img.youtube.com https://*.r2.cloudflarestorage.com https://foto.ludisleague.it",
 
   /*
    * ==========================================================
@@ -63,7 +63,7 @@ const contentSecurityPolicy = [
    * ==========================================================
    */
 
-  `connect-src 'self' ${process.env.NODE_ENV === "development" ? "http://127.0.0.1:8080 http://127.0.0.1:9099 ws://localhost:* ws://127.0.0.1:*" : ""} https://*.googleapis.com https://*.cloudfunctions.net https://*.firebaseio.com wss://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://api.stripe.com https://*.ingest.uploadthing.com https://*.ufs.sh https://utfs.io https://www.instagram.com`,
+  `connect-src 'self' ${process.env.NODE_ENV === "development" ? "http://127.0.0.1:8080 http://127.0.0.1:9099 ws://localhost:* ws://127.0.0.1:*" : ""} https://*.googleapis.com https://*.cloudfunctions.net https://*.firebaseio.com wss://*.firebaseio.com https://securetoken.googleapis.com https://identitytoolkit.googleapis.com https://api.stripe.com https://*.ingest.uploadthing.com https://*.ufs.sh https://utfs.io https://www.instagram.com https://*.r2.cloudflarestorage.com`,
 
   /*
    * ==========================================================

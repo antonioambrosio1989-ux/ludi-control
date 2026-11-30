@@ -158,6 +158,26 @@ export class HistoricalSeasonArchiveImportService {
           competitionId,
         );
 
+    // LUDI_ARCHIVE_REIMPORT_GUARD_V1
+    // I reimport delle stagioni esistenti devono passare
+    // attraverso una riconciliazione separata e verificata.
+    // Questo controllo precede TUTTE le scritture dell'importer.
+    const alreadyImportedForSeason = existingPlayers.some(
+      (player) =>
+        (player.historicalImportSources ?? []).some(
+          (source) => source.seasonId === seasonId,
+        ),
+    );
+
+    if (alreadyImportedForSeason) {
+      throw new Error(
+        `Reimport storico bloccato per ${seasonName}: ` +
+        "la stagione risulta gia importata. " +
+        "Usare la procedura protetta per riconciliare " +
+        "gli anni di nascita, senza sovrascrivere " +
+        "statistiche e palmares.",
+      );
+    }
     const playersByIdentity =
       createPlayersByIdentity(
         existingPlayers,
@@ -1110,7 +1130,7 @@ async function saveHistoricalPlayerAchievements({
        * con il vero seasonId.
        */
       id:
-        `${seasonId}-${assignment.achievement.competition}`,
+        `${seasonId}-${assignment.achievement.id.slice(assignment.achievement.seasonId.length + 1)}`,
     };
 
     await FirebasePlayerRepository.upsertAchievement({

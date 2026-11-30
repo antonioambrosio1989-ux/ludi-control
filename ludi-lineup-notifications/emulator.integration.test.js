@@ -14,7 +14,7 @@ if (!/^(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(host) || !project.startsWith(
 const { initializeApp, getApps } = require("firebase-admin/app");
 const { getFirestore } = require("firebase-admin/firestore");
 if (!getApps().length) initializeApp({ projectId: project });
-const db = getFirestore();
+const db = getFirestore(getApps()[0], "default");
 const sent = [];
 const responses = [];
 const messaging = { sendEachForMulticast: async (payload) => {

@@ -60,3 +60,5 @@ ludi-os-*.json
 firestore-debug.log
 firebase-debug.log
 firebase-debug.*.log
+
+/ludi-lineup-notifications/node_modules/

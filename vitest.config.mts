@@ -16,6 +16,7 @@ export default defineConfig({
       "**/*.emulator.test.*",
       "**/*.e2e.test.*",
       "**/market.firestore.rules.test.ts",
+      "scripts/gallery-maintenance-*.test.mjs",
     ],
   },
 });

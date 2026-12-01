@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 /**
  * Atomic calendar import + withdrawal candidate ledger update.
  * DEMO EMULATOR ONLY until reviewed for production. No awards or reports are created.
@@ -97,6 +98,7 @@ export async function createCalendarAndWithdrawalCandidatesInDemo(
   // Generate deterministic refs *per attempt*, including transaction retries.
   // The returned IDs are the IDs actually committed by the successful attempt.
   return db.runTransaction(async tx => {
+    await assertGameWriteUnlocked(db, tx);
     const [season, existingMatches, registrations, closure] = await Promise.all([
       tx.get(seasonRef), tx.get(matchesQuery), tx.get(registrationsQuery), tx.get(closureRef),
     ]);

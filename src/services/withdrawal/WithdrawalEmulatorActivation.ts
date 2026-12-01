@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 /** 10C: activation/reversal for DEMO FIRESTORE EMULATOR only.
  * No match/report/disciplinary document is rewritten: the official-read filter
  * removes voided results when registration becomes active. An audit is retained.
@@ -42,6 +43,7 @@ export async function activateWithdrawalInEmulator(db:Firestore,r:Request){
  const ledgerRef=seasonRef.collection('withdrawalEffectLedgers').doc(r.teamId);
  const auditRef=seasonRef.collection('withdrawalActivationCommits').doc(r.teamId);
  return db.runTransaction(async tx=>{
+    await assertGameWriteUnlocked(db, tx);
    const [season,config,team,registration,intent,snapshot,ledger,audit,matches,reports,disciplinaryRecords,disciplinarySuspensions]=await Promise.all([
      tx.get(seasonRef),tx.get(seasonRef.collection('withdrawalSettings').doc('official')),
      tx.get(seasonRef.collection('teamEntries').doc(r.teamId)),tx.get(regRef),
@@ -144,6 +146,7 @@ export async function reverseWithdrawalInEmulator(db:Firestore,r:Request){
  const ledgerRef=seasonRef.collection('withdrawalEffectLedgers').doc(r.teamId);
  const auditRef=seasonRef.collection('withdrawalActivationCommits').doc(r.teamId);
  return db.runTransaction(async tx=>{
+    await assertGameWriteUnlocked(db, tx);
    const [reg,ledger,audit]=await Promise.all([tx.get(regRef),tx.get(ledgerRef),tx.get(auditRef)]);
    if(!reg.exists||!ledger.exists||!audit.exists)throw new Error('Attivazione non trovata.');
    const a=audit.data()!,rdata=reg.data()!,l=ledger.data()!;

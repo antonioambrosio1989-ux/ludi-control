@@ -1,4 +1,6 @@
 import "server-only";
+import { assertGameWriteUnlocked, assertVotingReferencesCurrent, withVotingWrite } from "@/src/server/games/PlayerMergeGameWriteGuard";
+
 
 import { FieldValue } from "firebase-admin/firestore";
 import * as XLSX from "xlsx";
@@ -197,6 +199,7 @@ export async function reorderVotingPolls(
   gameId: string,
   orderedPollIds: string[],
 ): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   const normalizedGameId = gameId.trim();
   const normalizedIds = orderedPollIds
     .map((pollId) => pollId.trim())
@@ -226,6 +229,7 @@ export async function reorderVotingPolls(
   });
 
   await batch.commit();
+  });
 }
 
 export async function getVotingPoll(pollId: string): Promise<GamesVotingPoll> {
@@ -242,6 +246,7 @@ export async function createVotingPoll(input: {
   type: VotingType;
   createdBy: string;
 }): Promise<string> {
+  return withVotingWrite(adminDb, async () => {
   const title = input.title.trim();
   const description = input.description?.trim() ?? "";
   if (!title) throw new Error("TITLE_REQUIRED");
@@ -288,6 +293,7 @@ export async function createVotingPoll(input: {
     updatedAt: FieldValue.serverTimestamp(),
   });
   return reference.id;
+  });
 }
 
 export async function createBuildXiPoll(input: {
@@ -304,6 +310,7 @@ export async function updateVotingMetadata(
   pollId: string,
   input: { title?: string; description?: string; competitionId?: string },
 ): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   const reference = adminDb.collection(POLLS).doc(pollId);
   const snapshot = await reference.get();
   if (!snapshot.exists) throw new Error("VOTING_NOT_FOUND");
@@ -330,6 +337,7 @@ export async function updateVotingMetadata(
     ...competitionUpdate,
     updatedAt: FieldValue.serverTimestamp(),
   });
+  });
 }
 
 export async function updateBestOfMonthConfig(
@@ -340,6 +348,7 @@ export async function updateBestOfMonthConfig(
     awards: Partial<Record<BestOfMonthAwardKey, VotingCandidate[]>>;
   },
 ): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   const poll = await getVotingPoll(pollId);
   assertEditableType(poll, "best_of_the_month");
   if (!poll.competitionId) throw new Error("ACTIVE_COMPETITION_REQUIRED");
@@ -363,6 +372,7 @@ export async function updateBestOfMonthConfig(
 
   const monthLabel = formatMonthLabel(monthKey);
 
+  await assertVotingReferencesCurrent(adminDb, adminDb, Object.values(awards).flatMap(award => award.candidates.map(candidate => candidate.playerId)));
   await adminDb.collection(POLLS).doc(pollId).update({
     bestOfMonthDecisions: FieldValue.delete(),
     bestOfMonth: {
@@ -380,6 +390,7 @@ export async function updateBestOfMonthConfig(
         : "setup",
     updatedAt: FieldValue.serverTimestamp(),
   });
+  });
 }
 
 
@@ -391,6 +402,7 @@ export async function updateScorePredictionConfig(
     scorerOptions: VotingCandidate[];
   },
 ): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   const poll = await getVotingPoll(pollId);
   assertEditableType(poll, "score_prediction");
 
@@ -416,6 +428,7 @@ export async function updateScorePredictionConfig(
     scorerOptions,
   );
 
+  await assertVotingReferencesCurrent(adminDb, adminDb, scorerOptions.map(candidate => candidate.playerId));
   await adminDb.collection(POLLS).doc(pollId).update({
     scorePrediction: {
       match,
@@ -428,6 +441,7 @@ export async function updateScorePredictionConfig(
     status: scorerOptions.length > 0 && Boolean(posterImageUrl) ? "ready" : "setup",
     updatedAt: FieldValue.serverTimestamp(),
   });
+  });
 }
 
 export async function updateManOfTheMatchConfig(
@@ -437,6 +451,7 @@ export async function updateManOfTheMatchConfig(
     candidates: VotingCandidate[];
   },
 ): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   const poll = await getVotingPoll(pollId);
   assertEditableType(poll, "man_of_the_match");
 
@@ -477,6 +492,7 @@ export async function updateManOfTheMatchConfig(
         match.awayTeamId,
     });
 
+  await assertVotingReferencesCurrent(adminDb, adminDb, candidates.map(candidate => candidate.playerId));
   await adminDb.collection(POLLS).doc(pollId).update({
     manOfTheMatch: { match, candidates } satisfies ManOfTheMatchConfig,
     ...competitionIdentityFromMatch(match),
@@ -484,6 +500,7 @@ export async function updateManOfTheMatchConfig(
     competitionNames: [match.competitionName],
     status: candidates.length === 4 ? "ready" : "setup",
     updatedAt: FieldValue.serverTimestamp(),
+  });
   });
 }
 
@@ -494,6 +511,7 @@ export async function updateCeremonyAwardConfig(
     candidates: VotingCandidate[];
   },
 ): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   const poll = await getVotingPoll(pollId);
   assertEditableType(poll, "ceremony_award");
 
@@ -510,6 +528,7 @@ export async function updateCeremonyAwardConfig(
       ),
     );
 
+  await assertVotingReferencesCurrent(adminDb, adminDb, candidates.map(candidate => candidate.playerId));
   await adminDb.collection(POLLS).doc(pollId).update({
     ceremonyAward: {
       awardName,
@@ -523,6 +542,7 @@ export async function updateCeremonyAwardConfig(
     updatedAt:
       FieldValue.serverTimestamp(),
   });
+  });
 }
 
 
@@ -530,6 +550,7 @@ export async function resetVotingPoll(
   pollId:
     string,
 ): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   const reference =
     adminDb
       .collection(
@@ -661,12 +682,14 @@ export async function resetVotingPoll(
     updatedAt:
       FieldValue.serverTimestamp(),
   });
+  });
 }
 
 export async function deleteVotingPoll(
   pollId:
     string,
 ): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   const reference =
     adminDb
       .collection(
@@ -741,6 +764,7 @@ export async function deleteVotingPoll(
   await adminDb.recursiveDelete(
     reference,
   );
+  });
 }
 
 async function beginCeremonyAwardMaintenance(
@@ -1530,6 +1554,7 @@ export async function createBuildXiWorkbook(pollId: string): Promise<Buffer> {
 }
 
 export async function importBuildXiWorkbook(pollId: string, bytes: ArrayBuffer): Promise<GamesVotingPoll> {
+  return withVotingWrite(adminDb, async () => {
   const poll = await getVotingPoll(pollId);
   if (poll.type !== "build_xi") throw new Error("BUILD_XI_ONLY");
   if (!["setup", "ready"].includes(poll.status)) throw new Error("VOTING_NOT_EDITABLE");
@@ -1556,6 +1581,7 @@ export async function importBuildXiWorkbook(pollId: string, bytes: ArrayBuffer):
   for (const role of Object.keys(BUILD_XI_REQUIRED_ROLE_COUNTS) as BuildXiRole[]) {
     if (roleCounts[role] < BUILD_XI_REQUIRED_ROLE_COUNTS[role]) throw new Error(`NOT_ENOUGH_ROLE:${BUILD_XI_ROLE_LABELS[role]}`);
   }
+  await assertVotingReferencesCurrent(adminDb, adminDb, candidates.map(candidate => candidate.playerId));
   await adminDb.collection(POLLS).doc(pollId).update({
     candidates,
     candidateCount: candidates.length,
@@ -1571,6 +1597,7 @@ export async function importBuildXiWorkbook(pollId: string, bytes: ArrayBuffer):
     updatedAt: FieldValue.serverTimestamp(),
   });
   return { ...poll, candidateCount: candidates.length, roleCounts, status: "ready" };
+  });
 }
 
 
@@ -1589,6 +1616,7 @@ export async function resolveBuildXiTieBreak({
   resolvedBy:
     string;
 }): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   if (
     ![
       "goalkeeper",
@@ -1790,6 +1818,7 @@ export async function resolveBuildXiTieBreak({
       );
     },
   );
+  });
 }
 
 function readBuildXiTieBreakDecisions(
@@ -2055,6 +2084,7 @@ async function prepareBuildXiPublicationCandidates(
 }
 
 export async function changeVotingStatus(pollId: string, nextStatus: VotingStatus): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   const reference =
     adminDb.collection(POLLS).doc(pollId);
 
@@ -2362,6 +2392,7 @@ export async function changeVotingStatus(pollId: string, nextStatus: VotingStatu
       );
     },
   );
+  });
 }
 
 export async function getPublishedVotingRuntime(pollId: string, uid: string) {
@@ -2605,6 +2636,7 @@ export async function submitBuildXi(pollId: string, uid: string, lineup: BuildXi
   const pollReference = adminDb.collection(POLLS).doc(pollId);
   const submissionReference = adminDb.collection(SUBMISSIONS).doc(`${pollId}_${uid}`);
   await adminDb.runTransaction(async (transaction) => {
+    await assertGameWriteUnlocked(adminDb, transaction);
     const [pollSnapshot, submissionSnapshot] = await Promise.all([
       transaction.get(pollReference),
       transaction.get(submissionReference),
@@ -2638,6 +2670,7 @@ export async function submitBuildXi(pollId: string, uid: string, lineup: BuildXi
       candidates,
     );
 
+    await assertVotingReferencesCurrent(adminDb, transaction, [lineup.goalkeeperId, ...lineup.defenderIds, ...lineup.midfielderIds, ...lineup.forwardIds]);
     transaction.create(submissionReference, {
       votingId: pollId,
       gameId: poll.gameId,
@@ -2661,6 +2694,7 @@ export async function submitBestOfMonthVote(
   const pollReference = adminDb.collection(POLLS).doc(pollId);
   const submissionReference = adminDb.collection(SUBMISSIONS).doc(bestOfMonthSubmissionId(pollId, awardKey, uid));
   await adminDb.runTransaction(async (transaction) => {
+    await assertGameWriteUnlocked(adminDb, transaction);
     const [pollSnapshot, submissionSnapshot] = await Promise.all([
       transaction.get(pollReference),
       transaction.get(submissionReference),
@@ -2713,6 +2747,7 @@ export async function submitBestOfMonthVote(
       );
     }
 
+    await assertVotingReferencesCurrent(adminDb, transaction, award.candidates.filter(candidate => candidate.id === optionId).map(candidate => candidate.playerId));
     transaction.create(submissionReference, {
       votingId: pollId,
       gameId: poll.gameId,
@@ -2734,6 +2769,7 @@ export async function submitScorePrediction(
   const pollReference = adminDb.collection(POLLS).doc(pollId);
   const submissionReference = adminDb.collection(SUBMISSIONS).doc(`${pollId}_${uid}`);
   await adminDb.runTransaction(async (transaction) => {
+    await assertGameWriteUnlocked(adminDb, transaction);
     const [pollSnapshot, submissionSnapshot] = await Promise.all([
       transaction.get(pollReference),
       transaction.get(submissionReference),
@@ -2836,6 +2872,7 @@ export async function submitScorePrediction(
             .scorerOptions,
       });
 
+    await assertVotingReferencesCurrent(adminDb, transaction, [topScorerPlayerId, ...poll.scorePrediction.scorerOptions.filter(candidate => candidate.id === topScorerPlayerId).map(candidate => candidate.playerId)]);
     transaction.create(submissionReference, {
       votingId: pollId,
       gameId: poll.gameId,
@@ -2858,6 +2895,7 @@ export async function submitSingleChoiceVote(
   const pollReference = adminDb.collection(POLLS).doc(pollId);
   const submissionReference = adminDb.collection(SUBMISSIONS).doc(`${pollId}_${uid}`);
   await adminDb.runTransaction(async (transaction) => {
+    await assertGameWriteUnlocked(adminDb, transaction);
     const [pollSnapshot, submissionSnapshot] = await Promise.all([
       transaction.get(pollReference),
       transaction.get(submissionReference),
@@ -2988,6 +3026,7 @@ export async function submitSingleChoiceVote(
       );
     }
 
+    await assertVotingReferencesCurrent(adminDb, transaction, candidates.filter(candidate => candidate.id === normalizedOptionId).map(candidate => candidate.playerId));
     transaction.create(submissionReference, {
       votingId: pollId,
       gameId: poll.gameId,

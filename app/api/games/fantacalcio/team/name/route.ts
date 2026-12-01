@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 import {
   NextResponse,
 } from "next/server";
@@ -332,6 +333,7 @@ export async function PATCH(
         async (
           transaction,
         ) => {
+    await assertGameWriteUnlocked(adminDb, transaction);
           const latestTeamSnapshot =
             await transaction.get(
               teamRef,

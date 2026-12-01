@@ -1,4 +1,6 @@
 import "server-only";
+import { withVotingWrite } from "@/src/server/games/PlayerMergeGameWriteGuard";
+
 
 import {
   FieldValue,
@@ -63,6 +65,7 @@ export async function finalizeBestOfMonthAward(
       string;
   },
 ): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   const reference =
     adminDb
       .collection(
@@ -368,6 +371,7 @@ export async function finalizeBestOfMonthAward(
       );
     },
   );
+  });
 }
 
 function assertBestOfMonthCanFinalize(
@@ -587,6 +591,7 @@ export async function removeBestOfMonthGeneratedAchievements(
   poll:
     GamesVotingPoll,
 ): Promise<void> {
+  return withVotingWrite(adminDb, async () => {
   if (
     poll.type !==
       "best_of_the_month" ||
@@ -712,6 +717,7 @@ export async function removeBestOfMonthGeneratedAchievements(
       },
     );
   }
+  });
 }
 
 async function getBestOfMonthAwardResults(

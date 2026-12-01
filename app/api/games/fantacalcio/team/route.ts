@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 import {
   NextResponse,
 } from "next/server";
@@ -632,6 +633,7 @@ export async function POST(
         async (
           transaction,
         ) => {
+    await assertGameWriteUnlocked(adminDb, transaction);
           /*
            * ==================================================
            * RECHECK FANTASY SEASON

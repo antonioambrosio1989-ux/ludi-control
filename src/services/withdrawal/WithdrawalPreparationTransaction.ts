@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 import { createHash } from "node:crypto";
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
 import {
@@ -30,6 +31,7 @@ export async function prepareWithdrawalTestIntent(
   const registrationRef = seasonRef.collection("withdrawalRegistrations").doc(teamId);
   const intentRef = seasonRef.collection("withdrawalActivationIntents").doc(teamId);
   return db.runTransaction(async (tx) => {
+    await assertGameWriteUnlocked(db, tx);
     const [season, config, entry, registration, intent] = await Promise.all([
       tx.get(seasonRef), tx.get(configRef), tx.get(entryRef),
       tx.get(registrationRef), tx.get(intentRef),

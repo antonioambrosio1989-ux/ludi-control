@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 /**
  * 10O: reconciles newly imported fixture IDs against an ACTIVE second-leg
  * withdrawal ledger. Emulator-only. No match/report changes, no awarded scores.
@@ -55,6 +56,7 @@ export async function registerPostImportWalkoversInEmulator(
   const ledgerRef = seasonRef.collection('withdrawalEffectLedgers').doc(req.withdrawnTeamId);
   const matchRefs = req.matchIds.map(id => db.collection('matches').doc(id));
   return db.runTransaction(async tx => {
+    await assertGameWriteUnlocked(db, tx);
     const [seasonSnap, regSnap, ledgerSnap, ...matchSnaps] = await Promise.all([
       tx.get(seasonRef), tx.get(regRef), tx.get(ledgerRef), ...matchRefs.map(ref => tx.get(ref)),
     ]);

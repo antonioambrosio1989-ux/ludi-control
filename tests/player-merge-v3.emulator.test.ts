@@ -466,3 +466,32 @@ describe("V3-E operation history and controlled recovery", () => {
     } finally { await other.delete(); await ref.delete(); }
   });
 });
+
+describe("V3-F3 real game guard and merge exclusion", () => {
+  it("excludes merge and voting administration in both directions", async () => {
+    const { withVotingWrite, assertGameWriteUnlocked } = await import("@/src/server/games/PlayerMergeGameWriteGuard");
+    const { acquirePlayerMergeLock, releasePlayerMergeLock } = await import("@/src/services/player/playerMergeLock");
+    await withVotingWrite(db, async () => {
+      await expect(acquirePlayerMergeLock(db, "apply")).rejects.toThrow();
+      expect((await db.collection("playerMergeAutomationLocks").where("kind", "==", "voting-admin").get()).size).toBe(1);
+    });
+    const token = await acquirePlayerMergeLock(db, "apply");
+    try {
+      const work = vi.fn(async () => 1);
+      await expect(withVotingWrite(db, work)).rejects.toThrow("PLAYER_MERGE_BUSY");
+      expect(work).not.toHaveBeenCalled();
+      await expect(db.runTransaction(tx => assertGameWriteUnlocked(db, tx))).rejects.toThrow("PLAYER_MERGE_BUSY");
+    } finally { await releasePlayerMergeLock(db, token); }
+    await expect(db.runTransaction(tx => assertGameWriteUnlocked(db, tx))).resolves.toBeUndefined();
+  });
+  it("rejects stale voting references even after merge has released its lock", async () => {
+    const { assertVotingReferencesCurrent } = await import("@/src/server/games/PlayerMergeGameWriteGuard");
+    const id = `f3_${randomUUID()}`;
+    const marker = db.doc(`playerMergeTombstones/${id}`);
+    await marker.set({ sourcePlayerId: id });
+    try {
+      await expect(db.runTransaction(tx => assertVotingReferencesCurrent(db, tx, [id]))).rejects.toThrow("STALE_VOTING_PLAYER");
+    } finally { await marker.delete(); }
+    await expect(db.runTransaction(tx => assertVotingReferencesCurrent(db, tx, [id]))).resolves.toBeUndefined();
+  });
+});

@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 import { NextRequest, NextResponse } from "next/server";
 import { getHistoricalByeCounts } from "@/src/services/calendar/LudiHistoricalByes";
 import { FieldValue } from "firebase-admin/firestore";
@@ -65,6 +66,7 @@ export async function POST(request: NextRequest) {
   const seasonMatchesQuery = adminDb.collection("matches").where("seasonId", "==", seasonId);
   try {
     await adminDb.runTransaction(async (transaction) => {
+    await assertGameWriteUnlocked(adminDb, transaction);
       const [season, teamEntries, withdrawals, previous] = await Promise.all([
         transaction.get(seasonRef),
         transaction.get(seasonRef.collection("teamEntries")),

@@ -39,7 +39,7 @@ export async function inspectPlayerMergeOperations(db: Firestore, uid: string) {
   const locks = [
     { label: "Player Merge", active: merge.exists, detail: text(merge.get("action")), since: iso(merge.get("acquiredAt")) },
     { label: "Archivio storico", active: archive.exists, detail: text(archive.get("action")), since: iso(archive.get("acquiredAt")) },
-    ...([ ["Automatismi WhatsApp / immagini", automation], ["Weekly Quiz", quiz], ["Blocchi tabellini", publications], ["Elaborazioni tabellini", unfinished], ["Partite LIVE (registro)", live] ] as [string, QuerySnapshot][]).map(([label, q]) => {
+    ...([ ["Automatismi WhatsApp / immagini / votazioni", automation], ["Weekly Quiz", quiz], ["Blocchi tabellini", publications], ["Elaborazioni tabellini", unfinished], ["Partite LIVE (registro)", live] ] as [string, QuerySnapshot][]).map(([label, q]) => {
       return { label, active: !q.empty, detail: `${Math.min(q.size, LOCK_LIMIT)}${q.size > LOCK_LIMIT ? "+" : ""}`, since: null };
     }),
   ];

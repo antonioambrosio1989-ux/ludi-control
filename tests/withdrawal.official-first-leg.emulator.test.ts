@@ -36,6 +36,16 @@ beforeEach(async () => {
   await Promise.all(writes);
 });
 describe('11F-27: official first leg void_all, verified legacy fixtures', () => {
+  it('V3-F3 rejects withdrawal activation during player merge and allows retry', async () => {
+    const ref = db.doc('playerMergeLocks/global');
+    await ref.set({ token: 'withdrawal-test' });
+    try {
+      await expect(activateOfficialFirstLegWithdrawal(db, input())).rejects.toThrow('PLAYER_MERGE_BUSY');
+      expect((await registration().get()).data()?.state).toBe('draft_pending_activation');
+      expect((await ledger().get()).exists).toBe(false);
+    } finally { await ref.delete(); }
+    expect((await activateOfficialFirstLegWithdrawal(db, input())).status).toBe('applied');
+  });
   it('activates atomically while preserving original matches and reports', async()=>{
     const r=await activateOfficialFirstLegWithdrawal(db,input());
     expect(r.status).toBe('applied');

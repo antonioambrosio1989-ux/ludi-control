@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 /**
  * Official first-leg / single-round-robin withdrawal. Voids sporting outcomes
  * in verified public projections but leaves historical disciplinary documents
@@ -25,6 +26,7 @@ export async function activateOfficialFirstLegWithdrawal(db: Firestore, input: I
   const ledgerRef = season.collection('withdrawalEffectLedgers').doc(input.teamId);
   const auditRef = season.collection('withdrawalActivationCommits').doc(input.teamId);
   return db.runTransaction(async tx => {
+    await assertGameWriteUnlocked(db, tx);
     const [seasonDoc, settings, team, registration, ledger, audit, registrations, awards, closures,
       matches, reports, records, suspensions] = await Promise.all([
       tx.get(season), tx.get(season.collection('withdrawalSettings').doc('official')),

@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 /** Official, production-capable, fail-closed withdrawal transactions.
  * No Firebase emulator shortcuts, no fabricated matchReports, no score writes.
  * Scope: second-leg retain-and-walkover ONLY, with full-season schedule already imported.
@@ -49,6 +50,7 @@ export async function activateOfficialSecondLegWithdrawal(db:Firestore, input:In
   const matchesQ=db.collection('matches').where('seasonId','==',input.seasonId);
   const reportsQ=db.collection('matchReports').where('seasonId','==',input.seasonId);
   return db.runTransaction(async tx=>{
+    await assertGameWriteUnlocked(db, tx);
     const [seasonDoc,settings,team,reg,ledger,audit,registrations,awardDocs,closureDocs,matches,reports]=await Promise.all([
       tx.get(season),tx.get(season.collection('withdrawalSettings').doc('official')),
       tx.get(season.collection('teamEntries').doc(input.teamId)),tx.get(regRef),tx.get(ledgerRef),tx.get(auditRef),
@@ -118,6 +120,7 @@ export async function closeAndAwardOfficialWeek(db:Firestore,input: Input & {mat
   const closureRef=season.collection('officialMatchweekClosures').doc(String(input.matchweek));
   const priorRef=input.matchweek>input.expectedMatchweek?season.collection('officialMatchweekClosures').doc(String(input.matchweek-1)):null;
   return db.runTransaction(async tx=>{
+    await assertGameWriteUnlocked(db, tx);
     const [s,reg,ledger,closure,previous,matches,reports,registrations]=await Promise.all([
       tx.get(season),tx.get(regRef),tx.get(ledgerRef),tx.get(closureRef),
       priorRef?tx.get(priorRef):Promise.resolve(null),

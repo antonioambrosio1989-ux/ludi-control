@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 /**
  * Emulator-only immutable sporting snapshot for withdrawal review.
  * This transaction does NOT activate a withdrawal, mark effectsApplied,
@@ -70,6 +71,7 @@ export async function snapshotWithdrawalForReview(
   const reportQuery = db.collection('matchReports').where('seasonId', '==', seasonId);
 
   return db.runTransaction(async tx => {
+    await assertGameWriteUnlocked(db, tx);
     // All reads precede the sole possible create write.
     const [season, config, team, registration, intent, existing, matches, reports] = await Promise.all([
       tx.get(seasonRef), tx.get(configRef), tx.get(teamRef), tx.get(registrationRef),

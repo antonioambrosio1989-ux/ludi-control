@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 /**
  * Fase 10B. Persistenza transazionale del PIANO degli effetti, solo Emulatore.
  * Non attiva la squadra, non cancella le partite, non modifica i tabellini,
@@ -49,6 +50,7 @@ export async function stageWithdrawalEffectLedger(db: Firestore, request: {
   const reportQuery = db.collection('matchReports').where('seasonId', '==', seasonId);
   const ledgerRef = seasonRef.collection('withdrawalEffectLedgers').doc(teamId);
   return db.runTransaction(async tx => {
+    await assertGameWriteUnlocked(db, tx);
     const [season, config, team, registration, intent, snapshot, ledger, matches, reports] = await Promise.all([
       tx.get(seasonRef), tx.get(seasonRef.collection('withdrawalSettings').doc('official')),
       tx.get(seasonRef.collection('teamEntries').doc(teamId)),

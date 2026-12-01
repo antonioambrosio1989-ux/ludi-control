@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 import {
   NextResponse,
 } from "next/server";
@@ -1237,6 +1238,7 @@ export async function PUT(
         async (
           transaction,
         ) => {
+    await assertGameWriteUnlocked(adminDb, transaction);
           /*
            * ==================================================
            * RECHECK TEAM

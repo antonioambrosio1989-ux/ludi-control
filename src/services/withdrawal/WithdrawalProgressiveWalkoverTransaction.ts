@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 /**
  * 10I: assegnazioni a tavolino progressive solo per Firestore Emulator.
  * Questo modulo crea una fonte verificabile di attribuzione, NON scrive
@@ -40,6 +41,7 @@ export async function matureWithdrawalWalkoverInEmulator(db: Firestore, req: Mat
   const matchRef = db.collection('matches').doc(req.matchId);
   const awardRef = season.collection('withdrawalWalkoverAwards').doc(req.matchId);
   return db.runTransaction(async tx => {
+    await assertGameWriteUnlocked(db, tx);
     const [seasonSnap, registration, ledger, closure, match, award] = await Promise.all([
       tx.get(season),tx.get(registrationRef),tx.get(ledgerRef),tx.get(closureRef),tx.get(matchRef),tx.get(awardRef),
     ]);

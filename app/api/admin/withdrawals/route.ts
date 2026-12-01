@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb } from "@/src/lib/firebaseAdmin";
@@ -52,6 +53,7 @@ export async function POST(request: NextRequest) {
     if (data.action === "configure") {
       const rules = validateWithdrawalConfig(data.rules);
       await adminDb.runTransaction(async tx=>{
+    await assertGameWriteUnlocked(adminDb, tx);
         const registrationsRef = seasonRef.collection("withdrawalRegistrations");
         const [season, oldConfig, registrations] = await Promise.all([
           tx.get(seasonRef), tx.get(configRef), tx.get(registrationsRef),
@@ -86,6 +88,7 @@ export async function POST(request: NextRequest) {
       const entryRef = seasonRef.collection("teamEntries").doc(teamId);
       const withdrawalRef = seasonRef.collection("withdrawalRegistrations").doc(teamId);
       const result = await adminDb.runTransaction(async tx=>{
+    await assertGameWriteUnlocked(adminDb, tx);
         const [season,config,entry,existing] = await Promise.all([
           tx.get(seasonRef),tx.get(configRef),tx.get(entryRef),tx.get(withdrawalRef),
         ]);
@@ -117,6 +120,7 @@ export async function POST(request: NextRequest) {
       const withdrawalRef = seasonRef.collection("withdrawalRegistrations").doc(teamId);
       const auditRef = withdrawalRef.collection("audit").doc();
       await adminDb.runTransaction(async tx => {
+    await assertGameWriteUnlocked(adminDb, tx);
         const [season, registration] = await Promise.all([tx.get(seasonRef), tx.get(withdrawalRef)]);
         if (!season.exists || season.data()?.status === "completed") throw new Error("Stagione non disponibile.");
         if (!registration.exists || !isWithdrawalDraft(registration.data())) {

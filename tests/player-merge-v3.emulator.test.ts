@@ -56,6 +56,18 @@ async function seed(overlap=false,transfer=false){
   return {tag,target,source,season,roster,record};
 }
 describe("V3-A real route on isolated Firestore",()=>{
+  it("blocks unknown nested source references even below missing ancestors", async()=>{
+    const x=await seed();
+    const p=await request("preview",x.target,x.source);
+    expect(p.status).toBe(200);
+    const ref=db.doc(`unknownRoot/missing_${x.tag}/customNested/missing/deeper/ref`);
+    await ref.set({nested:[{playerId:x.source}]});
+    try {
+      expect((await request("preview",x.target,x.source)).status).toBe(409);
+      expect((await request("apply",x.target,x.source,p.data.planDigest)).status).toBe(409);
+      expect((await db.doc(`players/${x.source}`).get()).exists).toBe(true);
+    } finally { await ref.delete(); }
+  });
   it("rejects unauthenticated requests and apply without a preview",async()=>{
     const x=await seed();
     expect((await request("preview",x.target,x.source,undefined,false)).status).toBe(403);
@@ -411,7 +423,7 @@ describe("V3-E operation history and controlled recovery", () => {
     const x = await mergedForRestore();
     const preview = await restore("restore-preview",x.auditId);
     expect(preview.status).toBe(200);
-    const refs = [db.doc(`matchReports/new_${x.tag}`),db.doc(`gamesQuizWeeks/week_${x.tag}/questions/q`),db.doc(`users/u_${x.tag}/settings/preferences`)];
+    const refs = [db.doc(`matchReports/new_${x.tag}`),db.doc(`gamesQuizWeeks/week_${x.tag}/questions/q`),db.doc(`users/u_${x.tag}/settings/preferences`),db.doc(`unknownRoot/missing_${x.tag}/customNested/missing/deeper/ref`)];
     for (const ref of refs) {
       await ref.set({nested:[{playerId:x.target}]});
       try {

@@ -3,10 +3,11 @@ import { NextRequest } from "next/server";
 import { canApplyMergeInDemo, mergePlanDigest } from "@/src/services/player/playerMergeSafety";
 import { acquirePlayerMergeLock, requirePlayerMergeLock, releasePlayerMergeLock } from "@/src/services/player/playerMergeLock";
 import { inspectPlayerMergeOperations, recoverPlayerMergeLock } from "@/src/services/player/PlayerMergeOperations";
+import { discoverPlayerMergeCollections } from "@/src/services/player/playerMergeCollectionInventory";
 import { restorePlayerMerge } from "@/src/services/player/playerMergeRestore";
 import { validateMergeTransfers } from "@/src/services/player/playerMergeTransfers";
 import { isDeepStrictEqual } from "node:util";
-import { FieldValue, type DocumentReference, type DocumentData } from "firebase-admin/firestore";
+import { FieldValue, DocumentReference, type DocumentData } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
 
@@ -45,6 +46,7 @@ function rewrite(value: unknown, source: string, target: string): unknown {
 }
 function mentions(value: unknown, id: string): boolean {
   if (value === id) return true;
+  if (value instanceof DocumentReference) return value.path.split("/").includes(id);
   if (Array.isArray(value)) return value.some(x => mentions(x, id));
   if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return false;
   return Object.entries(value).some(([k, x]) => k === id || mentions(x, id));
@@ -132,7 +134,18 @@ export async function POST(request: NextRequest) {
       throw new Error("Anni di nascita differenti: correggere l'identità prima dell'unione.");
 
     // Audit completo delle raccolte radice. Variazioni ignote = BLOCCO, mai eliminazione cieca.
-    const cols=await adminDb.listCollections();
+    const inventory = applyAllowed ? await discoverPlayerMergeCollections(adminDb) : null;
+    const cols = inventory?.roots ?? await adminDb.listCollections();
+    if (inventory) {
+      const unknownGroups = inventory.nestedGroups.filter(name => !["versions", "questions", "settings"].includes(name));
+      for (const name of unknownGroups) {
+        const snapshot = await adminDb.collectionGroup(name).limit(501).get();
+        required(snapshot.size <= 500, "Troppe sottocollezioni per l'unione demo.");
+        const hit = snapshot.docs.find(doc => doc.ref.path.split("/").length > 2 &&
+          (mentions(doc.data(), sourceId) || doc.ref.path.split("/").some(part => part.includes(sourceId))));
+        required(!hit, "Unione bloccata: riferimento in sottocollezione non migrata: " + hit?.ref.path);
+      }
+    }
     const snapshots=await Promise.all(cols.map(async col => ({name:col.id, snap:await col.get()})));
     // La scansione di produzione ha individuato tre famiglie di sottocollezioni
     // che possono contenere playerId: versioni tabellini, snapshot quiz e preferenze.

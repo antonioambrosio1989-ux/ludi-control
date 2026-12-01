@@ -1,4 +1,5 @@
 import { FieldValue, DocumentReference, type Timestamp, type Firestore, type DocumentData } from "firebase-admin/firestore";
+import { discoverPlayerMergeCollections } from "./playerMergeCollectionInventory";
 import { requirePlayerMergeLock } from "./playerMergeLock";
 import { canApplyMergeInDemo, mergePlanDigest } from "./playerMergeSafety";
 
@@ -29,11 +30,9 @@ function newer(a: Timestamp, b: Timestamp) {
   return a.seconds > b.seconds || (a.seconds === b.seconds && a.nanoseconds > b.nanoseconds);
 }
 
-// Demo only. Scan known collection groups and existing root collections in
-// addition to the backup write set. This is conservative: later edits that
-// still mention either identity can block restore even if otherwise harmless.
-// Unknown nested collections and new roots appearing after enumeration are
-// not certified by this check; production remains disabled.
+// Demo only. Scan discovered nested collection groups and roots. Later edits
+// mentioning either identity can block restore conservatively. New namespaces
+// created by an unguarded Admin SDK writer after discovery remain uncertified.
 export async function restorePlayerMerge(db: Firestore, uid: string, input: Record<string, unknown>, lockToken?: string) {
   const projectId = (db as unknown as {projectId?: unknown}).projectId;
   required(typeof projectId === "string" && canApplyMergeInDemo(process.env, projectId), "Ripristino solo demo.");
@@ -43,7 +42,7 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
   if (apply) required(input.confirmation === "RIPRISTINA", "Conferma esplicita RIPRISTINA obbligatoria.");
   if (apply) required(typeof input.restoreDigest === "string" && /^[a-f0-9]{64}$/.test(input.restoreDigest), "Anteprima ripristino obbligatoria.");
   const auditRef = db.collection("playerMergeAudits").doc(input.auditId);
-  const collections = await db.listCollections();
+  const { roots: collections, nestedGroups } = await discoverPlayerMergeCollections(db);
   required(collections.length <= 100, "Troppe raccolte per il ripristino demo.");
   return db.runTransaction(async tx => {
     if (apply) await requirePlayerMergeLock(db, tx, lockToken, "restore-apply");
@@ -82,14 +81,14 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
     const ids = [data.sourcePlayerId as string, data.targetPlayerId as string];
     const scanned = await Promise.all([
       ...collections.map(col => tx.get(col.limit(501))),
-      ...["versions", "questions", "settings"].map(name => tx.get(db.collectionGroup(name).limit(501))),
+      ...[...new Set(["versions", "questions", "settings", ...nestedGroups])].map(name => tx.get(db.collectionGroup(name).limit(501))),
     ]);
     required(scanned.every(q => q.size <= 500) && scanned.reduce((n, q) => n + q.size, 0) <= 2500,
       "Archivio troppo grande per la verifica di ripristino demo.");
     const affected = new Set(paths);
     for (const query of scanned) for (const doc of query.docs) {
       if (doc.ref.path === auditRef.path || affected.has(doc.ref.path) || !newer(doc.updateTime, audit.createTime!)) continue;
-      required(!ids.some(id => doc.id.includes(id)) && !mentionsIdentity(doc.data(), ids),
+      required(!ids.some(id => doc.ref.path.split("/").some(part => part.includes(id))) && !mentionsIdentity(doc.data(), ids),
         "Nuovo riferimento o modifica successiva al merge: " + doc.ref.path);
     }
     const restoreDigest = mergePlanDigest(uid,data.targetPlayerId,data.sourcePlayerId,[

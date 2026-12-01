@@ -3,6 +3,8 @@ import { FieldValue } from "firebase-admin/firestore";
 import { createHash } from "node:crypto";
 import { adminAuth, adminDb } from "@/src/lib/firebaseAdmin";
 
+import { assertPlayerMergeUnlocked, assertExistingRosterPlayers, PLAYER_MERGE_BUSY, PLAYER_MERGE_MISSING } from "@/src/services/player/playerMergeWriteGuard";
+
 export const runtime = "nodejs";
 
 type Side = "home" | "away";
@@ -44,6 +46,7 @@ export async function POST(request: NextRequest) {
       const requestRef = adminDb.collection("lineupRequests").doc(`${matchId}__${teamId}`);
       const auditRef = adminDb.collection("lineupAdminEdits").doc();
       await adminDb.runTransaction(async (tx) => {
+        await assertPlayerMergeUnlocked(adminDb, tx);
         const [matchSnap, lineupSnap, requestSnap] = await Promise.all([
           tx.get(matchRef), tx.get(lineupRef), tx.get(requestRef),
         ]);
@@ -114,6 +117,7 @@ export async function POST(request: NextRequest) {
       const requestRef = adminDb.collection("lineupRequests").doc(`${matchId}__${teamId}`);
       const auditRef = adminDb.collection("lineupAdminEdits").doc();
       await adminDb.runTransaction(async (tx) => {
+        await assertPlayerMergeUnlocked(adminDb, tx);
         const [matchSnap, lineupSnap, requestSnap] = await Promise.all([
           tx.get(matchRef), tx.get(lineupRef), tx.get(requestRef),
         ]);
@@ -155,6 +159,7 @@ export async function POST(request: NextRequest) {
        const requestRef = adminDb.collection("lineupRequests").doc(`${matchId}__${teamId}`);
        const auditRef = adminDb.collection("lineupAdminEdits").doc();
        await adminDb.runTransaction(async (tx) => {
+         await assertPlayerMergeUnlocked(adminDb, tx);
          const [matchSnap, lineupSnap, requestSnap] = await Promise.all([
            tx.get(matchRef), tx.get(lineupRef), tx.get(requestRef),
          ]);
@@ -225,6 +230,7 @@ export async function POST(request: NextRequest) {
     const auditRef = adminDb.collection("lineupAdminEdits").doc();
     const validatedSide = side as Side;
     await adminDb.runTransaction(async (tx) => {
+      await assertPlayerMergeUnlocked(adminDb, tx);
       const [matchSnap, lineupSnap, requestSnap] = await Promise.all([
         tx.get(matchRef), tx.get(lineupRef), tx.get(requestRef),
       ]);
@@ -257,6 +263,10 @@ export async function POST(request: NextRequest) {
       }));
       if (!(playerIds as string[]).every((id) => active.has(id)))
         throw new Error("Uno o più giocatori non appartengono alla rosa attiva.");
+      await assertExistingRosterPlayers(adminDb, tx, playerIds as string[]);
+      const tombstones = [...new Set(playerIds as string[])].map(id => adminDb.doc(`playerMergeTombstones/${id}`));
+      if (tombstones.length && (await tx.getAll(...tombstones)).some(doc => doc.exists))
+        throw new Error(PLAYER_MERGE_MISSING);
       const oldGuests = Array.isArray(old.guestPlayers) ? old.guestPlayers.map(asRecord) : [];
       let guests = oldGuests;
       let selectedGoalkeeper = typeof goalkeeperId === "string" ? goalkeeperId : "";
@@ -296,6 +306,10 @@ export async function POST(request: NextRequest) {
     });
     return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof Error && error.message === PLAYER_MERGE_BUSY)
+      return errorResponse("Unione o ripristino giocatori in corso: riprovare dopo la conclusione.", 409);
+    if (error instanceof Error && error.message === PLAYER_MERGE_MISSING)
+      return errorResponse("Profilo giocatore non disponibile: aggiorna la formazione.", 409);
     console.error("Admin lineup save error:", error);
     return errorResponse(error instanceof Error ? error.message : "Salvataggio non riuscito.", 400);
   }

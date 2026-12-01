@@ -18,7 +18,7 @@ vi.mock("@/src/lib/firebaseAdmin", async () => {
   const name = "lineups-route-emulator-test";
   const app = getApps().find((item) => item.name === name) ?? initializeApp({ projectId: PROJECT }, name);
   return {
-    adminDb: getFirestore(app),
+    adminDb: getFirestore(app, "default"),
     adminAuth: {
       verifyIdToken: vi.fn(async (token: string) => {
         if (token !== "test-admin-token") throw new Error("Unauthenticated");
@@ -111,7 +111,7 @@ beforeAll(async () => {
   if (!probe.ok && probe.status >= 500) throw new Error("Firestore Emulator non raggiungibile.");
 
   app = initializeApp({ projectId: PROJECT }, `test-${randomUUID()}`);
-  db = getFirestore(app);
+  db = getFirestore(app, "default");
   const { POST: lineups } = await import("@/app/api/admin/lineups/route");
   const { POST: registry } = await import("@/app/api/admin/season-roster-registry/route");
   lineupPost = lineups;
@@ -145,6 +145,33 @@ afterEach(async () => {
 });
 
 describe("Ludi Control â€” API formazioni (emulatore Firestore)", () => {
+  it("blocks all four lineup mutations during merge and permits retry", async () => {
+    await seedLineup([guest("g1", "Allocca Giovanni")]);
+    const lock = db.doc("playerMergeLocks/global");
+    await lock.create({token:"lineups-demo-test", action:"apply"});
+    const base = {...common(), guestId:"g1", expectedGuestName:"Allocca Giovanni"};
+    try {
+      for (const body of [
+        {...base, action:"approve_guest"},
+        {...base, action:"rename_guest", firstName:"Giovanni",lastName:"Allocca"},
+        {...base, action:"delete_guest"},
+        {...common(), playerIds:[],expectedPlayerIds:[],goalkeeperId:null,expectedGoalkeeperId:null},
+      ]) expect((await post(lineupPost,body)).status).toBe(409);
+      expect((await lineupRef.get()).get("home.approvedGuestIds")).toEqual([]);
+      expect((await db.collection("lineupAdminEdits").where("matchId","==",matchId).get()).empty).toBe(true);
+    } finally { await lock.delete(); }
+    expect((await post(lineupPost,{...base,action:"approve_guest"})).status).toBe(200);
+  });
+  it("rejects stale active roster containing a tombstoned identity", async () => {
+    const id = `merged_${testId}`;
+    await seedLineup([]);
+    await tracked(`players/${id}`).set({competitionId});
+    await tracked(`seasonPlayers/stale_${testId}`).set({seasonId, teamId, playerId:id,status:"active"});
+    await tracked(`playerMergeTombstones/${id}`).set({targetPlayerId:"target"});
+    const response = await post(lineupPost,{...common(),playerIds:[id],expectedPlayerIds:[],goalkeeperId:null,expectedGoalkeeperId:null});
+    expect(response.status).toBe(409);
+    expect((await lineupRef.get()).get("home.playerIds")).toEqual([]);
+  });
   it("approva un temporaneo soltanto nella partita", async () => {
     await seedLineup([guest("g1", "Allocca Giovanni")]);
     const response = await post(lineupPost, { action: "approve_guest", ...common(), guestId: "g1", expectedGuestName: "Allocca Giovanni" });

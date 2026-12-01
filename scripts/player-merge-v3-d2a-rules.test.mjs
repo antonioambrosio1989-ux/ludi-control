@@ -69,6 +69,9 @@ test('V3-D2A: client writes freeze globally, reads and existing rules remain int
     await assertFails(getDoc(doc(admin,'playerMergeAudits/a')));
     await assertFails(getDoc(doc(admin,'playerMergeAudits/a/playerMergeBackupDocuments/0')));
     await assertFails(deleteDoc(doc(admin,'playerMergeAudits/a/playerMergeBackupDocuments/0')));
+    await assertFails(setDoc(doc(admin,'matchPublicationJobs/job'),{status:'running'}));
+    await assertFails(setDoc(doc(admin,'matchPublicationLocks/s'),{token:'job'}));
+    await assertFails(setDoc(doc(admin,'matches/new'),{status:'scheduled'}));
     await remove('playerMergeLocks/global');
     await assertFails(updateDoc(doc(admin,'matchReports/m'),{updatedAt:serverTimestamp()}));
     await assertFails(updateDoc(doc(admin,'finalStageMatchReports/f'),{updatedAt:serverTimestamp()}));
@@ -79,7 +82,41 @@ test('V3-D2A: client writes freeze globally, reads and existing rules remain int
     await assertFails(deleteDoc(doc(admin,'playerMergeTombstones/old')));
     await assertFails(setDoc(doc(admin,'playerMergeTombstones/new'),{targetPlayerId:'p'}));
     await assertSucceeds(setDoc(doc(admin,'players/new'),{firstName:'New'}));
+    // V3-D2C4A: verify the post-write scalar field, not the document ID.
+    for (const root of ['historicalPlayerSeasonStats','disciplinaryRecords','disciplinarySuspensions']) {
+      const valid = doc(admin,`${root}/valid`);
+      const stale = doc(admin,`${root}/stale`);
+      await assertSucceeds(setDoc(valid,{playerId:'p',seasonId:'s'}));
+      await assertFails(setDoc(stale,{playerId:'old',seasonId:'s'}));
+      await assertFails(setDoc(stale,{seasonId:'s'}));
+      await assertFails(updateDoc(valid,{playerId:'old'}));
+      await assertSucceeds(updateDoc(valid,{updatedAt:serverTimestamp()}));
+      await assertSucceeds(setDoc(doc(admin,`${root}/legacy`),{playerId:'legacy|id',seasonId:'s'}));
+      await assertSucceeds(deleteDoc(doc(admin,`${root}/legacy`)));
+      await seed(`${root}/stale`,{playerId:'old',seasonId:'s'});
+      await assertFails(updateDoc(stale,{updatedAt:serverTimestamp()}));
+      await assertSucceeds(deleteDoc(stale));
+    }
+    const staleFavorites = [{competitionId:'c',playerId:'old'}];
+    const preferences = doc(user,'users/user/settings/preferences');
+    await assertFails(updateDoc(preferences,{favoritePlayers:staleFavorites,updatedAt:serverTimestamp()}));
+    await assertFails(updateDoc(doc(admin,'users/user/settings/preferences'),{favoritePlayers:staleFavorites}));
+    const newUser = env.authenticatedContext('new-user').firestore();
+    await assertFails(setDoc(doc(newUser,'users/new-user/settings/preferences'),{...pref(),favoritePlayers:staleFavorites}));
+    await assertSucceeds(setDoc(doc(newUser,'users/new-user/settings/preferences'),pref()));
+    const legacyFavorites = ['p','p2','p3'].map(playerId=>({competitionId:'c',playerId}));
+    await seed('users/user/settings/preferences',{...pref(),favoritePlayers:legacyFavorites});
+    await assertSucceeds(updateDoc(preferences,{notificationsEnabled:false,updatedAt:serverTimestamp()}));
+    await assertSucceeds(updateDoc(preferences,{favoritePlayers:[],updatedAt:serverTimestamp()}));
+    const mixed = writeBatch(admin);
+    mixed.update(doc(admin,'disciplinaryRecords/valid'),{playerId:'p',counter:1});
+    mixed.set(doc(admin,'historicalPlayerSeasonStats/invalid'),{playerId:'old',seasonId:'s'});
+    await assertFails(mixed.commit());
+    if ((await getDoc(doc(admin,'disciplinaryRecords/valid'))).data().counter !== undefined)
+      throw new Error('Atomic batch partially committed');
     await remove('playerMergeTombstones/old');
+    await assertSucceeds(setDoc(doc(admin,'disciplinaryRecords/old-restored'),{playerId:'old',seasonId:'s'}));
+    await assertSucceeds(updateDoc(preferences,{favoritePlayers:staleFavorites,updatedAt:serverTimestamp()}));
     await assertSucceeds(setDoc(doc(admin,'players/old'),{firstName:'Restored'}));
     await assertSucceeds(updateDoc(doc(admin,'players/p'),{firstName:'After'}));
     await assertSucceeds(updateDoc(doc(admin,'seasonPlayers/r'),{shirtNumber:11}));

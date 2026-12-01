@@ -254,3 +254,41 @@ describe("V3-D2C2 tombstones",()=>{
     expect((await db.doc(`players/${y.source}`).get()).exists).toBe(false);
   });
 });
+
+
+describe("V3-D2C4A merge barriers for publication and live operations",()=>{
+  it("blocks both apply operations for unfinished jobs and outstanding leases, including expired leases",async()=>{
+    const {acquirePlayerMergeLock,releasePlayerMergeLock,PLAYER_MERGE_LOCK_PATH}=await import("@/src/services/player/playerMergeLock");
+    const ref=db.doc(`matchPublicationJobs/barrier_${randomUUID()}`);
+    const lease=db.doc(`matchPublicationLocks/barrier_${randomUUID()}`);
+    try {
+      for(const status of ["pending","running","failed"]){
+        await ref.set({status});
+        for(const action of ["apply","restore-apply"] as const)
+          await expect(acquirePlayerMergeLock(db,action)).rejects.toThrow("Elaborazioni tabellini non concluse");
+        expect((await db.doc(PLAYER_MERGE_LOCK_PATH).get()).exists).toBe(false);
+      }
+      await ref.set({status:"completed"});
+      await lease.set({expiresAtMs:1});
+      await expect(acquirePlayerMergeLock(db,"apply")).rejects.toThrow("Elaborazioni tabellini non concluse");
+      await lease.delete();
+      const token=await acquirePlayerMergeLock(db,"apply");
+      await releasePlayerMergeLock(db,token);
+    } finally {await Promise.all([ref.delete(),lease.delete()]);}
+  });
+  it("blocks active competition locks and legacy live matches without a lock",async()=>{
+    const {acquirePlayerMergeLock,releasePlayerMergeLock,PLAYER_MERGE_LOCK_PATH}=await import("@/src/services/player/playerMergeLock");
+    const refs=[db.doc(`liveCenterState/barrier_${randomUUID()}`),db.doc(`matches/barrier_${randomUUID()}`),db.doc(`finalStageMatches/barrier_${randomUUID()}`)];
+    try {
+      for(const [index,ref] of refs.entries()){
+        await ref.set(index===0?{active:true}:{status:"live"});
+        for(const action of ["apply","restore-apply"] as const)
+          await expect(acquirePlayerMergeLock(db,action)).rejects.toThrow("Partita LIVE in corso");
+        expect((await db.doc(PLAYER_MERGE_LOCK_PATH).get()).exists).toBe(false);
+        await ref.set(index===0?{active:false}:{status:"finished"});
+      }
+      const token=await acquirePlayerMergeLock(db,"restore-apply");
+      await releasePlayerMergeLock(db,token);
+    } finally {await Promise.all(refs.map(ref=>ref.delete()));}
+  });
+});

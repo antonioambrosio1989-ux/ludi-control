@@ -16,6 +16,20 @@ export async function acquirePlayerMergeLock(db: Firestore, action: "apply" | "r
   const ref = db.doc(PLAYER_MERGE_LOCK_PATH);
   await db.runTransaction(async tx => {
     if ((await tx.get(ref)).exists) throw new Error("Unione o ripristino gia in corso: riprovare dopo la conclusione.");
+    // Fail closed on incomplete publication work (including failed jobs) and
+    // outstanding leases, even expired ones: a paused browser may resume.
+    // These are transaction reads, not a preflight outside the mutex.
+    const [lease, unfinishedJob, liveLock, regularLive, finalLive] = await Promise.all([
+      tx.get(db.collection("matchPublicationLocks").limit(1)),
+      tx.get(db.collection("matchPublicationJobs").where("status", "in", ["pending", "running", "failed"]).limit(1)),
+      tx.get(db.collection("liveCenterState").where("active", "==", true).limit(1)),
+      tx.get(db.collection("matches").where("status", "==", "live").limit(1)),
+      tx.get(db.collection("finalStageMatches").where("status", "==", "live").limit(1)),
+    ]);
+    if (!lease.empty || !unfinishedJob.empty)
+      throw new Error("Elaborazioni tabellini non concluse: completare o verificare le elaborazioni prima dell'unione o del ripristino.");
+    if (!liveLock.empty || !regularLive.empty || !finalLive.empty)
+      throw new Error("Partita LIVE in corso: terminare il live prima dell'unione o del ripristino.");
     tx.create(ref, {token, action, acquiredAt: FieldValue.serverTimestamp()});
   });
   return token;

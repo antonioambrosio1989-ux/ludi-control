@@ -13,6 +13,12 @@ service cloud.firestore {
     function playerMergeIdAvailable(id) {
       return !exists(/databases/$(database)/documents/playerMergeTombstones/$(id));
     }
+    // Check precisely the ID domain accepted by the merge API. Legacy IDs
+    // outside that domain cannot be tombstones; preserve them unchanged.
+    function playerMergeReferenceAvailable(id) {
+      return id is string && id.size() > 0
+        && (!id.matches('^[A-Za-z0-9_-]{1,180}$') || playerMergeIdAvailable(id));
+    }
     match /playerMergeAudits/{path=**} { allow read, write: if false; }
 
 
@@ -236,7 +242,7 @@ service cloud.firestore {
             && request.resource.data.favoritePlayers[index].competitionId is string
             && request.resource.data.favoritePlayers[index].competitionId.size() > 0
             && request.resource.data.favoritePlayers[index].playerId is string
-            && request.resource.data.favoritePlayers[index].playerId.size() > 0
+            && playerMergeReferenceAvailable(request.resource.data.favoritePlayers[index].playerId)
           );
       }
 
@@ -328,7 +334,7 @@ service cloud.firestore {
        * ======================================================
        */
 
-      allow update: if playerMergeClientWritesUnlocked() && (isAdmin()
+      allow update: if playerMergeClientWritesUnlocked() && validFavoritePlayers() && (isAdmin()
         || (
           request.auth != null
           && request.auth.uid == userId
@@ -337,7 +343,6 @@ service cloud.firestore {
             is bool
 
           && validNotificationPreferences()
-          && validFavoritePlayers()
         && validFavoriteTeam()
 
           && request.resource.data.createdAt ==
@@ -847,7 +852,9 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
+      allow create, update: if playerMergeClientWritesUnlocked() && isAdmin()
+        && playerMergeReferenceAvailable(request.resource.data.playerId);
+      allow delete: if playerMergeClientWritesUnlocked() && isAdmin();
     }
 
     /*
@@ -968,12 +975,16 @@ service cloud.firestore {
 
     match /disciplinaryRecords/{documentId} {
       allow read: if isAdmin();
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
+      allow create, update: if playerMergeClientWritesUnlocked() && isAdmin()
+        && playerMergeReferenceAvailable(request.resource.data.playerId);
+      allow delete: if playerMergeClientWritesUnlocked() && isAdmin();
     }
 
     match /disciplinarySuspensions/{documentId} {
       allow read: if isAdmin();
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
+      allow create, update: if playerMergeClientWritesUnlocked() && isAdmin()
+        && playerMergeReferenceAvailable(request.resource.data.playerId);
+      allow delete: if playerMergeClientWritesUnlocked() && isAdmin();
     }
 
     /*

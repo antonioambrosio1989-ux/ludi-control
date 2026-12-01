@@ -2,7 +2,10 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { NextRequest } from "next/server";
 import { randomUUID } from "node:crypto";
 import { initializeApp, deleteApp, getApps, type App } from "firebase-admin/app";
-import { getFirestore, type Firestore } from "firebase-admin/firestore";
+import { getFirestore, Timestamp, type Firestore } from "firebase-admin/firestore";
+import { Timestamp as ClientTimestamp } from "firebase/firestore";
+import { encodeHallOfChampionsData } from "@/src/services/awards/HallOfChampionsWire";
+import { POST as writeChampions } from "../app/api/admin/hall-of-champions/route";
 import type { MatchWizardData } from "@/src/types/MatchWizardData";
 import { createTemporaryGoalkeeperId, createTemporaryLineupGuestId } from "@/src/services/match/TemporaryMatchPlayer";
 import { collectMatchReportMergeableIds } from "@/src/services/match/MatchReportPlayerMergeGuard";
@@ -69,6 +72,7 @@ beforeEach(async () => {
   playerId = `player_${randomUUID()}`;
   await Promise.all([
     db.doc("playerMergeLocks/global").delete(),
+    db.doc("historicalArchiveLocks/global").delete(),
     db.doc(`seasons/${seasonId}`).set({ status: "active", competitionId: "demo-competition" }),
     matchRef("regular").set({ ...identity(), status: "finished", homeScore: 3, awayScore: 2, published: true }),
     matchRef("final").set({ ...identity(), status: "finished", homeScore: 3, awayScore: 2, published: true }),
@@ -76,6 +80,7 @@ beforeEach(async () => {
 });
 afterAll(async () => {
   await db.doc("playerMergeLocks/global").delete();
+  await db.doc("historicalArchiveLocks/global").delete();
   await deleteApp(app);
 });
 
@@ -281,5 +286,88 @@ describe("V3-D2C4B2 Matchweek Awards reference guard", () => {
     a.confirmedTeamOfWeekPlayers = [playerId, "two", "three", "four", "five"].map(snapshotPlayer);
     expect((await callAwards({ ...a, ludiWeekPublished: true, topFiveImageUrl: "https://example.test/top.jpg", playerOfTheWeekImageUrl: "https://example.test/mvp.jpg", ludiWeekInstagramPostIds: { gotw: "post" } })).status).toBe(200);
     expect((await awardsRef().get()).data()).toMatchObject({ ludiWeekPublished: true, ludiWeekInstagramPostIds: { gotw: "post" } });
+  });
+});
+
+const championsRef = (id: string) => db.doc(`hallOfChampions/${id}`);
+const archiveRef = () => db.doc("historicalArchiveLocks/global");
+function championsData(id = playerId) {
+  return { seasonId, seasonName: "2025/26", competitionName: "Premier League", championTeamName: "Home", runnerUpTeamName: "Away",
+    championScore: 2, runnerUpScore: 1, finalGoals: [], roster: [{ playerId: id }],
+    finalReport: { homePlayers: [{ playerId }], awayPlayers: [{ playerId }] } };
+}
+async function callChampions(input: object, authorized = true) {
+  const req = new NextRequest("http://localhost/api/admin/hall-of-champions", {method:"POST", headers:{"content-type":"application/json", ...(authorized ? {authorization:"Bearer demo-admin"} : {})}, body:JSON.stringify(input)});
+  const response = await writeChampions(req);
+  return { status: response.status, data: await response.json() as {ok?: boolean; code?: string; id?: string} };
+}
+describe("V3-D2C4B2B Hall of Champions transactional protection", () => {
+  it("rejects unauthorized and malformed writes", async () => {
+    expect((await callChampions({action:"create",data:championsData()},false)).status).toBe(403);
+    expect((await callChampions({action:"create",data:{...championsData(),roster:{playerId}}})).status).toBe(400);
+    expect((await callChampions({action:"create",data:{...championsData(),createdAt:1}})).status).toBe(400);
+  });
+  it("rejects every obsolete nested player position", async () => {
+    await marker().set({targetPlayerId:playerId});
+    const variants = [championsData(oldId), {...championsData(),finalReport:{homePlayers:[{playerId:oldId}],awayPlayers:[]}}, {...championsData(),finalReport:{homePlayers:[],awayPlayers:[{playerId:` ${oldId} `}]}}];
+    for (const data of variants) expect(await callChampions({action:"create",data})).toMatchObject({status:409,data:{code:"STALE_CHAMPIONS_PLAYER"}});
+    const found = await db.collection("hallOfChampions").where("seasonId","==",seasonId).get();
+    expect(found.empty).toBe(true);
+  });
+  it("supports normal create, update, removal, and entries without permanent player IDs", async () => {
+    const data = {...championsData(),roster:[{firstName:"Legacy",lastName:"Player"},{playerId:"legacy|id"}],finalReport:{homePlayers:[],awayPlayers:[{firstName:"Historical"}]}};
+    const created = await callChampions({action:"create",data});
+    expect(created.status).toBe(200);
+    const id = created.data.id!;
+    const ref = championsRef(id);
+    await ref.update({legacyMetadata:"preserve"});
+    const before = (await ref.get()).data()!;
+    expect((await callChampions({action:"update",id,data:championsData()})).status).toBe(200);
+    const updated = (await ref.get()).data()!;
+    expect(updated.legacyMetadata).toBe("preserve");
+    expect(updated.createdAt).toEqual(before.createdAt);
+    expect(updated.roster).toEqual([{playerId}]);
+    expect((await callChampions({action:"delete",id})).status).toBe(200);
+    expect((await ref.get()).exists).toBe(false);
+  });
+  it("checks retained references on updates and never writes partially", async () => {
+    const id = `champ_${randomUUID()}`;
+    await marker().set({targetPlayerId:playerId});
+    await championsRef(id).set({...championsData(),legacyMetadata:{playerId:oldId}});
+    const before = (await championsRef(id).get()).data();
+    expect(await callChampions({action:"update",id,data:championsData()})).toMatchObject({status:409,data:{code:"STALE_CHAMPIONS_PLAYER"}});
+    expect((await championsRef(id).get()).data()).toEqual(before);
+  });
+  it("blocks concurrent merge and validates archive owner and token", async () => {
+    const lock = db.doc("playerMergeLocks/global");
+    await lock.set({token:"merge"});
+    expect(await callChampions({action:"create",data:championsData()})).toMatchObject({status:409,data:{code:"PLAYER_MERGE_BUSY"}});
+    await lock.delete();
+    await archiveRef().set({uid:"other-admin",token:"token",action:"replace"});
+    expect(await callChampions({action:"create",data:championsData(),archiveToken:"token"})).toMatchObject({status:409,data:{code:"ARCHIVE_BUSY"}});
+    await archiveRef().set({uid:"demo-admin",token:"token",action:"replace"});
+    for (const archiveToken of [undefined,"wrong"]) expect(await callChampions({action:"create",data:championsData(),archiveToken})).toMatchObject({status:409,data:{code:"ARCHIVE_BUSY"}});
+    expect((await callChampions({action:"create",data:championsData(),archiveToken:"token"})).status).toBe(200);
+    await archiveRef().delete();
+    expect(await callChampions({action:"archive-delete",id:"any",archiveToken:"token"})).toMatchObject({status:409,data:{code:"ARCHIVE_LOCK_NOT_OWNED"}});
+  });
+  it("restores exact timestamp values and blocks overwrite and stale snapshots", async () => {
+    await archiveRef().set({uid:"demo-admin",token:"token",action:"replace"});
+    const id = `champ_${randomUUID()}`;
+    const ts = new ClientTimestamp(1700000000,123456000);
+    const data = encodeHallOfChampionsData({...championsData(),createdAt:ts,updatedAt:ts,metadata:{at:ts}}, value => value instanceof ClientTimestamp ? {seconds:value.seconds,nanoseconds:value.nanoseconds} : null);
+    const input = {action:"archive-restore",id,data,archiveToken:"token"};
+    expect((await callChampions(input)).status).toBe(200);
+    const stored = (await championsRef(id).get()).data()!;
+    expect(stored.createdAt).toEqual(new Timestamp(1700000000,123456000));
+    expect(stored.metadata.at).toEqual(stored.createdAt);
+    expect(await callChampions(input)).toMatchObject({status:409,data:{code:"CHAMPIONS_EXISTS"}});
+    expect((await callChampions({action:"archive-update",id,data:{seasonName:"2026/27"},archiveToken:"token"})).status).toBe(200);
+    expect((await championsRef(id).get()).data()?.createdAt).toEqual(stored.createdAt);
+    expect((await callChampions({action:"archive-delete",id,archiveToken:"token"})).status).toBe(200);
+    await marker().set({targetPlayerId:playerId});
+    expect(await callChampions({...input,data:championsData(oldId)})).toMatchObject({status:409,data:{code:"STALE_CHAMPIONS_PLAYER"}});
+    expect((await championsRef(id).get()).exists).toBe(false);
+    await archiveRef().delete();
   });
 });

@@ -138,6 +138,13 @@ test('V3-D2A: client writes freeze globally, reads and existing rules remain int
     await assertFails(updateDoc(doc(admin,'matchweekAwards/s-mw1'),{confirmedMvpPlayerId:'old'}));
     await assertFails(updateDoc(doc(admin,'matchweekAwards/s-mw1'),{confirmedMvpPlayerId:'p'}));
     await assertSucceeds(deleteDoc(doc(admin,'matchweekAwards/s-mw1')));
+    await seed('hallOfChampions/champion',{roster:[{playerId:'p'}]});
+    await assertSucceeds(getDoc(doc(guest,'hallOfChampions/champion')));
+    await assertFails(setDoc(doc(admin,'hallOfChampions/new'),{roster:[{playerId:'p'}]}));
+    await assertFails(updateDoc(doc(admin,'hallOfChampions/champion'),{roster:[{playerId:'old'}]}));
+    await assertFails(updateDoc(doc(admin,'hallOfChampions/champion'),{seasonName:'2026/27'}));
+    await assertFails(deleteDoc(doc(admin,'hallOfChampions/champion')));
+    await assertFails(setDoc(doc(user,'hallOfChampions/new'),{roster:[]}));
     await remove('playerMergeTombstones/old');
     await assertSucceeds(setDoc(doc(admin,'disciplinaryRecords/old-restored'),{playerId:'old',seasonId:'s'}));
     await assertSucceeds(updateDoc(preferences,{favoritePlayers:staleFavorites,updatedAt:serverTimestamp()}));

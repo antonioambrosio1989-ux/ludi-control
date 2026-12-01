@@ -98,10 +98,12 @@ export class HistoricalSeasonArchiveImportService {
     seasonName,
     fileName,
     archive,
+    archiveToken,
   }: {
     seasonId: string;
     seasonName: string;
     fileName: string;
+    archiveToken?: string;
 
     archive:
       HistoricalSeasonArchiveImport;
@@ -501,6 +503,7 @@ await saveHistoricalHallOfFameAwards({
     ) {
       await saveHistoricalHallOfChampions({
         seasonId,
+        archiveToken,
 
         hallOfChampions,
       });

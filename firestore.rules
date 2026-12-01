@@ -837,10 +837,9 @@ service cloud.firestore {
      */
 
     match /hallOfChampions/{documentId} {
-      allow read:
-        if true;
-
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
+      allow read: if true;
+      // All writes require the authenticated server transaction.
+      allow create, update, delete: if false;
     }
 
     /*

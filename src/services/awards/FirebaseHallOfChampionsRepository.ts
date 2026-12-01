@@ -1,28 +1,22 @@
 import { mapDocument } from "@/src/lib/firestore/mappers/HallOfChampionsDocumentMapper";
 import {
-  addDoc,
   collection,
-  deleteDoc,
   doc,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
   query,
-  serverTimestamp,
-  updateDoc,
   where,
-  writeBatch,
   type Unsubscribe,
 } from "firebase/firestore";
 
 import { db } from "@/src/lib/firebase";
+import { writeHallOfChampions } from "./HallOfChampionsAdminApi";
 
 import type {
   CreateHallOfChampionsEntryInput,
   HallOfChampionsEntry,
-  HallOfChampionsFinalPlayer,
-  HallOfChampionsPlayer,
   UpdateHallOfChampionsEntryInput,
 } from "@/src/types/HallOfChampionsEntry";
 
@@ -303,119 +297,6 @@ function validateInput(
  * ============================================================
  */
 
-function replaceRosterPlayerId(
-  roster:
-    HallOfChampionsPlayer[],
-
-  sourcePlayerId:
-    string,
-
-  targetPlayerId:
-    string,
-): HallOfChampionsPlayer[] {
-  return roster.map(
-    (
-      player,
-    ) => {
-      if (
-        player.playerId !==
-        sourcePlayerId
-      ) {
-        return player;
-      }
-
-      return {
-        ...player,
-
-        playerId:
-          targetPlayerId,
-      };
-    },
-  );
-}
-
-function replaceFinalPlayersPlayerId(
-  players:
-    HallOfChampionsFinalPlayer[],
-
-  sourcePlayerId:
-    string,
-
-  targetPlayerId:
-    string,
-): HallOfChampionsFinalPlayer[] {
-  return players.map(
-    (
-      player,
-    ) => {
-      if (
-        player.playerId !==
-        sourcePlayerId
-      ) {
-        return player;
-      }
-
-      return {
-        ...player,
-
-        playerId:
-          targetPlayerId,
-      };
-    },
-  );
-}
-
-function entryContainsPlayerId(
-  entry:
-    HallOfChampionsEntry,
-
-  playerId:
-    string,
-): boolean {
-  const rosterContainsPlayer =
-    entry.roster.some(
-      (
-        player,
-      ) =>
-        player.playerId ===
-        playerId,
-    );
-
-  const homePlayersContainPlayer =
-    entry.finalReport
-      ?.homePlayers.some(
-        (
-          player,
-        ) =>
-          player.playerId ===
-          playerId,
-      ) ??
-    false;
-
-  const awayPlayersContainPlayer =
-    entry.finalReport
-      ?.awayPlayers.some(
-        (
-          player,
-        ) =>
-          player.playerId ===
-          playerId,
-      ) ??
-    false;
-
-  return (
-    rosterContainsPlayer ||
-    homePlayersContainPlayer ||
-    awayPlayersContainPlayer
-  );
-}
-
-/*
- * ============================================================
- * REPOSITORY
- * ============================================================
- */
-
 export const FirebaseHallOfChampionsRepository =
   {
     /*
@@ -539,19 +420,13 @@ export const FirebaseHallOfChampionsRepository =
     async create(
       input:
         CreateHallOfChampionsEntryInput,
+      archiveToken?: string,
     ): Promise<string> {
       validateInput(
         input,
       );
 
-      const reference =
-        await addDoc(
-          collection(
-            db,
-            COLLECTION_NAME,
-          ),
-
-          {
+      return writeHallOfChampions("create", undefined, {
             seasonId:
               input.seasonId ??
               null,
@@ -620,15 +495,7 @@ export const FirebaseHallOfChampionsRepository =
             roster:
               input.roster,
 
-            createdAt:
-              serverTimestamp(),
-
-            updatedAt:
-              serverTimestamp(),
-          },
-        );
-
-      return reference.id;
+          }, archiveToken);
     },
 
     /*
@@ -640,6 +507,7 @@ export const FirebaseHallOfChampionsRepository =
     async update(
       input:
         UpdateHallOfChampionsEntryInput,
+      archiveToken?: string,
     ): Promise<void> {
       const existingEntry =
         await getById(
@@ -658,14 +526,7 @@ export const FirebaseHallOfChampionsRepository =
         input,
       );
 
-      await updateDoc(
-        doc(
-          db,
-          COLLECTION_NAME,
-          input.entryId,
-        ),
-
-        {
+      await writeHallOfChampions("update", input.entryId, {
           seasonId:
             input.seasonId ??
             null,
@@ -734,10 +595,7 @@ export const FirebaseHallOfChampionsRepository =
           roster:
             input.roster,
 
-          updatedAt:
-            serverTimestamp(),
-        },
-      );
+        }, archiveToken);
     },
 
     /*
@@ -770,183 +628,9 @@ export const FirebaseHallOfChampionsRepository =
      * ========================================================
      */
 
-    async mergePlayerReferences({
-      sourcePlayerId,
-      targetPlayerId,
-    }: {
-      sourcePlayerId:
-        string;
-
-      targetPlayerId:
-        string;
-    }): Promise<void> {
-      const normalizedSourcePlayerId =
-        sourcePlayerId.trim();
-
-      const normalizedTargetPlayerId =
-        targetPlayerId.trim();
-
-      if (
-        !normalizedSourcePlayerId ||
-        !normalizedTargetPlayerId
-      ) {
-        throw new Error(
-          "playerId non valido.",
-        );
-      }
-
-      if (
-        normalizedSourcePlayerId ===
-        normalizedTargetPlayerId
-      ) {
-        throw new Error(
-          "Il profilo principale e quello duplicato devono essere diversi.",
-        );
-      }
-
-      /*
-       * Firestore non permette una query semplice
-       * su playerId annidato negli array di oggetti.
-       *
-       * Leggiamo quindi tutte le edizioni.
-       */
-
-      const snapshot =
-        await getDocs(
-          collection(
-            db,
-            COLLECTION_NAME,
-          ),
-        );
-
-      const affectedDocuments =
-        snapshot.docs.filter(
-          (
-            currentDocument,
-          ) => {
-            const entry =
-              mapDocument({
-                id:
-                  currentDocument.id,
-
-                data: () =>
-                  currentDocument.data(),
-              });
-
-            return entryContainsPlayerId(
-              entry,
-              normalizedSourcePlayerId,
-            );
-          },
-        );
-
-      if (
-        affectedDocuments.length ===
-        0
-      ) {
-        return;
-      }
-
-      /*
-       * Ogni documento genera una sola
-       * operazione update nel batch.
-       */
-
-      if (
-        affectedDocuments.length >
-        500
-      ) {
-        throw new Error(
-          "Troppe edizioni da aggiornare in una singola operazione.",
-        );
-      }
-
-      const batch =
-        writeBatch(
-          db,
-        );
-
-      for (
-        const currentDocument of
-          affectedDocuments
-      ) {
-        const entry =
-          mapDocument({
-            id:
-              currentDocument.id,
-
-            data: () =>
-              currentDocument.data(),
-          });
-
-        /*
-         * ----------------------------------------------------
-         * ROSA CAMPIONE
-         * ----------------------------------------------------
-         */
-
-        const nextRoster =
-          replaceRosterPlayerId(
-            entry.roster,
-            normalizedSourcePlayerId,
-            normalizedTargetPlayerId,
-          );
-
-        const updateData:
-          Record<
-            string,
-            unknown
-          > = {
-          roster:
-            nextRoster,
-
-          updatedAt:
-            serverTimestamp(),
-        };
-
-        /*
-         * ----------------------------------------------------
-         * TABELLINO FINALE
-         * ----------------------------------------------------
-         */
-
-        if (
-          entry.finalReport
-        ) {
-          updateData.finalReport =
-            {
-              ...entry.finalReport,
-
-              homePlayers:
-                replaceFinalPlayersPlayerId(
-                  entry.finalReport
-                    .homePlayers,
-
-                  normalizedSourcePlayerId,
-
-                  normalizedTargetPlayerId,
-                ),
-
-              awayPlayers:
-                replaceFinalPlayersPlayerId(
-                  entry.finalReport
-                    .awayPlayers,
-
-                  normalizedSourcePlayerId,
-
-                  normalizedTargetPlayerId,
-                ),
-            };
-        }
-
-        batch.update(
-          currentDocument.ref,
-
-          updateData,
-        );
-      }
-
-      await batch.commit();
+    async mergePlayerReferences(input: {sourcePlayerId: string; targetPlayerId: string}): Promise<void> {
+      void input;
+      throw new Error("Unione legacy disabilitata: usare Player Merge V3.");
     },
 
     /*
@@ -972,12 +656,6 @@ export const FirebaseHallOfChampionsRepository =
         );
       }
 
-      await deleteDoc(
-        doc(
-          db,
-          COLLECTION_NAME,
-          entryId,
-        ),
-      );
+      await writeHallOfChampions("delete", entryId);
     },
   };

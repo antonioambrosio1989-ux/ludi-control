@@ -446,6 +446,7 @@ if (
       try {
         const result =
           await HistoricalSeasonArchiveImportService.importArchive({
+            archiveToken: archiveToken ?? undefined,
             seasonId:
               createdSeason.id,
 
@@ -489,6 +490,7 @@ if (
          */
         await HistoricalSeasonArchiveResetService.clear(
           createdSeason.id,
+          archiveToken ?? undefined,
         );
 
         await FirebaseSeasonRepository.removeCompleted(
@@ -518,6 +520,7 @@ if (
         try {
           await HistoricalSeasonArchiveResetService.clear(
             createdSeasonId,
+            archiveToken ?? undefined,
           );
 
           await FirebaseSeasonRepository.removeCompleted(
@@ -746,6 +749,7 @@ if (
 
       try {
         await HistoricalSeasonArchiveResetService.updateSeasonNameReferences({
+          archiveToken: archiveToken ?? undefined,
           seasonId:
             season.id,
 
@@ -776,6 +780,7 @@ if (
 
         try {
           await HistoricalSeasonArchiveResetService.updateSeasonNameReferences({
+            archiveToken: archiveToken ?? undefined,
             seasonId:
               season.id,
 
@@ -880,6 +885,7 @@ if (
 
       await HistoricalSeasonArchiveResetService.clear(
         seasonId,
+        archiveToken ?? undefined,
       );
 
       try {
@@ -891,6 +897,7 @@ if (
       ) {
         await HistoricalSeasonArchiveResetService.restore(
           snapshot,
+          archiveToken ?? undefined,
         );
 
         throw removeError;
@@ -958,11 +965,13 @@ if (
 
       await HistoricalSeasonArchiveResetService.clear(
         seasonId,
+        archiveToken ?? undefined,
       );
 
       try {
         const result =
           await HistoricalSeasonArchiveImportService.importArchive({
+            archiveToken: archiveToken ?? undefined,
             seasonId,
             seasonName,
             fileName,
@@ -977,6 +986,7 @@ if (
         try {
           await HistoricalSeasonArchiveResetService.restoreManualMedia(
             snapshot,
+            archiveToken ?? undefined,
           );
         } catch (
           mediaError
@@ -1012,6 +1022,7 @@ if (
         try {
           await HistoricalSeasonArchiveResetService.restore(
             snapshot,
+            archiveToken ?? undefined,
           );
         } catch (
           rollbackError

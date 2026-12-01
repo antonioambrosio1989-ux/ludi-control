@@ -332,12 +332,14 @@ export function buildHistoricalHallOfChampions({
 export async function saveHistoricalHallOfChampions({
   seasonId,
   hallOfChampions,
+  archiveToken,
 }: {
   seasonId:
     string;
 
   hallOfChampions:
     DerivedHallOfChampions;
+  archiveToken?: string;
 }) {
   const existingBySeasonId =
     await FirebaseHallOfChampionsRepository
@@ -552,7 +554,7 @@ export async function saveHistoricalHallOfChampions({
           .finalMvpPhotoKey,
 
       roster,
-    });
+    }, archiveToken);
 
     return;
   }
@@ -609,7 +611,7 @@ export async function saveHistoricalHallOfChampions({
     finalGoals,
 
     roster,
-  });
+  }, archiveToken);
 }
 
 /*

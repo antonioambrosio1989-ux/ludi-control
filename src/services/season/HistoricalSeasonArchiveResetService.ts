@@ -11,6 +11,7 @@ import {
 } from "firebase/firestore";
 
 import { db } from "@/src/lib/firebase";
+import { writeHallOfChampions } from "@/src/services/awards/HallOfChampionsAdminApi";
 
 const HISTORICAL_STATS_COLLECTION =
   "historicalPlayerSeasonStats";
@@ -193,6 +194,7 @@ export class HistoricalSeasonArchiveResetService {
 
   static async clear(
     seasonId: string,
+    archiveToken?: string,
   ): Promise<void> {
     const normalizedSeasonId =
       normalizeSeasonId(
@@ -327,9 +329,7 @@ export class HistoricalSeasonArchiveResetService {
       });
     }
 
-    await executeOperations(
-      operations,
-    );
+    await executeOperations(operations, archiveToken);
   }
 
   /*
@@ -373,9 +373,7 @@ export class HistoricalSeasonArchiveResetService {
         }),
       );
 
-    await executeOperations(
-      operations,
-    );
+    await executeOperations(operations);
   }
 
   /*
@@ -387,14 +385,13 @@ export class HistoricalSeasonArchiveResetService {
   static async restore(
     snapshot:
       HistoricalSeasonArchiveSnapshot,
+    archiveToken?: string,
   ): Promise<void> {
     /*
      * Elimina eventuali dati creati dal tentativo di import
      * prima di ripristinare lo stato precedente.
      */
-    await this.clear(
-      snapshot.seasonId,
-    );
+    await this.clear(snapshot.seasonId, archiveToken);
 
     const operations:
       BatchOperation[] =
@@ -481,9 +478,7 @@ export class HistoricalSeasonArchiveResetService {
       });
     }
 
-    await executeOperations(
-      operations,
-    );
+    await executeOperations(operations, archiveToken);
   }
 
   /*
@@ -501,6 +496,7 @@ export class HistoricalSeasonArchiveResetService {
   static async restoreManualMedia(
     snapshot:
       HistoricalSeasonArchiveSnapshot,
+    archiveToken?: string,
   ): Promise<void> {
     const [
       newHallOfFame,
@@ -642,9 +638,7 @@ export class HistoricalSeasonArchiveResetService {
       }
     }
 
-    await executeOperations(
-      operations,
-    );
+    await executeOperations(operations, archiveToken);
   }
 
   /*
@@ -656,9 +650,11 @@ export class HistoricalSeasonArchiveResetService {
   static async updateSeasonNameReferences({
     seasonId,
     seasonName,
+    archiveToken,
   }: {
     seasonId: string;
     seasonName: string;
+    archiveToken?: string;
   }): Promise<void> {
     const normalizedSeasonId =
       normalizeSeasonId(
@@ -849,9 +845,7 @@ export class HistoricalSeasonArchiveResetService {
       });
     }
 
-    await executeOperations(
-      operations,
-    );
+    await executeOperations(operations, archiveToken);
   }
 }
 
@@ -1193,69 +1187,39 @@ function pickChampionMedia(
   return result;
 }
 
-async function executeOperations(
-  operations:
-    BatchOperation[],
-): Promise<void> {
-  for (
-    let start = 0;
-    start <
-    operations.length;
-    start +=
-      BATCH_SIZE
-  ) {
-    const chunk =
-      operations.slice(
-        start,
-        start +
-          BATCH_SIZE,
-      );
-
-    const batch =
-      writeBatch(
-        db,
-      );
-
-    for (
-      const operation of
-        chunk
-    ) {
-      const reference =
-        doc(
-          db,
-          operation.collectionName,
-          operation.id,
-        );
-
-      if (
-        operation.type ===
-        "delete"
-      ) {
-        batch.delete(
-          reference,
-        );
-
-        continue;
-      }
-
-      if (
-        operation.type ===
-        "set"
-      ) {
-        batch.set(
-          reference,
-          operation.data,
-        );
-
-        continue;
-      }
-
-      batch.update(
-        reference,
-        operation.data,
-      );
-    }
-
-    await batch.commit();
+async function executeOperations(operations: BatchOperation[], archiveToken?: string): Promise<void> {
+  if (operations.some(op => op.collectionName === HALL_OF_CHAMPIONS_COLLECTION) && !archiveToken) {
+    throw new Error("Blocco archivio richiesto per modificare l'Albo d'Oro.");
   }
+  let batch = writeBatch(db);
+  let count = 0;
+  const flush = async () => {
+    if (!count) return;
+    await batch.commit();
+    batch = writeBatch(db);
+    count = 0;
+  };
+  for (const operation of operations) {
+    if (operation.collectionName === HALL_OF_CHAMPIONS_COLLECTION) {
+      await flush();
+      if (operation.type === "delete") {
+        await writeHallOfChampions("archive-delete", operation.id, undefined, archiveToken);
+      } else if (operation.type === "set") {
+        await writeHallOfChampions("archive-restore", operation.id, operation.data, archiveToken);
+      } else {
+        // These updates previously used serverTimestamp(); the server now owns that field.
+        const patch = { ...operation.data };
+        delete patch.updatedAt;
+        await writeHallOfChampions("archive-update", operation.id, patch, archiveToken);
+      }
+      continue;
+    }
+    const reference = doc(db, operation.collectionName, operation.id);
+    if (operation.type === "delete") batch.delete(reference);
+    else if (operation.type === "set") batch.set(reference, operation.data);
+    else batch.update(reference, operation.data);
+    count++;
+    if (count === BATCH_SIZE) await flush();
+  }
+  await flush();
 }

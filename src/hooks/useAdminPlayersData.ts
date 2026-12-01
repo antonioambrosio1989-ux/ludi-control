@@ -26,7 +26,7 @@ import {
   FirebaseSeasonPlayerRepository,
 } from "@/src/services/player/FirebaseSeasonPlayerRepository";
 
-import { mergePlayersAdminApi } from "@/src/services/player/mergePlayersAdminApi";
+import { mergePlayersAdminApi, previewPlayersAdminApi } from "@/src/services/player/mergePlayersAdminApi";
 
 import type {
   PlayerProfile,
@@ -1126,115 +1126,27 @@ const error =
       return;
     }
 
-    const targetIsCurrent =
-      seasonPlayers.some(
-        (
-          seasonPlayer,
-        ) =>
-          String(
-            seasonPlayer.playerId,
-          ) ===
-          String(
-            targetPlayer.id,
-          ),
-      );
-
-    const sourceIsCurrent =
-      seasonPlayers.some(
-        (
-          seasonPlayer,
-        ) =>
-          String(
-            seasonPlayer.playerId,
-          ) ===
-          String(
-            sourcePlayer.id,
-          ),
-      );
-
-    let effectiveTarget =
-      targetPlayer;
-
-    let effectiveSource =
-      sourcePlayer;
-
-    if (
-      !targetIsCurrent &&
-      sourceIsCurrent
-    ) {
-      effectiveTarget =
-        sourcePlayer;
-
-      effectiveSource =
-        targetPlayer;
-    }
-
-    const targetName =
-      `${effectiveTarget.firstName} ${effectiveTarget.lastName}`.trim();
-
-    const sourceName =
-      `${effectiveSource.firstName} ${effectiveSource.lastName}`.trim();
-
-    const automaticSelection =
-      !targetIsCurrent &&
-      sourceIsCurrent;
-
-    const confirmed =
-      window.confirm(
-        [
-          "UNIONE PROFILI GIOCATORE",
-          "",
-
-          ...(automaticSelection
-            ? [
-                "⚠️ Il profilo della stagione corrente è stato selezionato automaticamente come principale.",
-                "",
-              ]
-            : []),
-
-          `Profilo da mantenere: ${targetName}`,
-          `Profilo da eliminare: ${sourceName}`,
-          "",
-
-          "Verranno trasferiti:",
-          "• statistiche storiche",
-          "• associazioni stagionali",
-          "• premi Hall of Fame",
-          "• riferimenti nell'Albo d'Oro",
-          "• eventuali dati mancanti del profilo",
-          "",
-
-          `Il profilo "${sourceName}" verrà eliminato definitivamente.`,
-          "",
-
-          "Vuoi continuare?",
-        ].join(
-          "\n",
-        ),
-      );
-
-    if (
-      !confirmed
-    ) {
-      return;
-    }
-
-    setIsMerging(
-      true,
-    );
-
+    setIsMerging(true);
     try {
-      const result =
-        await mergePlayersAdminApi({
-          targetPlayerId:
-            effectiveTarget.id,
-
-          sourcePlayerId:
-            effectiveSource.id,
-
-          currentSeasonId:
-            currentSeason?.id,
-        });
+      const input = { targetPlayerId: targetPlayer.id, sourcePlayerId: sourcePlayer.id };
+      const preview = await previewPlayersAdminApi(input);
+      const summary = [
+        "ANTEPRIMA UNIONE PROFILI",
+        `Profilo da mantenere: ${preview.targetPlayerName}`,
+        `Profilo duplicato: ${preview.sourcePlayerName}`,
+        `Documenti interessati: ${preview.documentsAffected}`,
+        `Iscrizioni stagionali: ${preview.sourceRosters}`,
+        `Statistiche storiche: ${preview.historicalStats}`,
+        `Altri riferimenti: ${preview.otherReferences}`,
+        `Preferenze: ${preview.userPreferences}`,
+      ].join("\n");
+      if (!preview.applyAllowed) {
+        setMergeSuccess(summary + "\nAnalisi completata. Unione sospesa fino alla certificazione V3. Nessun dato modificato.");
+        return;
+      }
+      if (!window.confirm(summary + "\n\nConfermi che i profili appartengono alla stessa persona e vuoi eseguire il piano?")) return;
+      const result = await mergePlayersAdminApi(input, preview.planDigest);
+      if (!result.completed) throw new Error("Unione non confermata dal server.");
 
       await refresh();
 

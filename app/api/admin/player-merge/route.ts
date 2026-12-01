@@ -1,6 +1,6 @@
 import "server-only";
 import { NextRequest } from "next/server";
-import { createHash } from "node:crypto";
+import { canApplyMergeInDemo, mergePlanDigest } from "@/src/services/player/playerMergeSafety";
 import { isDeepStrictEqual } from "node:util";
 import { FieldValue, type DocumentReference, type DocumentData } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
@@ -23,21 +23,21 @@ const respond = (data: object, code = 200) => Response.json(data, {
 });
 const idOf = (seasonId: string, playerId: string) =>
   "sp_" + Buffer.from(JSON.stringify([seasonId, playerId]), "utf8").toString("base64url");
-const sha = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
+
 
 // Preserva Timestamp, GeoPoint e altri valori Firestore; non sostituisce sottostringhe.
 function rewrite(value: unknown, source: string, target: string): unknown {
   if (value === source) return target;
   if (Array.isArray(value)) return value.map(x => rewrite(x, source, target));
   if (!value || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return value;
-  const out: Record<string, unknown> = {};
+  const out: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   for (const [key, child] of Object.entries(value)) {
     const newKey = key === source ? target : key;
     if (Object.prototype.hasOwnProperty.call(out, newKey))
       throw new Error("Conflitto nelle prestazioni indicizzate per giocatore. Unione annullata.");
     out[newKey] = rewrite(child, source, target);
   }
-  return out;
+  return Object.fromEntries(Object.entries(out));
 }
 function mentions(value: unknown, id: string): boolean {
   if (value === id) return true;
@@ -58,7 +58,7 @@ function normalizeSeasonMetadata(target: unknown, source: unknown) {
 }
 function combineProfile(target: DocumentData, source: DocumentData): DocumentData {
   const patch: DocumentData = { ...target };
-  for (const field of ["birthYear", "photoUrl", "coverImageUrl", "preferredFoot", "baseRating"])
+  for (const field of ["photoUrl", "coverImageUrl", "preferredFoot", "baseRating"])
     if ((patch[field] === undefined || patch[field] === null || patch[field] === "") && source[field] !== undefined && source[field] !== null)
       patch[field] = source[field];
   if ((!patch.nationality || patch.nationality === "IT") && source.nationality && source.nationality !== "IT") patch.nationality = source.nationality;
@@ -73,7 +73,8 @@ function combineProfile(target: DocumentData, source: DocumentData): DocumentDat
 }
 
 export async function POST(request: NextRequest) {
-  try { await requireAdminApi(request); }
+  let uid: string;
+  try { ({ uid } = await requireAdminApi(request)); }
   catch { return respond({error: "Autenticazione amministratore richiesta."}, 403); }
   try {
     if (Number(request.headers.get("content-length") || 0) > 4096) return respond({error:"Richiesta troppo grande."},413);
@@ -85,20 +86,33 @@ export async function POST(request: NextRequest) {
     required(typeof input.sourcePlayerId === "string" && idPattern.test(input.sourcePlayerId), "ID duplicato non valido.");
     const targetId = input.targetPlayerId as string, sourceId = input.sourcePlayerId as string;
     required(targetId !== sourceId, "Selezionare due profili differenti.");
-    if (input.action === "apply" && process.env.LUDI_PLAYER_MERGE_ENABLED !== "true")
-      return respond({error:"Unione manuale non abilitata sul server. Configurare LUDI_PLAYER_MERGE_ENABLED=true."},403);
+    // V3-A: nessuna esecuzione reale prima della certificazione della concorrenza.
+    const runtimeProjectId = (adminDb as unknown as {
+      projectId?: unknown;
+    }).projectId;
+
+    const applyAllowed = process.env.NODE_ENV === "test" &&
+      typeof runtimeProjectId === "string" &&
+      canApplyMergeInDemo(process.env, runtimeProjectId);
+    if (input.action === "apply" && !applyAllowed)
+      return respond({error:"V3-A: unione sospesa in produzione; disponibile solo l'analisi."},403);
+    if (input.action === "apply")
+      required(typeof input.planDigest === "string" && /^[a-f0-9]{64}$/.test(input.planDigest),
+        "Anteprima obbligatoria. Ripetere l'analisi.");
     const targetRef=adminDb.doc(`players/${targetId}`), sourceRef=adminDb.doc(`players/${sourceId}`);
     const targetPrivateRef=adminDb.doc(`playerPrivateProfiles/${targetId}`),sourcePrivateRef=adminDb.doc(`playerPrivateProfiles/${sourceId}`);
     const [targetSnap,sourceSnap,targetPrivateSnap,sourcePrivateSnap]=await Promise.all([
       targetRef.get(),sourceRef.get(),targetPrivateRef.get(),sourcePrivateRef.get(),
     ]);
-    required(targetSnap.exists && sourceSnap.exists, "Uno dei profili non esiste piÃ¹. Aggiornare l'elenco.");
+    required(targetSnap.exists && sourceSnap.exists, "Uno dei profili non esiste più. Aggiornare l'elenco.");
     const target=targetSnap.data()!,source=sourceSnap.data()!;
-    required(target.competitionId === source.competitionId, "Competizioni differenti: unione vietata.");
-    const yearA=targetPrivateSnap.get("birthYear") ?? target.birthYear;
-    const yearB=sourcePrivateSnap.get("birthYear") ?? source.birthYear;
+    required(typeof target.competitionId === "string" && !!target.competitionId && target.competitionId === source.competitionId, "Competizioni differenti: unione vietata.");
+    required(target.birthYear == null && source.birthYear == null,
+      "Anno di nascita presente in un profilo pubblico: correggere prima i dati privati.");
+    const yearA=targetPrivateSnap.get("birthYear");
+    const yearB=sourcePrivateSnap.get("birthYear");
     if (yearA != null && yearB != null && Number(yearA)!==Number(yearB))
-      throw new Error("Anni di nascita differenti: correggere l'identitÃ  prima dell'unione.");
+      throw new Error("Anni di nascita differenti: correggere l'identità prima dell'unione.");
 
     // Audit completo delle raccolte radice. Variazioni ignote = BLOCCO, mai eliminazione cieca.
     const cols=await adminDb.listCollections();
@@ -128,6 +142,7 @@ export async function POST(request: NextRequest) {
     const rosterTarget: Planned[]=[];
     const all = snapshots.flatMap(c=>c.snap.docs.map(d=>({collection:c.name,doc:d})));
     const plan = (ref: DocumentReference<DocumentData>, before: DocumentData, after?: DocumentData, remove=false) => {
+      required(!Object.prototype.hasOwnProperty.call(before,"__create"),"Campo riservato nel documento: "+ref.path);
       if (planned.some(x=>x.ref.path===ref.path)) throw new Error("Pianificazione duplicata: "+ref.path);
       planned.push({ref,before,after,remove});
     };
@@ -143,11 +158,19 @@ export async function POST(request: NextRequest) {
     for (const x of [...rosterSource,...rosterTarget]) {
       required(idPattern.test(String(x.before.seasonId||"")), "Stagione rosa non valida.");
       const key=all.find(y=>y.collection==="seasonPlayerKeys"&&y.doc.id===registryId(x));
-      required(key && key.doc.get("seasonPlayerId")===x.ref.id && key.doc.get("playerId")===x.before.playerId,
+      required(key && key.doc.get("seasonPlayerId")===x.ref.id && key.doc.get("playerId")===x.before.playerId && key.doc.get("seasonId")===x.before.seasonId,
         "Registro univoco incoerente: "+x.ref.path+". Correggere il registro prima dell'unione.");
     }
     required(sourceKeys.length===rosterSource.length && targetKeys.length===rosterTarget.length,
       "Chiavi registro non coerenti con le iscrizioni stagionali.");
+    // Nessuna deduplicazione distruttiva di iscrizioni nella stessa stagione.
+    for (const x of rosterSource) {
+      required(!rosterTarget.some(y => y.before.seasonId === x.before.seasonId),
+        "Iscrizioni sovrapposte nella stessa stagione: migrazione dedicata necessaria.");
+      required(x.before.transferHistory === undefined ||
+        (Array.isArray(x.before.transferHistory) && x.before.transferHistory.length === 0),
+        "Cronologia trasferimenti presente: migrazione dedicata necessaria.");
+    }
     const extraRefs: Array<{collection:string;ref:DocumentReference<DocumentData>;data:DocumentData}> = [];
     for (const x of all) {
       if ((x.collection==="players"||x.collection==="playerPrivateProfiles") && [sourceId,targetId].includes(x.doc.id)) continue;
@@ -169,24 +192,15 @@ export async function POST(request: NextRequest) {
       plan(doc.ref, before, after);
     }
     for(const x of rosterSource) {
-      const other=rosterTarget.find(y=>y.before.seasonId===x.before.seasonId);
-      if(other) {
-        required(other.before.teamId===x.before.teamId,
-          `Conflitto rose ${x.before.seasonId}: squadre differenti. Nessuna modifica eseguita.`);
-        required(other.before.role===x.before.role,
-          `Ruoli differenti nella stagione ${x.before.seasonId}. Verificare manualmente.`);
-        plan(x.ref,x.before,undefined,true);
-      } else plan(x.ref,x.before,{...x.before,playerId:targetId,updatedAt:FieldValue.serverTimestamp()});
+      const converted = rewrite(x.before, sourceId, targetId) as DocumentData;
+      plan(x.ref, x.before, {...converted, updatedAt:FieldValue.serverTimestamp()});
       const k=sourceKeys.find(y=>y.doc.id===registryId(x));
       required(k,"Chiave di origine assente.");
-      plan(k!.doc.ref,k!.doc.data(),undefined,true);
-      if(!other){
-        const newRef=adminDb.doc(`seasonPlayerKeys/${idOf(x.before.seasonId,targetId)}`);
-        required(!all.some(y=>y.collection==="seasonPlayerKeys"&&y.doc.id===newRef.id),
-          "Chiave di destinazione giÃ  presente: "+newRef.id);
-        // Inserimento separato solo all'interno della transazione.
-        planned.push({ref:newRef,before:{__create:true},after:{seasonId:x.before.seasonId,playerId:targetId,seasonPlayerId:x.ref.id}});
-      }
+      plan(k.doc.ref,k.doc.data(),undefined,true);
+      const newRef=adminDb.doc(`seasonPlayerKeys/${idOf(x.before.seasonId,targetId)}`);
+      required(!all.some(y=>y.collection==="seasonPlayerKeys"&&y.doc.id===newRef.id),
+        "Chiave di destinazione gia presente: "+newRef.id);
+      planned.push({ref:newRef,before:{__create:true},after:{...k.doc.data(),seasonId:x.before.seasonId,playerId:targetId,seasonPlayerId:x.ref.id}});
     }
     for(const x of extraRefs){
       if(x.collection==="historicalPlayerSeasonStats"){
@@ -210,10 +224,16 @@ export async function POST(request: NextRequest) {
     if(sourcePrivateSnap.exists){
       if(targetPrivateSnap.exists){
         const merged={...sourcePrivateSnap.data(),...targetPrivateSnap.data()};
+        if (yearA == null && yearB != null) merged.birthYear = yearB;
         plan(targetPrivateRef,targetPrivateSnap.data()!,merged);
       } else planned.push({ref:targetPrivateRef,before:{__create:true},after:sourcePrivateSnap.data()!});
       plan(sourcePrivateRef,sourcePrivateSnap.data()!,undefined,true);
     }
+    for (const x of planned) {
+      if (!x.remove && x.after) required(!mentions(x.after, sourceId),
+        "Riferimento residuo nel piano: "+x.ref.path);
+    }
+    required(new Set(planned.map(x => x.ref.path)).size === planned.length, "Piano duplicato.");
     required(planned.length<=180,`Troppi documenti (${planned.length}); richiede migrazione dedicata.`);
     const result={targetPlayerId:targetId,sourcePlayerId:sourceId,
       targetPlayerName:`${target.firstName??""} ${target.lastName??""}`.trim(),
@@ -222,26 +242,47 @@ export async function POST(request: NextRequest) {
       historicalStats:extraRefs.filter(x=>x.collection==="historicalPlayerSeasonStats").length,
       otherReferences:extraRefs.filter(x=>x.collection!=="historicalPlayerSeasonStats").length,
       userPreferences:settingsWithSource.length};
-    if(input.action==="preview") return respond({...result,preview:true});
+    const guards = [
+      ...rosterTarget.map(x => ({ref:x.ref,before:x.before})),
+      ...targetKeys.map(x => ({ref:x.doc.ref,before:x.doc.data()})),
+      ...(!sourcePrivateSnap.exists ? [{ref:sourcePrivateRef,before:null}] : []),
+      ...(!targetPrivateSnap.exists && !sourcePrivateSnap.exists ? [{ref:targetPrivateRef,before:null}] : []),
+      ...(targetPrivateSnap.exists && !sourcePrivateSnap.exists ? [{ref:targetPrivateRef,before:targetPrivateSnap.data()!}] : []),
+    ];
+    const planDigest = mergePlanDigest(uid,targetId,sourceId,[
+      ...planned.map(x => ({path:x.ref.path,operation:x.remove ? "delete" : x.before.__create ? "create" : "set",before:x.before})),
+      ...guards.map(x => ({path:x.ref.path,operation:"read",before:x.before})),
+    ]);
+    if(input.action==="preview") return respond({...result,preview:true,planDigest,applyAllowed});
+    required(input.planDigest===planDigest,"Dati cambiati dopo l'anteprima. Ripetere l'analisi.");
     // Rilettura atomica dei documenti interessati, con controllo anti-variazione.
     const auditRef=adminDb.collection("playerMergeAudits").doc();
     await adminDb.runTransaction(async tx=>{
       const reads=await Promise.all(planned.map(x=>tx.get(x.ref)));
+      const guardReads=await Promise.all(guards.map(x=>tx.get(x.ref)));
+      guards.forEach((x,i)=>required(x.before===null ? !guardReads[i].exists : guardReads[i].exists && isDeepStrictEqual(guardReads[i].data(),x.before),
+        "Dati di controllo modificati: "+x.ref.path));
       planned.forEach((x,i)=>{
         const now=reads[i];
         if(x.before.__create) required(!now.exists,"Il documento da creare ora esiste: "+x.ref.path);
-        else required(now.exists && sha(now.data())===sha(x.before),
+        else required(now.exists && isDeepStrictEqual(now.data(),x.before),
           "Dati modificati durante l'anteprima: "+x.ref.path);
       });
-      for(const x of planned) {
+      for(const [index,x] of planned.entries()) {
+        // Backup atomico server-only. Se eccede i limiti Firestore, fallisce tutta la transazione.
+        tx.create(auditRef.collection("playerMergeBackupDocuments").doc(String(index)),{
+          path:x.ref.path, existed:!x.before.__create,
+          before:x.before.__create ? null : x.before,
+          operation:x.remove ? "delete" : x.before.__create ? "create" : "set",
+        });
         if(x.remove) tx.delete(x.ref);
         else if(x.before.__create) tx.create(x.ref,x.after!);
         else tx.set(x.ref,x.after!);
       }
-      tx.create(auditRef,{...result,at:FieldValue.serverTimestamp(),status:"completed",
+      tx.create(auditRef,{...result,uid,planDigest,version:"v3-a",at:FieldValue.serverTimestamp(),status:"completed",
         affectedPaths:planned.map(x=>x.ref.path)});
     },{maxAttempts:3});
-    return respond({...result,completed:true});
+    return respond({...result,completed:true,auditId:auditRef.id});
   }catch(e){
     const message=e instanceof Error?e.message:"Unione non riuscita.";
     console.error("LUDI PLAYER MERGE:",message);

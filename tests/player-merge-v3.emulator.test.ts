@@ -1,0 +1,106 @@
+import { randomUUID } from "node:crypto";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { NextRequest } from "next/server";
+import type { Firestore } from "firebase-admin/firestore";
+import type { App } from "firebase-admin/app";
+
+// Import the real route with only authentication and database initialization replaced.
+// This test must never use production credentials or a non-loopback endpoint.
+const projectId = "demo-ludi-player-merge-v3";
+let db: Firestore;
+let app: App;
+let post: typeof import("@/app/api/admin/player-merge/route").POST;
+vi.mock("server-only",()=>({}));
+vi.mock("@/src/lib/requireAdminApi",()=>({requireAdminApi:async(request:Request)=>{
+  if(request.headers.get("authorization")!=="Bearer demo") throw new Error("FORBIDDEN");
+  return {uid:"demo-admin"};
+}}));
+vi.mock("@/src/lib/firebaseAdmin",()=>({get adminDb(){return db;}}));
+
+beforeAll(async()=>{
+  if(process.env.FIRESTORE_EMULATOR_HOST!=="127.0.0.1:8188") throw new Error("EMULATORE DEMO OBBLIGATORIO");
+  if(process.env.GCLOUD_PROJECT!==projectId) throw new Error("PROGETTO DEMO OBBLIGATORIO");
+  vi.stubEnv("LUDI_PLAYER_MERGE_ENABLED","true");
+  vi.stubEnv("LUDI_PLAYER_MERGE_V3_DEMO","true");
+  const {initializeApp}=await import("firebase-admin/app");
+  const {getFirestore}=await import("firebase-admin/firestore");
+  app=initializeApp({projectId},"player-merge-v3-demo");
+  db=getFirestore(app,"default");
+  post=(await import("@/app/api/admin/player-merge/route")).POST;
+});
+afterAll(async()=>{
+  vi.unstubAllEnvs();
+  if(db) await db.terminate();
+  if(app) await (await import("firebase-admin/app")).deleteApp(app);
+});
+async function request(action:string,targetPlayerId:string,sourcePlayerId:string,planDigest?:string,auth=true){
+  const res=await post(new Request("http://localhost/api/admin/player-merge",{method:"POST",headers:{"Content-Type":"application/json",...(auth?{Authorization:"Bearer demo"}:{})},body:JSON.stringify({action,targetPlayerId,sourcePlayerId,planDigest})}) as NextRequest);
+  return {status:res.status,data:await res.json()};
+}
+const key=(season:string,player:string)=>"sp_"+Buffer.from(JSON.stringify([season,player])).toString("base64url");
+async function seed(overlap=false,transfer=false){
+  const tag=randomUUID(),target="t_"+tag,source="s_"+tag,season="season_"+tag,roster="roster_"+tag;
+  const record={seasonId:season,playerId:source,teamId:"team",role:"Portiere",status:"inactive",leftAt:"2026-10-01",inactivePeriods:[{from:"2026-10-01"}],...(transfer?{transferHistory:[{playerId:source}]}:{})};
+  await Promise.all([
+    db.doc(`players/${target}`).set({firstName:"Mario",lastName:"Rossi",competitionId:"demo"}),
+    db.doc(`players/${source}`).set({firstName:"Mario",lastName:"Rossi",competitionId:"demo"}),
+    db.doc(`playerPrivateProfiles/${source}`).set({birthYear:1990}),
+    db.doc(`seasonPlayers/${roster}`).set(record),
+    db.doc(`seasonPlayerKeys/${key(season,source)}`).set({seasonId:season,playerId:source,seasonPlayerId:roster}),
+    db.doc(`matchReports/report_${tag}`).set({players:[{playerId:source,goals:2}]}),
+  ]);
+  if(overlap) await Promise.all([
+    db.doc(`seasonPlayers/target_${roster}`).set({...record,playerId:target}),
+    db.doc(`seasonPlayerKeys/${key(season,target)}`).set({seasonId:season,playerId:target,seasonPlayerId:`target_${roster}`}),
+  ]);
+  return {tag,target,source,season,roster,record};
+}
+describe("V3-A real route on isolated Firestore",()=>{
+  it("rejects unauthenticated requests and apply without a preview",async()=>{
+    const x=await seed();
+    expect((await request("preview",x.target,x.source,undefined,false)).status).toBe(403);
+    expect((await request("apply",x.target,x.source)).status).toBe(409);
+    expect((await db.doc(`players/${x.source}`).get()).exists).toBe(true);
+  });
+  it("preview is read-only; confirmed plan preserves membership history, report and backup",async()=>{
+    const x=await seed();
+    const p=await request("preview",x.target,x.source);
+    expect(p.status).toBe(200); expect(p.data.applyAllowed).toBe(true);
+    expect((await db.doc(`players/${x.source}`).get()).exists).toBe(true);
+    const r=await request("apply",x.target,x.source,p.data.planDigest);
+    expect(r.status).toBe(200);expect(r.data.completed).toBe(true);
+    expect((await db.doc(`players/${x.source}`).get()).exists).toBe(false);
+    expect((await db.doc(`players/${x.target}`).get()).get("birthYear")).toBeUndefined();
+    expect((await db.doc(`playerPrivateProfiles/${x.target}`).get()).get("birthYear")).toBe(1990);
+    const membership=(await db.doc(`seasonPlayers/${x.roster}`).get()).data();
+    expect(membership).toMatchObject({...x.record,playerId:x.target});
+    expect((await db.doc(`seasonPlayerKeys/${key(x.season,x.source)}`).get()).exists).toBe(false);
+    expect((await db.doc(`seasonPlayerKeys/${key(x.season,x.target)}`).get()).get("seasonPlayerId")).toBe(x.roster);
+    expect((await db.doc(`matchReports/report_${x.tag}`).get()).get("players")).toEqual([{playerId:x.target,goals:2}]);
+    const backups=await db.collection(`playerMergeAudits/${r.data.auditId}/playerMergeBackupDocuments`).get();
+    expect(backups.size).toBe(p.data.documentsAffected);
+    expect(backups.docs.some(d=>d.get("path")===`seasonPlayers/${x.roster}`&&d.get("before.playerId")===x.source)).toBe(true);
+  });
+  it("blocks stale confirmation after a document changes",async()=>{
+    const x=await seed();const p=await request("preview",x.target,x.source);
+    expect(p.status).toBe(200);
+    await db.doc(`matchReports/report_${x.tag}`).update({players:[{playerId:x.source,goals:3}]});
+    expect((await request("apply",x.target,x.source,p.data.planDigest)).status).toBe(409);
+    expect((await db.doc(`players/${x.source}`).get()).exists).toBe(true);
+  });
+  it("blocks overlapping memberships",async()=>{
+    const x=await seed(true);expect((await request("preview",x.target,x.source)).status).toBe(409);
+    expect((await db.doc(`seasonPlayers/${x.roster}`).get()).exists).toBe(true);
+  });
+  it("blocks embedded transfer history and unknown references",async()=>{
+    const x=await seed(false,true);expect((await request("preview",x.target,x.source)).status).toBe(409);
+    const y=await seed();await db.doc(`seasonTransfers/transfer_${y.tag}`).set({playerId:y.source});
+    expect((await request("preview",y.target,y.source)).status).toBe(409);
+  });
+  it("disallows apply when demo flag is absent even with legacy flag enabled",async()=>{
+    const x=await seed();const p=await request("preview",x.target,x.source);expect(p.status).toBe(200);
+    vi.stubEnv("LUDI_PLAYER_MERGE_V3_DEMO","false");
+    try {expect((await request("apply",x.target,x.source,p.data.planDigest)).status).toBe(403);}
+    finally {vi.stubEnv("LUDI_PLAYER_MERGE_V3_DEMO","true");}
+  });
+});

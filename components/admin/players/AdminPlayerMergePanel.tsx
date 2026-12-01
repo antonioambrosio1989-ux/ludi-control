@@ -272,7 +272,7 @@ export default function AdminPlayerMergePanel({
               player={
                 sourcePlayer
               }
-              label="Questo profilo verrà eliminato"
+              label="Profilo duplicato da analizzare"
               type="source"
             />
           </div>
@@ -286,7 +286,7 @@ export default function AdminPlayerMergePanel({
 
         <div className="mt-5 rounded-[14px] border border-[#06142E]/8 bg-[#F4F7FB] p-4">
           <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#06142E]/40">
-            Dati trasferiti
+            Dati da verificare
           </p>
 
           <div className="mt-3 grid grid-cols-2 gap-2 text-xs font-bold text-[#06142E]/65">
@@ -324,11 +324,11 @@ export default function AdminPlayerMergePanel({
 
         <div className="mt-4 rounded-[14px] border border-amber-200 bg-amber-50 p-4">
           <p className="text-xs font-black uppercase text-amber-700">
-            ⚠️ Operazione irreversibile
+            ⚠️ Analisi preventiva V3
           </p>
 
           <p className="mt-1 text-xs font-bold leading-5 text-amber-700/70">
-            Al termine dell&apos;operazione il profilo duplicato verrà eliminato definitivamente.
+            In questa fase è disponibile solo l’analisi. Le unioni reali sono sospese.
           </p>
         </div>
 
@@ -356,7 +356,7 @@ export default function AdminPlayerMergePanel({
 
         {mergeSuccess && (
           <div className="mt-4 rounded-[13px] border border-green-200 bg-green-50 p-4">
-            <p className="text-sm font-bold text-green-700">
+            <p className="whitespace-pre-line text-sm font-bold text-green-700">
               ✓ {
                 mergeSuccess
               }
@@ -385,8 +385,8 @@ export default function AdminPlayerMergePanel({
           className="mt-5 flex h-14 w-full items-center justify-center rounded-[13px] bg-[#06142E] text-xs font-black uppercase text-white disabled:cursor-not-allowed disabled:opacity-35"
         >
           {isMerging
-            ? "Unione in corso..."
-            : "Unisci i due profili"}
+            ? "Analisi in corso..."
+            : "Analizza unione"}
         </button>
       </div>
     </section>

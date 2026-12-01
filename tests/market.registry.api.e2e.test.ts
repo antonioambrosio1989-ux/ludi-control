@@ -19,7 +19,7 @@ const teamB = `${PREFIX}-b`;
 const createdPlayers = new Set<string>();
 const createdKeys = new Set<string>();
 const createdTransfers = new Set<string>();
-const profileIds = ["create", "unknownteam", "batch-dupe", "batch-partial", "bad", "multi-ok-1", "multi-ok-2", "shirt-dupe-1", "shirt-dupe-2", "mixed-1", "mixed-2", "remove", "active", "history", "guard-existing", "guard-remove"].map(suffix => `${PREFIX}-${suffix}`);
+const profileIds = ["create", "unknownteam", "batch-dupe", "batch-partial", "bad", "multi-ok-1", "multi-ok-2", "shirt-dupe-1", "shirt-dupe-2", "mixed-1", "mixed-2", "remove", "active", "history", "guard-existing", "guard-remove", "stale-remove"].map(suffix => `${PREFIX}-${suffix}`);
 
 // Importa il modulo API soltanto DOPO aver validato il progetto demo e le variabili emulator.
 vi.mock("@/src/lib/firebaseAdmin", () => {
@@ -207,7 +207,7 @@ describe("Fase 5D - API registro rose, solo emulator demo", () => {
     expect(made.status).toBe(200);
     const rosterId = String(made.body.seasonPlayerId);
     track(playerId); createdPlayers.add(rosterId);
-    const removed = await call("remove", { seasonPlayerId: rosterId });
+    const removed = await call("remove", { seasonPlayerId: rosterId, expectedPlayerId: playerId });
     expect(removed.status).toBe(200);
     expect((await db.doc(`seasonPlayers/${rosterId}`).get()).exists).toBe(false);
     expect((await db.doc(`seasonPlayerKeys/${registryId(seasonDraft, playerId)}`).get()).exists).toBe(false);
@@ -219,7 +219,7 @@ describe("Fase 5D - API registro rose, solo emulator demo", () => {
     expect(made.status).toBe(200);
     const rosterId = String(made.body.seasonPlayerId);
     track(playerId, seasonActive); createdPlayers.add(rosterId);
-    const r = await call("remove", { seasonPlayerId: rosterId });
+    const r = await call("remove", { seasonPlayerId: rosterId, expectedPlayerId: playerId });
     expect(r.status).toBe(409);
     expect((await db.doc(`seasonPlayers/${rosterId}`).get()).exists).toBe(true);
   });
@@ -231,7 +231,7 @@ describe("Fase 5D - API registro rose, solo emulator demo", () => {
     const rosterId = String(made.body.seasonPlayerId);
     track(playerId); createdPlayers.add(rosterId);
     await db.doc(`seasonPlayers/${rosterId}`).update({ transferHistory: [{ fromTeamId: teamA, toTeamId: teamB, effectiveDate: "2026-01-01" }] });
-    const r = await call("remove", { seasonPlayerId: rosterId });
+    const r = await call("remove", { seasonPlayerId: rosterId, expectedPlayerId: playerId });
     expect(r.status).toBe(409);
     expect((await db.doc(`seasonPlayers/${rosterId}`).get()).exists).toBe(true);
   });
@@ -250,7 +250,7 @@ describe("V3-D2B registry guard", () => {
       for (const [action, payload] of [
         ["create", { input: input(p) }],
         ["createMany", { inputs: [input(p)] }],
-        ["remove", { seasonPlayerId: rosterId }],
+        ["remove", { seasonPlayerId: rosterId, expectedPlayerId: remove }],
         ["register_lineup_guest", { matchId: `${PREFIX}-match`, seasonId: seasonDraft, teamId: teamA, side: "home", guestId: "guest", expectedGuestName: "Demo Guest" }],
       ] as const) {
         expect(await call(action, payload)).toMatchObject({ status: 409, body: { error: expect.stringContaining("in corso") } });
@@ -258,7 +258,7 @@ describe("V3-D2B registry guard", () => {
       expect((await db.doc(`seasonPlayerKeys/${registryId(seasonDraft, p)}`).get()).exists).toBe(false);
       expect((await db.doc(`seasonPlayers/${rosterId}`).get()).exists).toBe(true);
     } finally { await lock.delete(); }
-    expect((await call("remove", { seasonPlayerId: rosterId })).status).toBe(200);
+    expect((await call("remove", { seasonPlayerId: rosterId, expectedPlayerId: remove })).status).toBe(200);
   });
   it("rejects deleted profile IDs and rejects mixed import atomically", async () => {
     const missing = `${PREFIX}-missing-profile`, valid = `${PREFIX}-guard-existing`;
@@ -271,5 +271,26 @@ describe("V3-D2B registry guard", () => {
     const made = await call("create", { input: input(valid) });
     expect(made.status).toBe(200);
     track(valid); createdPlayers.add(String(made.body.seasonPlayerId));
+  });
+});
+
+describe("V3-D2C1 stale registry identity", () => {
+  it("rejects missing or outdated identity before deleting a valid draft membership", async () => {
+    const playerId = `${PREFIX}-stale-remove`;
+    const made = await call("create", { input: input(playerId) });
+    expect(made.status).toBe(200);
+    const rosterId = String(made.body.seasonPlayerId);
+    track(playerId); createdPlayers.add(rosterId);
+    const ref = db.doc(`seasonPlayers/${rosterId}`);
+    const key = db.doc(`seasonPlayerKeys/${registryId(seasonDraft, playerId)}`);
+    const before = (await ref.get()).data();
+    const keyBefore = (await key.get()).data();
+    expect((await call("remove", { seasonPlayerId: rosterId })).status).toBe(400);
+    expect(await call("remove", { seasonPlayerId: rosterId, expectedPlayerId: "old_merged_profile" })).toMatchObject({ status: 409, body: { error: expect.stringContaining("Iscrizione modificata") } });
+    expect((await ref.get()).data()).toEqual(before);
+    expect((await key.get()).data()).toEqual(keyBefore);
+    expect((await call("remove", { seasonPlayerId: rosterId, expectedPlayerId: playerId })).status).toBe(200);
+    expect((await ref.get()).exists).toBe(false);
+    expect((await key.get()).exists).toBe(false);
   });
 });

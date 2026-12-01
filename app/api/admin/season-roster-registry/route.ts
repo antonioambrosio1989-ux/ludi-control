@@ -146,7 +146,7 @@ async function createManyAtomic(inputs: Input[]): Promise<number> {
   return inputs.length;
 }
 
-async function removeOne(seasonPlayerId: string): Promise<void> {
+async function removeOne(seasonPlayerId: string, expectedPlayerId: string): Promise<void> {
   const rosterRef = adminDb.doc(`seasonPlayers/${seasonPlayerId}`);
   await adminDb.runTransaction(async tx => {
     await assertPlayerMergeUnlocked(adminDb, tx);
@@ -154,6 +154,7 @@ async function removeOne(seasonPlayerId: string): Promise<void> {
     if (!roster.exists) throw new Error("Iscrizione non trovata.");
     const seasonId = roster.get("seasonId");
     const playerId = roster.get("playerId");
+    if (playerId !== expectedPlayerId) throw new Error("Iscrizione modificata: aggiornare la pagina e ripetere l’operazione.");
     if (!validId(seasonId) || !validId(playerId)) throw new Error("Identità iscrizione non valida.");
     const seasonRef = adminDb.doc(`seasons/${seasonId}`);
     const keyRef = adminDb.doc(`seasonPlayerKeys/${registryId(seasonId, playerId)}`);
@@ -334,8 +335,8 @@ export async function POST(request: NextRequest) {
       return reply({ ok: true, completed });
     }
     if (body.action === "remove") {
-      if (!validId(body.seasonPlayerId)) return reply({ error: "Iscrizione non valida." }, 400);
-      await removeOne(body.seasonPlayerId);
+      if (!validId(body.seasonPlayerId) || !validId(body.expectedPlayerId)) return reply({ error: "Iscrizione o identità giocatore non valida. Aggiornare la pagina." }, 400);
+      await removeOne(body.seasonPlayerId, body.expectedPlayerId);
       return reply({ ok: true });
     }
     return reply({ error: "Operazione non riconosciuta." }, 400);

@@ -44,7 +44,7 @@ const registryId = (season: string, player: string) =>
 const createRequest = (action: "release" | "restore", extra: Record<string, unknown> = {}) =>
   new NextRequest("http://localhost/api/admin/roster-membership", {
     method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action, seasonPlayerId: membershipId, ...extra }),
+    body: JSON.stringify({ action, seasonPlayerId: membershipId, expectedPlayerId: playerId, ...extra }),
   });
 const call = async (action: "release" | "restore", extra: Record<string, unknown> = {}) => {
   const response = await POST(createRequest(action, extra));
@@ -196,5 +196,19 @@ describe("V3-D2B membership guard", () => {
     const before = await roster();
     expect(await call("release")).toMatchObject({ status: 409, data: { error: expect.stringContaining("Profilo giocatore") } });
     expect(await roster()).toEqual(before);
+  });
+});
+
+describe("V3-D2C1 stale roster identity", () => {
+  it("rejects missing identity and an outdated identity without changing roster", async () => {
+    const before = await roster();
+    expect((await call("release", { expectedPlayerId: undefined })).status).toBe(400);
+    expect(await call("release", { expectedPlayerId: "old_merged_profile" })).toMatchObject({ status: 409, data: { error: expect.stringContaining("Iscrizione modificata") } });
+    expect(await roster()).toEqual(before);
+    expect((await call("release")).status).toBe(200);
+    const inactive = await roster();
+    expect((await call("restore", { expectedPlayerId: "old_merged_profile", teamId: sourceTeam, role: "Attaccante", shirtNumber: 9 })).status).toBe(409);
+    expect(await roster()).toEqual(inactive);
+    expect((await call("restore", { teamId: sourceTeam, role: "Attaccante", shirtNumber: 9 })).status).toBe(200);
   });
 });

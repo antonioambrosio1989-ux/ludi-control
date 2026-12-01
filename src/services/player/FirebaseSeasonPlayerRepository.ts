@@ -962,13 +962,17 @@ async mergePlayerReferences({
 
     async remove(
       seasonPlayerId: string,
+      expectedPlayerId: string,
     ): Promise<void> {
       const existingSeasonPlayer =
         await FirebaseSeasonPlayerRepository.getById(seasonPlayerId);
       if (!existingSeasonPlayer) {
         throw new Error("Il giocatore stagionale selezionato non esiste.");
       }
+      if (existingSeasonPlayer.playerId !== expectedPlayerId) {
+        throw new Error("Iscrizione modificata: aggiornare la pagina.");
+      }
       await assertSeasonWritable(existingSeasonPlayer.seasonId);
-      await requestRosterRegistry("remove", { seasonPlayerId });
+      await requestRosterRegistry("remove", { seasonPlayerId, expectedPlayerId });
     },
   };

@@ -1054,7 +1054,7 @@ const competitionId =
         (entry) => String(entry.playerId) === String(playerId) && entry.status === "inactive"
       );
       if (inactiveEntry) {
-        await requestRosterMembership("restore", inactiveEntry.id, {
+        await requestRosterMembership("restore", inactiveEntry.id, inactiveEntry.playerId, {
           teamId: effectiveSelectedTeamId, role, shirtNumber: normalizedShirtNumber,
         });
       } else {
@@ -1345,6 +1345,7 @@ const competitionId =
   async function requestRosterMembership(
     action: "release" | "restore",
     seasonPlayerId: string,
+    expectedPlayerId: string,
     extras: Record<string, unknown> = {},
   ) {
     const user = auth.currentUser;
@@ -1354,7 +1355,7 @@ const competitionId =
       method: "POST",
       cache: "no-store",
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
-      body: JSON.stringify({ action, seasonPlayerId, ...extras }),
+      body: JSON.stringify({ ...extras, action, seasonPlayerId, expectedPlayerId }),
     });
     const result = await response.json() as { ok?: boolean; error?: string };
     if (!response.ok || result.ok !== true) {
@@ -1403,7 +1404,7 @@ const competitionId =
     );
 
     try {
-      await requestRosterMembership("release", entry.id);
+      await requestRosterMembership("release", entry.id, entry.playerId);
 
       await refreshSeasonPlayers();
     } catch (

@@ -49,6 +49,9 @@ export async function POST(request: NextRequest) {
       typeof seasonPlayerId !== "string" || !idPattern.test(seasonPlayerId))
       return respond({ error: "Operazione o iscrizione non valida." }, 400);
 
+    const expectedPlayerId = input.expectedPlayerId;
+    if (typeof expectedPlayerId !== "string" || !idPattern.test(expectedPlayerId))
+      return respond({ error: "Identità giocatore obbligatoria. Aggiornare la pagina." }, 400);
     const requestedTeamId = input.teamId;
     if (action === "restore" &&
       (typeof requestedTeamId !== "string" || !idPattern.test(requestedTeamId) ||
@@ -74,6 +77,7 @@ export async function POST(request: NextRequest) {
       if (![seasonId, teamId, playerId].every((value) =>
         typeof value === "string" && idPattern.test(value)))
         throw new Error("ISCRIZIONE_INVALID");
+      if (playerId !== expectedPlayerId) throw new Error("STALE_ROSTER_IDENTITY");
       await assertExistingRosterPlayers(adminDb, tx, [playerId]);
       const seasonRef = adminDb.collection("seasons").doc(seasonId);
       const teamRef = seasonRef.collection("teamEntries").doc(teamId);
@@ -224,6 +228,7 @@ export async function POST(request: NextRequest) {
     const messages: Record<string, string> = {
       [PLAYER_MERGE_BUSY]: "Unione o ripristino in corso. Riprovare dopo la conclusione.",
       [PLAYER_MERGE_MISSING]: "Profilo giocatore non disponibile. Aggiornare la pagina.",
+      STALE_ROSTER_IDENTITY: "Iscrizione modificata: aggiornare la pagina e ripetere l’operazione.",
       ISCRIZIONE_NOT_FOUND: "Iscrizione non trovata.",
       ISCRIZIONE_INVALID: "Iscrizione non coerente.",
       STAGIONE_CLOSED: "Stagione non modificabile.",

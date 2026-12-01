@@ -495,3 +495,22 @@ describe("V3-F3 real game guard and merge exclusion", () => {
     await expect(db.runTransaction(tx => assertVotingReferencesCurrent(db, tx, [id]))).resolves.toBeUndefined();
   });
 });
+
+
+it("V3-G: real Firestore cursor scans more than 500 docs and detects last-page nested reference", async()=>{
+  const x=await seed();
+  const col=db.collection("gScaleFixture");
+  const refs=Array.from({length:601},(_,i)=>col.doc(String(i).padStart(5,"0")));
+  try {
+    for(let i=0;i<refs.length;i+=200){const batch=db.batch();for(const ref of refs.slice(i,i+200))batch.set(ref,{unrelated:true});await batch.commit();}
+    const {readMergePages,MergeScanBudget}=await import("@/src/services/player/playerMergeCollectionInventory");
+    expect((await readMergePages(col,new MergeScanBudget())).docs.length).toBe(601);
+    const nested=refs[600].collection("gScaleNested").doc("ref");
+    await nested.set({playerId:x.source});
+    try {expect((await request("preview",x.target,x.source)).status).toBe(409);}
+    finally {await nested.delete();}
+    expect((await request("preview",x.target,x.source)).status).toBe(200);
+  } finally {
+    for(let i=0;i<refs.length;i+=200){const batch=db.batch();for(const ref of refs.slice(i,i+200))batch.delete(ref);await batch.commit();}
+  }
+}, 120000);

@@ -1,5 +1,5 @@
 import { FieldValue, DocumentReference, type Timestamp, type Firestore, type DocumentData } from "firebase-admin/firestore";
-import { discoverPlayerMergeCollections } from "./playerMergeCollectionInventory";
+import { discoverPlayerMergeCollections, MergeScanBudget, scanMergePages } from "./playerMergeCollectionInventory";
 import { requirePlayerMergeLock } from "./playerMergeLock";
 import { canApplyMergeInDemo, mergePlanDigest } from "./playerMergeSafety";
 
@@ -79,14 +79,10 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
     const marker = current[entries.findIndex(e=>e.path===tombstonePath)];
     required(marker.get("targetPlayerId")===data.targetPlayerId && marker.get("version")==="v3-d2c2", "Registro unione incoerente.");
     const ids = [data.sourcePlayerId as string, data.targetPlayerId as string];
-    const scanned = await Promise.all([
-      ...collections.map(col => tx.get(col.limit(501))),
-      ...[...new Set(["versions", "questions", "settings", ...nestedGroups])].map(name => tx.get(db.collectionGroup(name).limit(501))),
-    ]);
-    required(scanned.every(q => q.size <= 500) && scanned.reduce((n, q) => n + q.size, 0) <= 2500,
-      "Archivio troppo grande per la verifica di ripristino demo.");
+    const budget = new MergeScanBudget();
     const affected = new Set(paths);
-    for (const query of scanned) for (const doc of query.docs) {
+    const queries = [...collections, ...[...new Set(["versions", "questions", "settings", ...nestedGroups])].map(name => db.collectionGroup(name))];
+    for (const query of queries) for await (const page of scanMergePages(query, budget, tx)) for (const doc of page) {
       if (doc.ref.path === auditRef.path || affected.has(doc.ref.path) || !newer(doc.updateTime, audit.createTime!)) continue;
       required(!ids.some(id => doc.ref.path.split("/").some(part => part.includes(id))) && !mentionsIdentity(doc.data(), ids),
         "Nuovo riferimento o modifica successiva al merge: " + doc.ref.path);

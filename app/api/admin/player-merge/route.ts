@@ -3,11 +3,11 @@ import { NextRequest } from "next/server";
 import { canApplyMergeInDemo, mergePlanDigest } from "@/src/services/player/playerMergeSafety";
 import { acquirePlayerMergeLock, requirePlayerMergeLock, releasePlayerMergeLock } from "@/src/services/player/playerMergeLock";
 import { inspectPlayerMergeOperations, recoverPlayerMergeLock } from "@/src/services/player/PlayerMergeOperations";
-import { discoverPlayerMergeCollections } from "@/src/services/player/playerMergeCollectionInventory";
+import { discoverPlayerMergeCollections, MergeScanBudget, readMergePages } from "@/src/services/player/playerMergeCollectionInventory";
 import { restorePlayerMerge } from "@/src/services/player/playerMergeRestore";
 import { validateMergeTransfers } from "@/src/services/player/playerMergeTransfers";
 import { isDeepStrictEqual } from "node:util";
-import { FieldValue, DocumentReference, type DocumentData } from "firebase-admin/firestore";
+import { FieldValue, DocumentReference, type DocumentData, type Query } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
 
@@ -136,28 +136,28 @@ export async function POST(request: NextRequest) {
     // Audit completo delle raccolte radice. Variazioni ignote = BLOCCO, mai eliminazione cieca.
     const inventory = applyAllowed ? await discoverPlayerMergeCollections(adminDb) : null;
     const cols = inventory?.roots ?? await adminDb.listCollections();
+    const scanBudget = new MergeScanBudget();
+    const read = (query: Query) => readMergePages(query, scanBudget);
     if (inventory) {
       const unknownGroups = inventory.nestedGroups.filter(name => !["versions", "questions", "settings"].includes(name));
       for (const name of unknownGroups) {
-        const snapshot = await adminDb.collectionGroup(name).limit(501).get();
-        required(snapshot.size <= 500, "Troppe sottocollezioni per l'unione demo.");
+        const snapshot = await read(adminDb.collectionGroup(name));
         const hit = snapshot.docs.find(doc => doc.ref.path.split("/").length > 2 &&
           (mentions(doc.data(), sourceId) || doc.ref.path.split("/").some(part => part.includes(sourceId))));
         required(!hit, "Unione bloccata: riferimento in sottocollezione non migrata: " + hit?.ref.path);
       }
     }
-    const snapshots=await Promise.all(cols.map(async col => ({name:col.id, snap:await col.get()})));
+    const snapshots: {name: string; snap: Awaited<ReturnType<typeof read>>}[] = [];
+    for (const col of cols) snapshots.push({name:col.id, snap:await read(col)});
     // La scansione di produzione ha individuato tre famiglie di sottocollezioni
     // che possono contenere playerId: versioni tabellini, snapshot quiz e preferenze.
     // Le versioni e gli snapshot sono archivi: non vengono riscritti o eliminati.
     // Se citano il profilo sorgente, impediamo l'eliminazione per non lasciare
     // riferimenti pendenti in un eventuale ripristino/visualizzazione storica.
     // Le preferenze utente, invece, sono dati attivi e vengono aggiornate.
-    const [versionSnapshots, quizSnapshots, settingsSnapshots] = await Promise.all([
-      adminDb.collectionGroup("versions").get(),
-      adminDb.collectionGroup("questions").get(),
-      adminDb.collectionGroup("settings").get(),
-    ]);
+    const versionSnapshots = await read(adminDb.collectionGroup("versions"));
+    const quizSnapshots = await read(adminDb.collectionGroup("questions"));
+    const settingsSnapshots = await read(adminDb.collectionGroup("settings"));
     const archivalHit = [...versionSnapshots.docs, ...quizSnapshots.docs].find(doc =>
       mentions(doc.data(), sourceId) || doc.id === sourceId || doc.id.includes(sourceId)
     );

@@ -19,6 +19,7 @@ const teamB = `${PREFIX}-b`;
 const createdPlayers = new Set<string>();
 const createdKeys = new Set<string>();
 const createdTransfers = new Set<string>();
+const profileIds = ["create", "unknownteam", "batch-dupe", "batch-partial", "bad", "multi-ok-1", "multi-ok-2", "shirt-dupe-1", "shirt-dupe-2", "mixed-1", "mixed-2", "remove", "active", "history", "guard-existing", "guard-remove"].map(suffix => `${PREFIX}-${suffix}`);
 
 // Importa il modulo API soltanto DOPO aver validato il progetto demo e le variabili emulator.
 vi.mock("@/src/lib/firebaseAdmin", () => {
@@ -79,6 +80,7 @@ beforeAll(async () => {
   adminToken = admin.token; adminUid = admin.uid; userToken = normal.token;
   await Promise.all([
     db.doc(`admins/${adminUid}`).set({ active: true }),
+    ...profileIds.map(id => db.doc(`players/${id}`).set({ firstName: "Demo", lastName: id, competitionId: "generic-a-r" })),
     db.doc(`seasons/${seasonDraft}`).set({ status: "draft", competitionId: "generic-a-r", regularSeasonClosed: false }),
     db.doc(`seasons/${seasonActive}`).set({ status: "active", competitionId: "generic-a-r", regularSeasonClosed: false }),
     db.doc(`seasons/${seasonDraft}/teamEntries/${teamA}`).set({ status: "active", teamId: teamA }),
@@ -91,6 +93,7 @@ afterAll(async () => {
   if (!db) return;
   // Elimina solo i documenti di questo test: nessun wipe dell'emulatore.
   const docs = [
+    ...profileIds.map(id => db.doc(`players/${id}`)),
     ...[...createdPlayers].map(id => db.doc(`seasonPlayers/${id}`)),
     ...[...createdKeys].map(id => db.doc(`seasonPlayerKeys/${id}`)),
     ...[...createdTransfers].map(id => db.doc(`seasonTransfers/${id}`)),
@@ -231,5 +234,42 @@ describe("Fase 5D - API registro rose, solo emulator demo", () => {
     const r = await call("remove", { seasonPlayerId: rosterId });
     expect(r.status).toBe(409);
     expect((await db.doc(`seasonPlayers/${rosterId}`).get()).exists).toBe(true);
+  });
+});
+
+describe("V3-D2B registry guard", () => {
+  it("blocks all four registry actions while locked and resumes after unlock", async () => {
+    const p = `${PREFIX}-guard-existing`, remove = `${PREFIX}-guard-remove`;
+    const made = await call("create", { input: input(remove) });
+    expect(made.status).toBe(200);
+    const rosterId = String(made.body.seasonPlayerId);
+    track(remove); createdPlayers.add(rosterId);
+    const lock = db.doc("playerMergeLocks/global");
+    await lock.set({ token: "test", action: "apply" });
+    try {
+      for (const [action, payload] of [
+        ["create", { input: input(p) }],
+        ["createMany", { inputs: [input(p)] }],
+        ["remove", { seasonPlayerId: rosterId }],
+        ["register_lineup_guest", { matchId: `${PREFIX}-match`, seasonId: seasonDraft, teamId: teamA, side: "home", guestId: "guest", expectedGuestName: "Demo Guest" }],
+      ] as const) {
+        expect(await call(action, payload)).toMatchObject({ status: 409, body: { error: expect.stringContaining("in corso") } });
+      }
+      expect((await db.doc(`seasonPlayerKeys/${registryId(seasonDraft, p)}`).get()).exists).toBe(false);
+      expect((await db.doc(`seasonPlayers/${rosterId}`).get()).exists).toBe(true);
+    } finally { await lock.delete(); }
+    expect((await call("remove", { seasonPlayerId: rosterId })).status).toBe(200);
+  });
+  it("rejects deleted profile IDs and rejects mixed import atomically", async () => {
+    const missing = `${PREFIX}-missing-profile`, valid = `${PREFIX}-guard-existing`;
+    expect(await call("create", { input: input(missing) })).toMatchObject({ status: 409, body: { error: expect.stringContaining("Profilo giocatore") } });
+    expect(await call("createMany", { inputs: [input(valid), input(missing)] })).toMatchObject({ status: 409, body: { error: expect.stringContaining("Profilo giocatore") } });
+    for (const p of [valid, missing]) {
+      expect((await db.doc(`seasonPlayerKeys/${registryId(seasonDraft, p)}`).get()).exists).toBe(false);
+      expect((await db.collection("seasonPlayers").where("seasonId", "==", seasonDraft).where("playerId", "==", p).get()).empty).toBe(true);
+    }
+    const made = await call("create", { input: input(valid) });
+    expect(made.status).toBe(200);
+    track(valid); createdPlayers.add(String(made.body.seasonPlayerId));
   });
 });

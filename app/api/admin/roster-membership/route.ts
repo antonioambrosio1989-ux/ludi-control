@@ -1,3 +1,4 @@
+import { assertPlayerMergeUnlocked, assertExistingRosterPlayers, PLAYER_MERGE_BUSY, PLAYER_MERGE_MISSING } from "@/src/services/player/playerMergeWriteGuard";
 import "server-only";
 import { NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
@@ -63,6 +64,7 @@ export async function POST(request: NextRequest) {
     const nextDay = new Date(Date.UTC(year, month - 1, day + 1)).toISOString().slice(0, 10);
     const ref = adminDb.collection("seasonPlayers").doc(seasonPlayerId);
     await adminDb.runTransaction(async (tx) => {
+      await assertPlayerMergeUnlocked(adminDb, tx);
       const snapshot = await tx.get(ref);
       if (!snapshot.exists) throw new Error("ISCRIZIONE_NOT_FOUND");
       const record = snapshot.data() ?? {};
@@ -72,6 +74,7 @@ export async function POST(request: NextRequest) {
       if (![seasonId, teamId, playerId].every((value) =>
         typeof value === "string" && idPattern.test(value)))
         throw new Error("ISCRIZIONE_INVALID");
+      await assertExistingRosterPlayers(adminDb, tx, [playerId]);
       const seasonRef = adminDb.collection("seasons").doc(seasonId);
       const teamRef = seasonRef.collection("teamEntries").doc(teamId);
       const registryRef = adminDb.collection("seasonPlayerKeys").doc(registryId(seasonId, playerId));
@@ -219,6 +222,8 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     const code = error instanceof Error ? error.message : "UNKNOWN";
     const messages: Record<string, string> = {
+      [PLAYER_MERGE_BUSY]: "Unione o ripristino in corso. Riprovare dopo la conclusione.",
+      [PLAYER_MERGE_MISSING]: "Profilo giocatore non disponibile. Aggiornare la pagina.",
       ISCRIZIONE_NOT_FOUND: "Iscrizione non trovata.",
       ISCRIZIONE_INVALID: "Iscrizione non coerente.",
       STAGIONE_CLOSED: "Stagione non modificabile.",

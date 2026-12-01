@@ -1,3 +1,4 @@
+import { assertPlayerMergeUnlocked, assertExistingRosterPlayers, PLAYER_MERGE_BUSY, PLAYER_MERGE_MISSING } from "@/src/services/player/playerMergeWriteGuard";
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { createHash } from "node:crypto";
@@ -52,6 +53,8 @@ async function createOne(input: Input): Promise<string> {
   const seasonRef = adminDb.doc(`seasons/${input.seasonId}`);
   const teamRef = seasonRef.collection("teamEntries").doc(input.teamId);
   await adminDb.runTransaction(async tx => {
+    await assertPlayerMergeUnlocked(adminDb, tx);
+    await assertExistingRosterPlayers(adminDb, tx, [input.playerId]);
     const [season, team, key, existing, shirt] = await Promise.all([
       tx.get(seasonRef), tx.get(teamRef), tx.get(keyRef),
       tx.get(adminDb.collection("seasonPlayers").where("seasonId", "==", input.seasonId).where("playerId", "==", input.playerId).limit(1)),
@@ -103,7 +106,9 @@ async function createManyAtomic(inputs: Input[]): Promise<number> {
   const keyRefs = inputs.map(x => adminDb.collection("seasonPlayerKeys").doc(registryId(x.seasonId, x.playerId)));
 
   await adminDb.runTransaction(async tx => {
+    await assertPlayerMergeUnlocked(adminDb, tx);
     // Tutte le letture precedono ogni scrittura, anche in caso di retry.
+    await assertExistingRosterPlayers(adminDb, tx, inputs.map(x => x.playerId));
     const season = await tx.get(seasonRef);
     if (!season.exists || !["draft", "active"].includes(season.get("status")) || season.get("regularSeasonClosed") === true)
       throw new Error("Stagione non modificabile.");
@@ -144,6 +149,7 @@ async function createManyAtomic(inputs: Input[]): Promise<number> {
 async function removeOne(seasonPlayerId: string): Promise<void> {
   const rosterRef = adminDb.doc(`seasonPlayers/${seasonPlayerId}`);
   await adminDb.runTransaction(async tx => {
+    await assertPlayerMergeUnlocked(adminDb, tx);
     const roster = await tx.get(rosterRef);
     if (!roster.exists) throw new Error("Iscrizione non trovata.");
     const seasonId = roster.get("seasonId");
@@ -191,6 +197,7 @@ async function registerLineupGuest(body: Record<string, unknown>, adminUid: stri
   const rosterRef = adminDb.collection("seasonPlayers").doc();
   let resultingPlayerId = "";
   await adminDb.runTransaction(async tx => {
+    await assertPlayerMergeUnlocked(adminDb, tx);
     // Ogni lettura avviene prima delle scritture, inclusi i controlli di omonimia.
     const [match, lineup, request, season, team] = await Promise.all([
       tx.get(matchRef), tx.get(lineupRef), tx.get(requestRef), tx.get(seasonRef), tx.get(teamRef),
@@ -334,6 +341,8 @@ export async function POST(request: NextRequest) {
     return reply({ error: "Operazione non riconosciuta." }, 400);
   } catch (err) {
     console.error("Roster registry operation refused:", err);
-    return reply({ error: err instanceof Error ? err.message : "Operazione negata." }, 409);
+    const code = err instanceof Error ? err.message : "Operazione negata.";
+    return reply({ error: code === PLAYER_MERGE_BUSY ? "Unione o ripristino in corso. Riprovare dopo la conclusione." :
+      code === PLAYER_MERGE_MISSING ? "Profilo giocatore non disponibile. Aggiornare la pagina." : code }, 409);
   }
 }

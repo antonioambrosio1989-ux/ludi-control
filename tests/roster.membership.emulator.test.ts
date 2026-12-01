@@ -171,3 +171,30 @@ describe("Svincolati fuori mercato – API reale su Firestore Emulator", () => {
     expect(await transferDocs()).toHaveLength(0);
   });
 });
+
+describe("V3-D2B membership guard", () => {
+  it("blocks release and restore while occupied, then permits restore", async () => {
+    const lock = db.doc("playerMergeLocks/global");
+    const before = await roster();
+    await lock.set({ token: "test", action: "apply" });
+    try {
+      expect(await call("release")).toMatchObject({ status: 409, data: { error: expect.stringContaining("in corso") } });
+      expect(await roster()).toEqual(before);
+    } finally { await lock.delete(); }
+    expect((await call("release")).status).toBe(200);
+    const inactive = await roster();
+    await lock.set({ token: "test", action: "restore-apply" });
+    try {
+      expect(await call("restore", { teamId: destinationTeam, role: "Difensore" })).toMatchObject({ status: 409, data: { error: expect.stringContaining("in corso") } });
+      expect(await roster()).toEqual(inactive);
+      expect(await transferDocs()).toHaveLength(0);
+    } finally { await lock.delete(); }
+    expect((await call("restore", { teamId: destinationTeam, role: "Difensore" })).status).toBe(200);
+  });
+  it("refuses release of a membership whose profile is missing", async () => {
+    await db.doc(`players/${playerId}`).delete();
+    const before = await roster();
+    expect(await call("release")).toMatchObject({ status: 409, data: { error: expect.stringContaining("Profilo giocatore") } });
+    expect(await roster()).toEqual(before);
+  });
+});

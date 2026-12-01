@@ -16,6 +16,8 @@ export async function acquirePlayerMergeLock(db: Firestore, action: "apply" | "r
   const ref = db.doc(PLAYER_MERGE_LOCK_PATH);
   await db.runTransaction(async tx => {
     if ((await tx.get(ref)).exists) throw new Error("Unione o ripristino gia in corso: riprovare dopo la conclusione.");
+    if ((await tx.get(db.doc("historicalArchiveLocks/global"))).exists)
+      throw new Error("Archivio storico in corso o da verificare: unione e ripristino bloccati.");
     // Fail closed on incomplete publication work (including failed jobs) and
     // outstanding leases, even expired ones: a paused browser may resume.
     // These are transaction reads, not a preflight outside the mutex.

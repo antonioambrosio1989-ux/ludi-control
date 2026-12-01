@@ -292,3 +292,44 @@ describe("V3-D2C4A merge barriers for publication and live operations",()=>{
     } finally {await Promise.all(refs.map(ref=>ref.delete()));}
   });
 });
+
+
+describe("V3-D2C4B1 historical archive mutex", () => {
+  it("rejects merge and restore during archive operations and rejects archive acquisition during merge", async () => {
+    const {acquireHistoricalArchiveLock,releaseHistoricalArchiveLock}=await import("@/src/services/season/historicalArchiveLock");
+    const {acquirePlayerMergeLock,releasePlayerMergeLock}=await import("@/src/services/player/playerMergeLock");
+    const token=await acquireHistoricalArchiveLock(db,"demo-admin","replace");
+    try {
+      for(const action of ["apply","restore-apply"] as const)
+        await expect(acquirePlayerMergeLock(db,action)).rejects.toThrow("Archivio storico");
+      await expect(acquireHistoricalArchiveLock(db,"demo-admin","delete")).rejects.toThrow("ARCHIVE_BUSY");
+      await expect(releaseHistoricalArchiveLock(db,"other-admin",token)).rejects.toThrow("ARCHIVE_LOCK_NOT_OWNED");
+      await expect(releaseHistoricalArchiveLock(db,"demo-admin","wrong")).rejects.toThrow("ARCHIVE_LOCK_NOT_OWNED");
+    } finally { await releaseHistoricalArchiveLock(db,"demo-admin",token); }
+    const merge=await acquirePlayerMergeLock(db,"restore-apply");
+    try { await expect(acquireHistoricalArchiveLock(db,"demo-admin","import")).rejects.toThrow("PLAYER_MERGE_BUSY"); }
+    finally { await releasePlayerMergeLock(db,merge); }
+  });
+  it("allows only one acquisition in a race between merge and archive", async () => {
+    const {acquireHistoricalArchiveLock,releaseHistoricalArchiveLock}=await import("@/src/services/season/historicalArchiveLock");
+    const {acquirePlayerMergeLock,releasePlayerMergeLock}=await import("@/src/services/player/playerMergeLock");
+    const [archive,merge]=await Promise.allSettled([acquireHistoricalArchiveLock(db,"demo-admin","import"),acquirePlayerMergeLock(db,"apply")]);
+    try { expect([archive,merge].filter(r=>r.status==="fulfilled")).toHaveLength(1); }
+    finally {
+      if(archive.status==="fulfilled") await releaseHistoricalArchiveLock(db,"demo-admin",archive.value);
+      if(merge.status==="fulfilled") await releasePlayerMergeLock(db,merge.value);
+    }
+  });
+  it("requires admin authorization and the exact token on the real lock API",async()=>{
+    const {POST}=await import("@/app/api/admin/historical-archive-lock/route");
+    const call=(data:object,authorized=true)=>POST(new Request("http://localhost/api/admin/historical-archive-lock",{method:"POST",headers:{"Content-Type":"application/json",...(authorized?{Authorization:"Bearer demo"}:{})},body:JSON.stringify(data)}) as NextRequest);
+    expect((await call({action:"acquire",operation:"import"},false)).status).toBe(403);
+    expect((await call({action:"acquire",operation:"invalid"})).status).toBe(400);
+    const result=await call({action:"acquire",operation:"rename"}); expect(result.status).toBe(200);
+    const {token}=await result.json();
+    try {
+      expect((await call({action:"acquire",operation:"delete"})).status).toBe(409);
+      expect((await call({action:"release",token:randomUUID()})).status).toBe(409);
+    } finally { expect((await call({action:"release",token})).status).toBe(200); }
+  });
+});

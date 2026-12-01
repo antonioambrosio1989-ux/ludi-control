@@ -21,6 +21,8 @@ import { HistoricalSeasonArchiveImportService } from "@/src/services/season/Hist
 
 import { HistoricalSeasonArchiveResetService } from "@/src/services/season/HistoricalSeasonArchiveResetService";
 
+import { acquireHistoricalArchive, releaseHistoricalArchive, warnHistoricalArchiveRetained } from "@/src/services/season/HistoricalArchiveLockAdminApi";
+
 import HistoricalSeasonArchiveImporter from "./HistoricalSeasonArchiveImporter";
 import SeasonMarketSettings from "./SeasonMarketSettings";
 
@@ -326,6 +328,7 @@ export default function AdminSeasonsScreen() {
       true,
     );
 
+    let archiveToken: string | null = null;
     let createdSeasonId:
       string | null =
       null;
@@ -421,6 +424,7 @@ if (
         return;
       }
 
+      archiveToken = await acquireHistoricalArchive("import");
       const createdSeason =
         await FirebaseSeasonRepository.createCompleted({
           competitionId:
@@ -496,6 +500,10 @@ if (
 
         throw importError;
       }
+      // Do not roll back a completed import if the release response is lost.
+      createdSeasonId = null;
+      await releaseHistoricalArchive(archiveToken);
+      archiveToken = null;
     } catch (
       currentError
     ) {
@@ -525,6 +533,7 @@ if (
         }
       }
 
+      warnHistoricalArchiveRetained(archiveToken);
       setPastSeasonError(
         currentError instanceof
           Error
@@ -718,7 +727,9 @@ if (
       season.id,
     );
 
+    let archiveToken: string | null = null;
     try {
+      archiveToken = await acquireHistoricalArchive("rename");
       await FirebaseSeasonRepository.updateMetadata({
         seasonId:
           season.id,
@@ -783,6 +794,8 @@ if (
         throw propagationError;
       }
 
+      await releaseHistoricalArchive(archiveToken);
+      archiveToken = null;
       closeEditSeason();
     } catch (
       currentError
@@ -792,6 +805,7 @@ if (
         currentError,
       );
 
+      warnHistoricalArchiveRetained(archiveToken);
       setEditError(
         currentError instanceof
           Error
@@ -848,6 +862,7 @@ if (
       seasonId,
     );
 
+    let archiveToken: string | null = null;
     let snapshot:
       Awaited<
         ReturnType<
@@ -857,6 +872,7 @@ if (
       null;
 
     try {
+      archiveToken = await acquireHistoricalArchive("delete");
       snapshot =
         await HistoricalSeasonArchiveResetService.capture(
           seasonId,
@@ -880,6 +896,8 @@ if (
         throw removeError;
       }
 
+      await releaseHistoricalArchive(archiveToken);
+      archiveToken = null;
       setArchiveImportSeasonId(
         null,
       );
@@ -898,6 +916,7 @@ if (
         currentError,
       );
 
+      warnHistoricalArchiveRetained(archiveToken);
       window.alert(
         currentError instanceof
           Error
@@ -930,77 +949,85 @@ if (
       typeof HistoricalSeasonArchiveImportService.importArchive
     >[0]["archive"];
   }) {
-    const snapshot =
-      await HistoricalSeasonArchiveResetService.capture(
+    const archiveToken = await acquireHistoricalArchive("replace");
+    try {
+      const snapshot =
+        await HistoricalSeasonArchiveResetService.capture(
+          seasonId,
+        );
+
+      await HistoricalSeasonArchiveResetService.clear(
         seasonId,
       );
 
-    await HistoricalSeasonArchiveResetService.clear(
-      seasonId,
-    );
-
-    try {
-      const result =
-        await HistoricalSeasonArchiveImportService.importArchive({
-          seasonId,
-          seasonName,
-          fileName,
-          archive,
-        });
-
-      /*
-       * I dati Excel sono stati realmente azzerati e ricreati.
-       * Recuperiamo soltanto le immagini caricate manualmente
-       * quando il relativo premio esiste ancora nel nuovo file.
-       */
       try {
-        await HistoricalSeasonArchiveResetService.restoreManualMedia(
-          snapshot,
-        );
-      } catch (
-        mediaError
-      ) {
-        console.error(
-          "Archivio reimportato, ma non è stato possibile riagganciare tutte le immagini manuali:",
-          mediaError,
-        );
-      }
+        const result =
+          await HistoricalSeasonArchiveImportService.importArchive({
+            seasonId,
+            seasonName,
+            fileName,
+            archive,
+          });
 
-      if (
-        result.warnings.length >
-        0
-      ) {
-        window.alert(
-          [
-            "Archivio reimportato con avvisi:",
-            "",
-            ...result.warnings,
-          ].join(
-            "\n",
-          ),
-        );
-      }
-    } catch (
-      currentError
-    ) {
-      /*
-       * Il reimport non deve mai lasciare una stagione a metà.
-       * In caso di errore ripristiniamo l'archivio precedente.
-       */
-      try {
-        await HistoricalSeasonArchiveResetService.restore(
-          snapshot,
-        );
-      } catch (
-        rollbackError
-      ) {
-        console.error(
-          "Errore ripristino archivio precedente:",
-          rollbackError,
-        );
-      }
+        /*
+         * I dati Excel sono stati realmente azzerati e ricreati.
+         * Recuperiamo soltanto le immagini caricate manualmente
+         * quando il relativo premio esiste ancora nel nuovo file.
+         */
+        try {
+          await HistoricalSeasonArchiveResetService.restoreManualMedia(
+            snapshot,
+          );
+        } catch (
+          mediaError
+        ) {
+          console.error(
+            "Archivio reimportato, ma non è stato possibile riagganciare tutte le immagini manuali:",
+            mediaError,
+          );
+          throw mediaError;
+        }
 
-      throw currentError;
+        if (
+          result.warnings.length >
+          0
+        ) {
+          window.alert(
+            [
+              "Archivio reimportato con avvisi:",
+              "",
+              ...result.warnings,
+            ].join(
+              "\n",
+            ),
+          );
+        }
+      } catch (
+        currentError
+      ) {
+        /*
+         * Il reimport non deve mai lasciare una stagione a metà.
+         * In caso di errore ripristiniamo l'archivio precedente.
+         */
+        try {
+          await HistoricalSeasonArchiveResetService.restore(
+            snapshot,
+          );
+        } catch (
+          rollbackError
+        ) {
+          console.error(
+            "Errore ripristino archivio precedente:",
+            rollbackError,
+          );
+        }
+
+        throw currentError;
+      }
+      await releaseHistoricalArchive(archiveToken);
+    } catch (error) {
+      warnHistoricalArchiveRetained(archiveToken);
+      throw error;
     }
   }
 

@@ -35,6 +35,11 @@ test('V3-D2A: client writes freeze globally, reads and existing rules remain int
     await assertFails(updateDoc(doc(admin,'seasonPlayers/r'),{teamId:'other'}));
     await assertFails(updateDoc(doc(user,'players/p'),{firstName:'Forbidden'}));
     await assertFails(setDoc(doc(admin,'playerMergeLocks/global'),{token:'fake'}));
+    await assertFails(setDoc(doc(admin,'historicalArchiveLocks/global'),{token:'fake'}));
+    await seed('historicalArchiveLocks/global',{token:'server-only'});
+    await assertFails(getDoc(doc(admin,'historicalArchiveLocks/global')));
+    await assertFails(deleteDoc(doc(admin,'historicalArchiveLocks/global')));
+    await remove('historicalArchiveLocks/global');
     await assertSucceeds(setDoc(doc(user,'users/user/settings/preferences'),pref()));
     // Even an admin using an old client cannot bypass the new server transaction.
     for (const path of ['matchReports/m','finalStageMatchReports/f','matchReports/m/versions/1','finalStageMatchReports/f/versions/1']) {

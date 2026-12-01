@@ -23,8 +23,9 @@ const PLAYERS_COLLECTION =
 const SEASONS_COLLECTION =
   "seasons";
 
+// Shared admin/merge checks plus per-document tombstone reads.
 const BATCH_SIZE =
-  400;
+  5;
 
 type StoredDocument = {
   id: string;

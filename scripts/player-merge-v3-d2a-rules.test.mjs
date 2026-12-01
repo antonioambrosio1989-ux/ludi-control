@@ -1,0 +1,64 @@
+import { test } from 'node:test';
+import { readFile } from 'node:fs/promises';
+import { initializeTestEnvironment, assertFails, assertSucceeds } from '@firebase/rules-unit-testing';
+import { doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
+
+const projectId = 'demo-ludi-player-merge-rules';
+const host = process.env.FIRESTORE_EMULATOR_HOST || '';
+const match = /^(127\.0\.0\.1|localhost):(\d+)$/.exec(host);
+if (!match || process.env.GCLOUD_PROJECT !== projectId) throw new Error('Solo emulatore locale demo autorizzato');
+
+test('V3-D2A: client writes freeze globally, reads and existing rules remain intact', async () => {
+  const env = await initializeTestEnvironment({ projectId, firestore: {
+    host: match[1], port: Number(match[2]), rules: await readFile('firestore.rules', 'utf8')
+  }});
+  const seed = async (path, data) => env.withSecurityRulesDisabled(ctx => setDoc(doc(ctx.firestore(), path), data));
+  const remove = async path => env.withSecurityRulesDisabled(ctx => deleteDoc(doc(ctx.firestore(), path)));
+  try {
+    await env.clearFirestore();
+    await seed('admins/admin', {active:true});
+    await seed('players/p', {firstName:'Demo'});
+    await seed('seasonPlayers/r', {playerId:'p', seasonId:'s', teamId:'t', role:'Difensore', shirtNumber:9, status:'active'});
+    await seed('matchReports/m', {status:'published', playerId:'p'});
+    await seed('disciplinaryRecords/d', {playerId:'p'});
+    await seed('playerMergeAudits/a', {status:'completed'});
+    await seed('playerMergeAudits/a/playerMergeBackupDocuments/0', {private:true});
+    const admin = env.authenticatedContext('admin').firestore();
+    const user = env.authenticatedContext('user').firestore();
+    const guest = env.unauthenticatedContext().firestore();
+    const pref = () => ({notificationsEnabled:true, notificationPreferences:{matchday:true,matchReports:true,ludisWeek:true,calendar:true},favoritePlayers:[{competitionId:'c',playerId:'p'}],createdAt:serverTimestamp(),updatedAt:serverTimestamp()});
+    await assertSucceeds(updateDoc(doc(admin,'players/p'),{firstName:'Before'}));
+    await assertSucceeds(updateDoc(doc(admin,'seasonPlayers/r'),{shirtNumber:10}));
+    await assertFails(updateDoc(doc(admin,'seasonPlayers/r'),{teamId:'other'}));
+    await assertFails(updateDoc(doc(user,'players/p'),{firstName:'Forbidden'}));
+    await assertFails(setDoc(doc(admin,'playerMergeLocks/global'),{token:'fake'}));
+    await assertSucceeds(setDoc(doc(user,'users/user/settings/preferences'),pref()));
+    await seed('playerMergeLocks/global',{token:'server',action:'apply'});
+    await assertSucceeds(getDoc(doc(guest,'players/p')));
+    await assertSucceeds(getDoc(doc(guest,'matchReports/m')));
+    await assertSucceeds(getDoc(doc(admin,'disciplinaryRecords/d')));
+    await assertSucceeds(getDoc(doc(user,'users/user/settings/preferences')));
+    for (const path of ['players/p','seasonPlayers/r','matchReports/m','disciplinaryRecords/d']) {
+      await assertFails(updateDoc(doc(admin,path),{updatedAt:serverTimestamp()}));
+    }
+    await assertFails(setDoc(doc(admin,'players/new'),{firstName:'New'}));
+    await assertFails(deleteDoc(doc(admin,'players/p')));
+    await assertFails(updateDoc(doc(user,'users/user/settings/preferences'),{favoritePlayers:[],updatedAt:serverTimestamp()}));
+    await assertFails(updateDoc(doc(admin,'users/user/settings/preferences'),{favoritePlayers:[]}));
+    const batch = writeBatch(admin);
+    batch.update(doc(admin,'players/p'),{firstName:'Batch'});
+    batch.update(doc(admin,'matchReports/m'),{playerId:'other'});
+    await assertFails(batch.commit());
+    await assertFails(getDoc(doc(admin,'playerMergeLocks/global')));
+    await assertFails(deleteDoc(doc(admin,'playerMergeLocks/global')));
+    await assertFails(getDoc(doc(admin,'playerMergeAudits/a')));
+    await assertFails(getDoc(doc(admin,'playerMergeAudits/a/playerMergeBackupDocuments/0')));
+    await assertFails(deleteDoc(doc(admin,'playerMergeAudits/a/playerMergeBackupDocuments/0')));
+    await remove('playerMergeLocks/global');
+    await assertSucceeds(updateDoc(doc(admin,'players/p'),{firstName:'After'}));
+    await assertSucceeds(updateDoc(doc(admin,'seasonPlayers/r'),{shirtNumber:11}));
+    await assertSucceeds(updateDoc(doc(user,'users/user/settings/preferences'),{favoritePlayers:[],updatedAt:serverTimestamp()}));
+    await assertFails(updateDoc(doc(user,'players/p'),{firstName:'Forbidden'}));
+    await assertFails(updateDoc(doc(admin,'seasonPlayers/r'),{teamId:'other'}));
+  } finally { await env.clearFirestore(); await env.cleanup(); }
+});

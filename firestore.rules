@@ -3,6 +3,15 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
 
+    // V3-D2A: global, fail-closed client write gate. Reads are unchanged.
+    // Admin SDK is not covered; production merge remains disabled.
+    function playerMergeClientWritesUnlocked() {
+      return !exists(/databases/$(database)/documents/playerMergeLocks/global);
+    }
+    match /playerMergeLocks/{id} { allow read, write: if false; }
+    match /playerMergeAudits/{path=**} { allow read, write: if false; }
+
+
     /*
      * ========================================================
      * ADMIN
@@ -98,8 +107,7 @@ service cloud.firestore {
           && request.auth.uid == userId
         );
 
-      allow create:
-        if request.auth != null
+      allow create: if playerMergeClientWritesUnlocked() && (request.auth != null
         && request.auth.uid == userId
         && request.resource.data.uid == request.auth.uid
         && request.resource.data.email == request.auth.token.email
@@ -117,10 +125,9 @@ service cloud.firestore {
           "photoUrl",
           "createdAt",
           "updatedAt"
-        ]);
+        ]));
 
-      allow update:
-        if isAdmin()
+      allow update: if playerMergeClientWritesUnlocked() && (isAdmin()
         || (
           request.auth != null
           && request.auth.uid == userId
@@ -148,10 +155,9 @@ service cloud.firestore {
               "displayName",
               "updatedAt"
             ])
-        );
+        ));
 
-      allow delete:
-        if isAdmin();
+      allow delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
         /*
@@ -277,8 +283,7 @@ service cloud.firestore {
        * ======================================================
        */
 
-      allow create:
-        if request.auth != null
+      allow create: if playerMergeClientWritesUnlocked() && (request.auth != null
         && request.auth.uid == userId
 
         && request.resource.data.notificationsEnabled
@@ -301,7 +306,7 @@ service cloud.firestore {
           "favoriteTeam",
           "createdAt",
           "updatedAt"
-        ]);
+        ]));
 
       /*
        * ======================================================
@@ -319,8 +324,7 @@ service cloud.firestore {
        * ======================================================
        */
 
-      allow update:
-        if isAdmin()
+      allow update: if playerMergeClientWritesUnlocked() && (isAdmin()
         || (
           request.auth != null
           && request.auth.uid == userId
@@ -357,7 +361,7 @@ service cloud.firestore {
           "favoriteTeam",
               "updatedAt"
             ])
-        );
+        ));
 
       /*
        * ======================================================
@@ -365,8 +369,7 @@ service cloud.firestore {
        * ======================================================
        */
 
-      allow delete:
-        if isAdmin();
+      allow delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -383,8 +386,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -403,10 +405,10 @@ service cloud.firestore {
 
     match /seasons/{documentId} {
       allow read: if true;
-      allow create: if isAdmin() && gallerySeasonUnlocked(request.resource.data);
-      allow update: if isAdmin() && gallerySeasonUnlocked(resource.data)
-        && gallerySeasonUnlocked(request.resource.data);
-      allow delete: if isAdmin() && gallerySeasonUnlocked(resource.data);
+      allow create: if playerMergeClientWritesUnlocked() && (isAdmin() && gallerySeasonUnlocked(request.resource.data));
+      allow update: if playerMergeClientWritesUnlocked() && (isAdmin() && gallerySeasonUnlocked(resource.data)
+        && gallerySeasonUnlocked(request.resource.data));
+      allow delete: if playerMergeClientWritesUnlocked() && (isAdmin() && gallerySeasonUnlocked(resource.data));
     }
 
     match /galleryMaintenanceLocks/{id} { allow read, write: if false; }
@@ -427,8 +429,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -438,8 +439,8 @@ service cloud.firestore {
      */
 
     match /seasons/{seasonId}/teamContacts/{documentId} {
-      allow read, create, update, delete:
-        if isAdmin();
+      allow read: if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -456,8 +457,8 @@ service cloud.firestore {
      */
 
     match /settings/general {
-      allow read, create, update, delete:
-        if isAdmin();
+      allow read: if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -470,8 +471,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -484,19 +484,16 @@ service cloud.firestore {
       allow read:
         if isAdmin() || resource.data.published == true;
 
-      allow create:
-        if isAdmin() && request.resource.data.status != "live";
-      allow update:
-        if isAdmin() && validCompetitionLiveChange("finalStageMatches", documentId);
-      allow delete:
-        if isAdmin() && resource.data.status != "live";
+      allow create: if playerMergeClientWritesUnlocked() && (isAdmin() && request.resource.data.status != "live");
+      allow update: if playerMergeClientWritesUnlocked() && (isAdmin() && validCompetitionLiveChange("finalStageMatches", documentId));
+      allow delete: if playerMergeClientWritesUnlocked() && (isAdmin() && resource.data.status != "live");
     }
 
     // Il vecchio lock "global" rimane leggibile ma non viene piu' scritto.
     // Nuovo mutex atomico: un documento per ciascuna competizione.
     match /liveCenterState/{documentId} {
       allow read: if isAdmin();
-      allow create, update: if isAdmin()
+      allow create, update: if playerMergeClientWritesUnlocked() && (isAdmin()
         && documentId.matches('competition-[A-Za-z0-9_-]+')
         && request.resource.data.competitionId is string
         && documentId == 'competition-' + request.resource.data.competitionId
@@ -518,7 +515,7 @@ service cloud.firestore {
             && request.resource.data.matchId == null
             && request.resource.data.seasonId == null
             && request.resource.data.collectionName == null)
-        );
+        ));
       allow delete: if false;
     }
 
@@ -532,8 +529,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -546,8 +542,7 @@ service cloud.firestore {
       allow read:
         if isAdmin() || resource.data.status == "published";
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -560,8 +555,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -581,8 +575,7 @@ service cloud.firestore {
       allow read:
         if isAdmin();
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -655,7 +648,7 @@ service cloud.firestore {
       allow read: if isAdmin();
 
       // Creazione possibile solo insieme a un NUOVO documento rosa.
-      allow create: if isAdmin()
+      allow create: if playerMergeClientWritesUnlocked() && (isAdmin()
         && request.resource.data.keys().hasAll(['seasonId', 'playerId', 'seasonPlayerId'])
         && request.resource.data.keys().hasOnly(['seasonId', 'playerId', 'seasonPlayerId'])
         && validRegistryIds(request.resource.data.seasonId, request.resource.data.playerId)
@@ -665,19 +658,19 @@ service cloud.firestore {
         && !exists(rosterPath(request.resource.data.seasonPlayerId))
         && existsAfter(rosterPath(request.resource.data.seasonPlayerId))
         && getAfter(rosterPath(request.resource.data.seasonPlayerId)).data.seasonId == request.resource.data.seasonId
-        && getAfter(rosterPath(request.resource.data.seasonPlayerId)).data.playerId == request.resource.data.playerId;
+        && getAfter(rosterPath(request.resource.data.seasonPlayerId)).data.playerId == request.resource.data.playerId);
 
       allow update: if false;
 
       // Eliminazione possibile soltanto insieme alla rosa abbinata.
-      allow delete: if isAdmin()
+      allow delete: if playerMergeClientWritesUnlocked() && (isAdmin()
         && validRegistryIds(resource.data.seasonId, resource.data.playerId)
         && keyId == canonicalRegistryKey(resource.data.seasonId, resource.data.playerId)
         && resource.data.seasonPlayerId is string
         && exists(rosterPath(resource.data.seasonPlayerId))
         && get(rosterPath(resource.data.seasonPlayerId)).data.seasonId == resource.data.seasonId
         && get(rosterPath(resource.data.seasonPlayerId)).data.playerId == resource.data.playerId
-        && !existsAfter(rosterPath(resource.data.seasonPlayerId));
+        && !existsAfter(rosterPath(resource.data.seasonPlayerId)));
     }
 
     match /seasonPlayers/{documentId} {
@@ -691,13 +684,12 @@ service cloud.firestore {
 
       // Un trasferimento modifica campi riservati esclusivamente alla
       // Cloud Function che utilizza Firebase Admin SDK.
-      allow update:
-        if isAdmin()
+      allow update: if playerMergeClientWritesUnlocked() && (isAdmin()
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
           'role', 'shirtNumber', 'status', 'updatedAt'
         ])
         && request.resource.data.status in ['active', 'inactive']
-        && resource.data.status in ['active', 'inactive'];
+        && resource.data.status in ['active', 'inactive']);
 
       // Impedisce di cancellare e ricreare una iscrizione per aggirare
       // il blocco del trasferimento. Cancellazioni: soltanto Admin SDK.
@@ -714,12 +706,9 @@ service cloud.firestore {
       allow read:
         if isAdmin() || resource.data.published == true;
 
-      allow create:
-        if isAdmin() && request.resource.data.status != "live";
-      allow update:
-        if isAdmin() && validCompetitionLiveChange("matches", documentId);
-      allow delete:
-        if isAdmin() && resource.data.status != "live";
+      allow create: if playerMergeClientWritesUnlocked() && (isAdmin() && request.resource.data.status != "live");
+      allow update: if playerMergeClientWritesUnlocked() && (isAdmin() && validCompetitionLiveChange("matches", documentId));
+      allow delete: if playerMergeClientWritesUnlocked() && (isAdmin() && resource.data.status != "live");
     }
 
     /*
@@ -732,8 +721,7 @@ service cloud.firestore {
       allow read:
         if isAdmin() || resource.data.status == "published";
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -795,8 +783,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -810,8 +797,7 @@ service cloud.firestore {
         if isAdmin()
         || resource.data.status == "published";
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -825,8 +811,7 @@ service cloud.firestore {
         if isAdmin()
         || resource.data.status == "published";
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -843,8 +828,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -857,8 +841,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -871,8 +854,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -886,8 +868,7 @@ service cloud.firestore {
         if isAdmin()
         || resource.data.status == "published";
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -922,17 +903,14 @@ service cloud.firestore {
        * regulations/championship
        * regulations/league-one
        */
-      allow create:
-        if isAdmin()
-        && request.resource.data.competitionId == competitionId;
+      allow create: if playerMergeClientWritesUnlocked() && (isAdmin()
+        && request.resource.data.competitionId == competitionId);
 
-      allow update:
-        if isAdmin()
+      allow update: if playerMergeClientWritesUnlocked() && (isAdmin()
         && resource.data.competitionId == competitionId
-        && request.resource.data.competitionId == competitionId;
+        && request.resource.data.competitionId == competitionId);
 
-      allow delete:
-        if isAdmin();
+      allow delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -946,8 +924,7 @@ service cloud.firestore {
         if isAdmin()
         || resource.data.status == "published";
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -968,8 +945,7 @@ service cloud.firestore {
         if isAdmin()
         || resource.data.status == "published";
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -985,13 +961,13 @@ service cloud.firestore {
      */
 
     match /disciplinaryRecords/{documentId} {
-      allow read, create, update, delete:
-        if isAdmin();
+      allow read: if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     match /disciplinarySuspensions/{documentId} {
-      allow read, create, update, delete:
-        if isAdmin();
+      allow read: if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1004,8 +980,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1025,8 +1000,8 @@ service cloud.firestore {
      */
 
     match /gamesQuizConfigs/{gameId} {
-      allow read, create, update, delete:
-        if isAdmin();
+      allow read: if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1047,8 +1022,8 @@ service cloud.firestore {
      */
 
     match /gamesQuizQuestions/{questionId} {
-      allow read, create, update, delete:
-        if isAdmin();
+      allow read: if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1067,12 +1042,12 @@ service cloud.firestore {
      */
 
     match /gamesQuizWeeks/{weekId} {
-      allow read, create, update, delete:
-        if isAdmin();
+      allow read: if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
 
       match /questions/{questionId} {
-        allow read, create, update, delete:
-          if isAdmin();
+        allow read: if isAdmin();
+        allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
       }
     }
 
@@ -1092,8 +1067,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1169,8 +1143,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1189,8 +1162,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1222,8 +1194,7 @@ service cloud.firestore {
           ).data.playerListPublishedAt != null
         );
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1252,8 +1223,7 @@ service cloud.firestore {
         )
         || resource.data.rosterLockedAt != null;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1310,8 +1280,7 @@ service cloud.firestore {
         )
         || resource.data.status == "locked";
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1335,8 +1304,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1349,8 +1317,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1363,8 +1330,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1377,8 +1343,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1396,8 +1361,7 @@ service cloud.firestore {
         if isAdmin()
         || resource.data.status == "published";
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1417,8 +1381,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create:
-        if isAdmin()
+      allow create: if playerMergeClientWritesUnlocked() && (isAdmin()
         && request.resource.data.keys().hasOnly([
           "competitionId",
           "name",
@@ -1466,10 +1429,9 @@ service cloud.firestore {
         && request.resource.data.sortOrder is number
         && request.resource.data.active is bool
         && request.resource.data.createdAt == request.time
-        && request.resource.data.updatedAt == request.time;
+        && request.resource.data.updatedAt == request.time);
 
-      allow update:
-        if isAdmin()
+      allow update: if playerMergeClientWritesUnlocked() && (isAdmin()
         && request.resource.data.keys().hasOnly([
           "competitionId",
           "name",
@@ -1520,10 +1482,9 @@ service cloud.firestore {
         && request.resource.data.socialUrl.size() <= 1000
         && request.resource.data.sortOrder is number
         && request.resource.data.active is bool
-        && request.resource.data.updatedAt == request.time;
+        && request.resource.data.updatedAt == request.time);
 
-      allow delete:
-        if isAdmin();
+      allow delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1548,8 +1509,7 @@ service cloud.firestore {
       allow create:
         if false;
 
-      allow update, delete:
-        if isAdmin();
+      allow update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1567,8 +1527,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1591,13 +1550,12 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete:
-        if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     match /ludiStudioGeneratedAssets/{documentId} {
-      allow read, create, update, delete:
-        if isAdmin();
+      allow read: if isAdmin();
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
     }
 
     /*
@@ -1681,16 +1639,14 @@ service cloud.firestore {
           && exists(currentUserVotePath())
         );
 
-      allow create:
-        if publishedMatchExists()
+      allow create: if playerMergeClientWritesUnlocked() && (publishedMatchExists()
         && firstVoteIsCreatedInThisAtomicWrite()
         && validPollData()
         && request.resource.data.totalVotes == 1
         && choiceMatchesCounts(request.resource.data.homeVotes,
-          request.resource.data.drawVotes, request.resource.data.awayVotes);
+          request.resource.data.drawVotes, request.resource.data.awayVotes));
 
-      allow update:
-        if publishedMatchExists()
+      allow update: if playerMergeClientWritesUnlocked() && (publishedMatchExists()
         && firstVoteIsCreatedInThisAtomicWrite()
         && validPollData()
         && request.resource.data.homeVotes >= resource.data.homeVotes
@@ -1711,7 +1667,7 @@ service cloud.firestore {
           || request.resource.data.homeVotes == resource.data.homeVotes
           && request.resource.data.drawVotes == resource.data.drawVotes
           && request.resource.data.awayVotes == resource.data.awayVotes + 1
-        );
+        ));
 
       allow delete:
         if false;
@@ -1724,8 +1680,7 @@ service cloud.firestore {
             && request.auth.uid == userId
           );
 
-        allow create:
-          if request.auth != null
+        allow create: if playerMergeClientWritesUnlocked() && (request.auth != null
           && request.auth.uid == userId
           && publishedMatchExists()
           && request.resource.data.keys().hasOnly([
@@ -1746,7 +1701,7 @@ service cloud.firestore {
                 && getAfter(/databases/$(database)/documents/matchPolls/$(matchId)).data.totalVotes == 1)
             || (exists(/databases/$(database)/documents/matchPolls/$(matchId))
                 && getAfter(/databases/$(database)/documents/matchPolls/$(matchId)).data.totalVotes ==
-                  get(/databases/$(database)/documents/matchPolls/$(matchId)).data.totalVotes + 1));
+                  get(/databases/$(database)/documents/matchPolls/$(matchId)).data.totalVotes + 1)));
 
         allow update, delete:
           if false;
@@ -1782,11 +1737,16 @@ service cloud.firestore {
 
     match /gamesFriendGroups/{groupId} { allow read, write: if false; }
     match /gamesFriendMemberships/{membershipId} { allow read, write: if false; }
-    match /matchReportDrafts/{draftId} { allow read, write: if isAdmin(); }
-    match /matchPublicationJobs/{jobId} { allow read, write: if isAdmin(); }
-    match /matchPublicationLocks/{seasonId} { allow read, write: if isAdmin(); }
-    match /matchReports/{matchId}/versions/{version} { allow read, write: if isAdmin(); }
-    match /finalStageMatchReports/{matchId}/versions/{version} { allow read, write: if isAdmin(); }
+    match /matchReportDrafts/{draftId} { allow read: if isAdmin();
+ allow write: if playerMergeClientWritesUnlocked() && (isAdmin()); }
+    match /matchPublicationJobs/{jobId} { allow read: if isAdmin();
+ allow write: if playerMergeClientWritesUnlocked() && (isAdmin()); }
+    match /matchPublicationLocks/{seasonId} { allow read: if isAdmin();
+ allow write: if playerMergeClientWritesUnlocked() && (isAdmin()); }
+    match /matchReports/{matchId}/versions/{version} { allow read: if isAdmin();
+ allow write: if playerMergeClientWritesUnlocked() && (isAdmin()); }
+    match /finalStageMatchReports/{matchId}/versions/{version} { allow read: if isAdmin();
+ allow write: if playerMergeClientWritesUnlocked() && (isAdmin()); }
 
     match /{document=**} {
       allow read, write:

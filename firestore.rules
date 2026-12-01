@@ -9,6 +9,7 @@ service cloud.firestore {
       return !exists(/databases/$(database)/documents/playerMergeLocks/global);
     }
     match /playerMergeLocks/{id} { allow read, write: if false; }
+    match /playerMergeAutomationLocks/{path=**} { allow read, write: if false; }
     match /historicalArchiveLocks/{path=**} { allow read, write: if false; }
     match /playerMergeTombstones/{path=**} { allow read, write: if false; }
     function playerMergeIdAvailable(id) {

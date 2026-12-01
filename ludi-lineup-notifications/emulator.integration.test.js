@@ -118,3 +118,22 @@ test("Firestore Emulator: segnalazioni ambigue non vengono risolte", async () =>
   assert.equal((await read(`lineupRosterSuggestions/${a}`)).status, "pending");
   assert.equal((await read(`lineupRosterSuggestions/${b}`)).status, "pending");
 });
+
+
+test("Firestore Emulator: blocco Player Merge respinge la risoluzione e consente il retry", async () => {
+  const id = `guard_${suffix}`;
+  const guestId = `guard_guest_${suffix}`;
+  const matchId = `guard_match_${suffix}`;
+  const ref = db.doc("playerMergeLocks/global");
+  const guardSeasonId = `guard_season_${suffix}`;
+  const guardTeamId = `guard_team_${suffix}`;
+  await put(`lineupRosterSuggestions/${id}`, { ...base, seasonId: guardSeasonId, teamId: guardTeamId, matchId, guestId });
+  const edit = event(`guard_edit_${suffix}`, { action: "approve_guest", seasonId: guardSeasonId, teamId: guardTeamId, matchId, guestId, guestName: base.name }, "editId");
+  await ref.create({ token: "demo" });
+  try {
+    await assert.rejects(() => functions.resolveLineupRosterSuggestion(edit), /PLAYER_MERGE_BUSY/);
+    assert.equal((await read(`lineupRosterSuggestions/${id}`)).status, "pending");
+  } finally { await ref.delete(); }
+  await functions.resolveLineupRosterSuggestion(edit);
+  assert.equal((await read(`lineupRosterSuggestions/${id}`)).status, "match_only");
+});

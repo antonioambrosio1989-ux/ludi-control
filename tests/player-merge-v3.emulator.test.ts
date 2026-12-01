@@ -333,3 +333,46 @@ describe("V3-D2C4B1 historical archive mutex", () => {
     } finally { expect((await call({action:"release",token})).status).toBe(200); }
   });
 });
+
+
+describe("V3-D3 automation barriers", () => {
+  it("blocks both merge actions for every active or orphaned automation/quiz lease", async () => {
+    const {acquirePlayerMergeLock,releasePlayerMergeLock}=await import("@/src/services/player/playerMergeLock");
+    for (const root of ["playerMergeAutomationLocks", "gamesQuizGenerationLocks"]) {
+      const ref=db.doc(`${root}/${randomUUID()}`);
+      await ref.create({expiresAtMs:1,kind:"test"});
+      try {
+        for (const action of ["apply","restore-apply"] as const)
+          await expect(acquirePlayerMergeLock(db,action)).rejects.toThrow("Automatismi in corso");
+      } finally { await ref.delete(); }
+    }
+    const token=await acquirePlayerMergeLock(db,"apply");
+    await releasePlayerMergeLock(db,token);
+  });
+  it("quiz generation and the real merge mutex cannot overlap in either direction", async () => {
+    const {withWeeklyQuizGenerationLock}=await import("@/src/server/games/quiz/WeeklyQuizGenerationLock");
+    const {acquirePlayerMergeLock,releasePlayerMergeLock}=await import("@/src/services/player/playerMergeLock");
+    await withWeeklyQuizGenerationLock("demo-season","demo-quiz",async assertOwnership=>{
+      await expect(acquirePlayerMergeLock(db,"apply")).rejects.toThrow("Automatismi in corso");
+      await db.runTransaction(assertOwnership);
+    });
+    const token=await acquirePlayerMergeLock(db,"restore-apply");
+    try {
+      await expect(withWeeklyQuizGenerationLock("demo-season","demo-quiz",async()=>true)).rejects.toThrow("PLAYER_MERGE_BUSY");
+      expect((await db.collection("gamesQuizGenerationLocks").get()).empty).toBe(true);
+    } finally { await releasePlayerMergeLock(db,token); }
+  });
+  it("allows only one acquisition in a race between quiz generation and merge", async () => {
+    const {withWeeklyQuizGenerationLock}=await import("@/src/server/games/quiz/WeeklyQuizGenerationLock");
+    const {acquirePlayerMergeLock,releasePlayerMergeLock}=await import("@/src/services/player/playerMergeLock");
+    let release!:()=>void; const pause=new Promise<void>(resolve=>{release=resolve;});
+    let entered!:()=>void; const started=new Promise<void>(resolve=>{entered=resolve;});
+    const quiz=withWeeklyQuizGenerationLock("demo-season","demo-quiz",async()=>{entered();await pause;return true;});
+    // Observe either entry or rejection, without waiting forever for a blocked worker.
+    const quizState=Promise.race([started.then(()=>true),quiz.then(()=>true,()=>false)]);
+    const merge=acquirePlayerMergeLock(db,"apply");
+    const [quizEntered,mergeResult]=await Promise.all([quizState,merge.then(token=>({token}),()=>({token:null}))]);
+    try { expect(Number(quizEntered)+Number(!!mergeResult.token)).toBe(1); }
+    finally { release(); await Promise.allSettled([quiz]); if(mergeResult.token) await releasePlayerMergeLock(db,mergeResult.token); }
+  });
+});

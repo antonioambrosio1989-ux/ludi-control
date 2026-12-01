@@ -21,13 +21,17 @@ export async function acquirePlayerMergeLock(db: Firestore, action: "apply" | "r
     // Fail closed on incomplete publication work (including failed jobs) and
     // outstanding leases, even expired ones: a paused browser may resume.
     // These are transaction reads, not a preflight outside the mutex.
-    const [lease, unfinishedJob, liveLock, regularLive, finalLive] = await Promise.all([
+    const [lease, unfinishedJob, liveLock, regularLive, finalLive, automation, quiz] = await Promise.all([
       tx.get(db.collection("matchPublicationLocks").limit(1)),
       tx.get(db.collection("matchPublicationJobs").where("status", "in", ["pending", "running", "failed"]).limit(1)),
       tx.get(db.collection("liveCenterState").where("active", "==", true).limit(1)),
       tx.get(db.collection("matches").where("status", "==", "live").limit(1)),
       tx.get(db.collection("finalStageMatches").where("status", "==", "live").limit(1)),
+      tx.get(db.collection("playerMergeAutomationLocks").limit(1)),
+      tx.get(db.collection("gamesQuizGenerationLocks").limit(1)),
     ]);
+    if (!automation.empty || !quiz.empty)
+      throw new Error("Automatismi in corso o da verificare: unione e ripristino bloccati.");
     if (!lease.empty || !unfinishedJob.empty)
       throw new Error("Elaborazioni tabellini non concluse: completare o verificare le elaborazioni prima dell'unione o del ripristino.");
     if (!liveLock.empty || !regularLive.empty || !finalLive.empty)

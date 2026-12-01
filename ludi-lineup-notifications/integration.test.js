@@ -144,3 +144,15 @@ test("nonpending suggestion never notifies", async () => {
   await h.functions.notifyNewLineupRosterSuggestion(h.event("approved", { ...suggestion, status: "approved" }));
   assert.equal(h.calls.multicast, 0);
 });
+
+
+test("Player Merge blocks suggestion resolution; event can be retried after unlock", async () => {
+  const h = harness({ ...base, "playerMergeLocks/global": { token: "demo" },
+    "lineupRosterSuggestions/safe": { ...suggestion, matchId: "match1", guestId: "guest1" } });
+  const edit = h.event("guarded", { action: "approve_guest", seasonId: "season1", teamId: "oxford", matchId: "match1", guestId: "guest1", guestName: "Auricchio Antonio" });
+  await assert.rejects(() => h.functions.resolveLineupRosterSuggestion(edit), /PLAYER_MERGE_BUSY/);
+  assert.equal(h.records.get("lineupRosterSuggestions/safe").status, "pending");
+  h.records.delete("playerMergeLocks/global");
+  await h.functions.resolveLineupRosterSuggestion(edit);
+  assert.equal(h.records.get("lineupRosterSuggestions/safe").status, "match_only");
+});

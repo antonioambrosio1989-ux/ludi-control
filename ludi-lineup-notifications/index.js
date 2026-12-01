@@ -185,7 +185,7 @@ exports.resolveLineupRosterSuggestion = onDocumentCreated({
   document: "lineupAdminEdits/{editId}",
   database: "default",
   region: REGION,
-  retry: false,
+  retry: true,
 }, async (event) => {
   if (!event.data) return;
   const edit = event.data.data() || {};
@@ -202,26 +202,26 @@ exports.resolveLineupRosterSuggestion = onDocumentCreated({
   const name = normalized(isRename ? edit.previousGuestName : (edit.guestName || edit.previousGuestName));
   if (!seasonId || !teamId || !name) return;
 
-  const snapshot = await db.collection("lineupRosterSuggestions")
-    .where("seasonId", "==", seasonId)
-    .where("teamId", "==", teamId)
-    .where("status", "==", "pending").get();
-  const candidates = snapshot.docs.filter(doc => {
-    const item = doc.data();
-    if (string(item.matchId) && string(edit.matchId) && item.matchId !== edit.matchId) return false;
-    if (string(item.guestId) && string(edit.guestId) && item.guestId !== edit.guestId) return false;
-    return normalized(item.name) === name;
-  });
-  if (candidates.length !== 1) {
-    console.info("Segnalazione non risolta: corrispondenza non univoca", {
-      editId: event.params.editId, candidates: candidates.length, seasonId, teamId, name,
-    });
-    return;
-  }
-  const ref = candidates[0].ref;
   await db.runTransaction(async tx => {
-    const current = await tx.get(ref);
-    if (!current.exists || current.get("status") !== "pending") return;
+    if ((await tx.get(db.collection("playerMergeLocks").doc("global"))).exists)
+      throw transientError("PLAYER_MERGE_BUSY");
+    const snapshot = await tx.get(db.collection("lineupRosterSuggestions")
+      .where("seasonId", "==", seasonId)
+      .where("teamId", "==", teamId)
+      .where("status", "==", "pending"));
+    const candidates = snapshot.docs.filter(doc => {
+      const item = doc.data();
+      if (string(item.matchId) && string(edit.matchId) && item.matchId !== edit.matchId) return false;
+      if (string(item.guestId) && string(edit.guestId) && item.guestId !== edit.guestId) return false;
+      return normalized(item.name) === name;
+    });
+    if (candidates.length !== 1) {
+      console.info("Segnalazione non risolta: corrispondenza non univoca", {
+        editId: event.params.editId, candidates: candidates.length, seasonId, teamId, name,
+      });
+      return;
+    }
+    const ref = candidates[0].ref;
     if (isRename) {
       const nextName = string(edit.nextGuestName);
       if (!nextName) return;

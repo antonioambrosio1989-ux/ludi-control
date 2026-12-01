@@ -39,7 +39,7 @@
     "eslint-config-next": "16.4.6",
     "tailwindcss": "^4",
     "typescript": "^5",
-    "vitest": "^4.1.11"
+    "vitest": "4.1.12"
   },
   "engines": {
     "node": "22.x"
@@ -50,7 +50,13 @@
     },
     "@grpc/grpc-js": "1.14.7",
     "effect": "3.22.2",
-    "@effect/platform": "0.97.2"
+    "@effect/platform": "0.97.2",
+    "vite": "8.4.0",
+    "typescript-eslint": "8.74.0",
+    "browserslist": "4.29.6",
+    "brace-expansion@1": "1.1.22",
+    "brace-expansion@5": "5.1.2",
+    "minimatch@11": "11.0.10"
   },
   "description": "Centro di Controllo separato per Ludis League"
 }

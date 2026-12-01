@@ -127,7 +127,7 @@ describe("V3-A real route on isolated Firestore",()=>{
 });
 
 async function restore(action:string,auditId:string,restoreDigest?:string,auth=true){
-  const res=await post(new Request("http://localhost/api/admin/player-merge",{method:"POST",headers:{"Content-Type":"application/json",...(auth?{Authorization:"Bearer demo"}:{})},body:JSON.stringify({action,auditId,restoreDigest})}) as NextRequest);
+  const res=await post(new Request("http://localhost/api/admin/player-merge",{method:"POST",headers:{"Content-Type":"application/json",...(auth?{Authorization:"Bearer demo"}:{})},body:JSON.stringify({action,auditId,restoreDigest,confirmation:"RIPRISTINA"})}) as NextRequest);
   return {status:res.status,data:await res.json()};
 }
 async function mergedForRestore(){
@@ -374,5 +374,83 @@ describe("V3-D3 automation barriers", () => {
     const [quizEntered,mergeResult]=await Promise.all([quizState,merge.then(token=>({token}),()=>({token:null}))]);
     try { expect(Number(quizEntered)+Number(!!mergeResult.token)).toBe(1); }
     finally { release(); await Promise.allSettled([quiz]); if(mergeResult.token) await releasePlayerMergeLock(db,mergeResult.token); }
+  });
+});
+
+
+describe("V3-E operation history and controlled recovery", () => {
+  async function operations(input: Record<string, unknown>, authorized = true) {
+    const res = await post(new Request("http://localhost/api/admin/player-merge", {method:"POST", headers:{"Content-Type":"application/json", ...(authorized ? {Authorization:"Bearer demo"} : {})}, body:JSON.stringify(input)}) as NextRequest);
+    return {status:res.status, data:await res.json()};
+  }
+  it("lists sanitized recent audits, exposes eligibility only in demo and refuses unauthorized history", async () => {
+    const x = await mergedForRestore();
+    expect((await operations({action:"history"},false)).status).toBe(403);
+    const h = await operations({action:"history"});
+    expect(h.status).toBe(200);
+    const row = h.data.history.find((row: {auditId:string}) => row.auditId === x.auditId);
+    expect(row).toMatchObject({sourcePlayerId:x.source,targetPlayerId:x.target,eligible:true,status:"completed"});
+    expect(row).not.toHaveProperty("affectedPaths");
+    expect(row).not.toHaveProperty("planDigest");
+    vi.stubEnv("LUDI_PLAYER_MERGE_V3_DEMO","false");
+    try {
+      const disabled = await operations({action:"history"});
+      expect(disabled.data.demoAllowed).toBe(false);
+      expect(disabled.data.history.every((row:{eligible:boolean})=>!row.eligible)).toBe(true);
+      expect((await operations({action:"recover-merge-lock", confirmation:"OPERAZIONE TERMINATA",recoveryDigest:"0".repeat(64)})).status).toBe(403);
+    } finally { vi.stubEnv("LUDI_PLAYER_MERGE_V3_DEMO","true"); }
+  });
+  it("requires explicit restore confirmation on the server", async () => {
+    const x = await mergedForRestore();
+    const p = await restore("restore-preview",x.auditId);
+    expect(p.status).toBe(200);
+    expect((await operations({action:"restore-apply",auditId:x.auditId,restoreDigest:p.data.restoreDigest})).status).toBe(409);
+    expect((await restore("restore-apply",x.auditId,p.data.restoreDigest)).status).toBe(200);
+  });
+  it("blocks later references outside the original write set, including nested quiz snapshots", async () => {
+    const x = await mergedForRestore();
+    const preview = await restore("restore-preview",x.auditId);
+    expect(preview.status).toBe(200);
+    const refs = [db.doc(`matchReports/new_${x.tag}`),db.doc(`gamesQuizWeeks/week_${x.tag}/questions/q`),db.doc(`users/u_${x.tag}/settings/preferences`)];
+    for (const ref of refs) {
+      await ref.set({nested:[{playerId:x.target}]});
+      try {
+        expect((await restore("restore-preview",x.auditId)).status).toBe(409);
+        expect((await restore("restore-apply",x.auditId,preview.data.restoreDigest)).status).toBe(409);
+        expect((await db.doc(`players/${x.source}`).get()).exists).toBe(false);
+      } finally { await ref.delete(); }
+    }
+    expect((await restore("restore-apply",x.auditId,preview.data.restoreDigest)).status).toBe(200);
+  });
+  it("only recovers an aged exact merge lock with confirmation; old workers cannot write or release", async () => {
+    const {Timestamp}=await import("firebase-admin/firestore");
+    const {acquirePlayerMergeLock,requirePlayerMergeLock,releasePlayerMergeLock,PLAYER_MERGE_LOCK_PATH}=await import("@/src/services/player/playerMergeLock");
+    const token=await acquirePlayerMergeLock(db,"apply");
+    const ref=db.doc(PLAYER_MERGE_LOCK_PATH);
+    const other=db.doc(`playerMergeAutomationLocks/${randomUUID()}`);
+    try {
+      const fresh=await operations({action:"history"});
+      expect(fresh.data.recoveryDigest).toBeNull();
+      expect(JSON.stringify(fresh.data)).not.toContain(token);
+      await ref.update({acquiredAt:Timestamp.fromMillis(Date.now()-16*60_000)});
+      const h=await operations({action:"history"});
+      expect(h.data.recoveryDigest).toMatch(/^[a-f0-9]{64}$/);
+      expect((await operations({action:"recover-merge-lock",recoveryDigest:h.data.recoveryDigest})).status).toBe(409);
+      const payload={action:"recover-merge-lock",recoveryDigest:h.data.recoveryDigest,confirmation:"OPERAZIONE TERMINATA"};
+      expect((await operations(payload,false)).status).toBe(403);
+      await ref.update({acquiredAt:Timestamp.fromMillis(Date.now()-17*60_000)});
+      expect((await operations(payload)).status).toBe(409);
+      await other.set({kind:"test",token:"hidden-test-token"});
+      const next=await operations({action:"history"});
+      expect(JSON.stringify(next.data)).not.toContain("hidden-test-token");
+      const r=await operations({...payload,recoveryDigest:next.data.recoveryDigest});
+      expect(r.status).toBe(200);
+      expect((await db.doc(`playerMergeRecoveryAudits/${r.data.recoveryAuditId}`).get()).get("uid")).toBe("demo-admin");
+      expect((await other.get()).exists).toBe(true);
+      expect((await ref.get()).exists).toBe(false);
+      await expect(db.runTransaction(tx=>requirePlayerMergeLock(db,tx,token,"apply"))).rejects.toThrow();
+      await expect(releasePlayerMergeLock(db,token)).rejects.toThrow();
+      expect((await operations({...payload,recoveryDigest:next.data.recoveryDigest})).status).toBe(409);
+    } finally { await other.delete(); await ref.delete(); }
   });
 });

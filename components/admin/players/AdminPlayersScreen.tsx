@@ -23,6 +23,8 @@ import {
   FirebasePlayerRepository,
 } from "@/src/services/player/FirebasePlayerRepository";
 
+import AdminPlayerMergeOperationsPanel from "./AdminPlayerMergeOperationsPanel";
+
 import AdminPlayerMergePanel from "./AdminPlayerMergePanel";
 
 import AdminPlayerForm from "./AdminPlayerForm";
@@ -43,6 +45,8 @@ export default function AdminPlayersScreen() {
     activeCompetitions,
   } =
     useCompetition();
+
+  const [mergeOperationsBusy, setMergeOperationsBusy] = useState(false);
 
   const editFormRef =
     useRef<HTMLFormElement | null>(
@@ -517,6 +521,7 @@ export default function AdminPlayersScreen() {
           <div className="flex w-full shrink-0 flex-wrap gap-2 sm:w-auto sm:flex-row">
             <button
               type="button"
+              disabled={mergeOperationsBusy}
               onClick={
                 formMode
                   ? closeForm
@@ -531,6 +536,7 @@ export default function AdminPlayersScreen() {
 
             <button
               type="button"
+              disabled={mergeOperationsBusy}
               onClick={
                 toggleSelectionMode
               }
@@ -549,6 +555,7 @@ export default function AdminPlayersScreen() {
 
         <button
           type="button"
+          disabled={mergeOperationsBusy}
           onClick={
             toggleMergeMode
           }
@@ -597,7 +604,7 @@ export default function AdminPlayersScreen() {
     }
 
     isMerging={
-      isMerging
+      isMerging || mergeOperationsBusy
     }
 
     mergeError={
@@ -619,6 +626,7 @@ export default function AdminPlayersScreen() {
     }
   />
 )}
+      {mergeMode && <AdminPlayerMergeOperationsPanel mergeBusy={isMerging} onBusyChange={setMergeOperationsBusy} />}
 
       {/* ======================================================
           AUDIT RESIDUI

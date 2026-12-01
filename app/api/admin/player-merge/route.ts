@@ -2,6 +2,7 @@ import "server-only";
 import { NextRequest } from "next/server";
 import { canApplyMergeInDemo, mergePlanDigest } from "@/src/services/player/playerMergeSafety";
 import { acquirePlayerMergeLock, requirePlayerMergeLock, releasePlayerMergeLock } from "@/src/services/player/playerMergeLock";
+import { inspectPlayerMergeOperations, recoverPlayerMergeLock } from "@/src/services/player/PlayerMergeOperations";
 import { restorePlayerMerge } from "@/src/services/player/playerMergeRestore";
 import { validateMergeTransfers } from "@/src/services/player/playerMergeTransfers";
 import { isDeepStrictEqual } from "node:util";
@@ -90,6 +91,11 @@ export async function POST(request: NextRequest) {
     const applyAllowed = process.env.NODE_ENV === "test" &&
       typeof runtimeProjectId === "string" &&
       canApplyMergeInDemo(process.env, runtimeProjectId);
+    if (input.action === "history") return respond(await inspectPlayerMergeOperations(adminDb, uid));
+    if (input.action === "recover-merge-lock") {
+      if (!applyAllowed) return respond({error:"Recupero blocco consentito solo nel progetto demo."},403);
+      return respond(await recoverPlayerMergeLock(adminDb, uid, input));
+    }
     if (input.action === "restore-preview" || input.action === "restore-apply") {
       if (!applyAllowed) return respond({error:"Ripristino consentito solo nel progetto demo."},403);
       if (input.action === "restore-apply") lockToken = await acquirePlayerMergeLock(adminDb, "restore-apply");

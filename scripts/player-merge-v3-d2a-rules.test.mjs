@@ -42,6 +42,13 @@ test('V3-D2A: client writes freeze globally, reads and existing rules remain int
       await assertFails(deleteDoc(doc(client,'playerMergeAutomationLocks/server')));
     }
     await remove('playerMergeAutomationLocks/server');
+    await seed('playerMergeRecoveryAudits/server',{reason:'operator-confirmed-stopped'});
+    for (const client of [admin,user,guest]) {
+      await assertFails(getDoc(doc(client,'playerMergeRecoveryAudits/server')));
+      await assertFails(updateDoc(doc(client,'playerMergeRecoveryAudits/server'),{reason:'forged'}));
+      await assertFails(deleteDoc(doc(client,'playerMergeRecoveryAudits/server')));
+      await assertFails(setDoc(doc(client,'playerMergeRecoveryAudits/forged'),{reason:'forged'}));
+    }
     await assertFails(setDoc(doc(admin,'historicalArchiveLocks/global'),{token:'fake'}));
     await seed('historicalArchiveLocks/global',{token:'server-only'});
     await assertFails(getDoc(doc(admin,'historicalArchiveLocks/global')));

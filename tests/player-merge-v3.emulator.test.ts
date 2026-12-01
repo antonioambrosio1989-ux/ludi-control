@@ -178,3 +178,54 @@ describe("V3-C controlled restoration",()=>{
     expect((await restore("restore-preview",x.auditId)).status).toBe(409);
   });
 });
+
+
+describe("V3-D1 global merge and restoration mutex",()=>{
+  it("only one concurrent acquisition succeeds; foreign token cannot release",async()=>{
+    const {acquirePlayerMergeLock,releasePlayerMergeLock,PLAYER_MERGE_LOCK_PATH}=await import("@/src/services/player/playerMergeLock");
+    const attempts=await Promise.allSettled([acquirePlayerMergeLock(db,"apply"),acquirePlayerMergeLock(db,"restore-apply")]);
+    const winners=attempts.filter((a):a is PromiseFulfilledResult<string>=>a.status==="fulfilled");
+    expect(winners).toHaveLength(1);
+    try {
+      await expect(releasePlayerMergeLock(db,"foreign-token")).rejects.toThrow();
+      expect((await db.doc(PLAYER_MERGE_LOCK_PATH).get()).get("token")).toBe(winners[0].value);
+    } finally {await releasePlayerMergeLock(db,winners[0].value);}
+    expect((await db.doc(PLAYER_MERGE_LOCK_PATH).get()).exists).toBe(false);
+  });
+  it("blocks both apply routes while occupied, but allows read-only previews",async()=>{
+    const {acquirePlayerMergeLock,releasePlayerMergeLock,PLAYER_MERGE_LOCK_PATH}=await import("@/src/services/player/playerMergeLock");
+    const x=await seed(); const y=await mergedForRestore();
+    const p=await request("preview",x.target,x.source); expect(p.status).toBe(200);
+    const q=await restore("restore-preview",y.auditId);expect(q.status).toBe(200);
+    const token=await acquirePlayerMergeLock(db,"apply");
+    try {
+      expect((await request("preview",x.target,x.source)).status).toBe(200);
+      expect((await restore("restore-preview",y.auditId)).status).toBe(200);
+      expect((await request("apply",x.target,x.source,p.data.planDigest)).status).toBe(409);
+      expect((await restore("restore-apply",y.auditId,q.data.restoreDigest)).status).toBe(409);
+      expect((await db.doc(PLAYER_MERGE_LOCK_PATH).get()).get("token")).toBe(token);
+      expect((await db.doc(`players/${x.source}`).get()).exists).toBe(true);
+      expect((await db.doc(`players/${y.source}`).get()).exists).toBe(false);
+    } finally {await releasePlayerMergeLock(db,token);}
+  });
+  it("releases its lock after stale plan rejection and successful apply",async()=>{
+    const {PLAYER_MERGE_LOCK_PATH}=await import("@/src/services/player/playerMergeLock");
+    const x=await seed();const p=await request("preview",x.target,x.source);expect(p.status).toBe(200);
+    await db.doc(`matchReports/report_${x.tag}`).update({players:[{playerId:x.source,goals:4}]});
+    expect((await request("apply",x.target,x.source,p.data.planDigest)).status).toBe(409);
+    expect((await db.doc(PLAYER_MERGE_LOCK_PATH).get()).exists).toBe(false);
+    const fresh=await request("preview",x.target,x.source);expect(fresh.status).toBe(200);
+    const applied=await request("apply",x.target,x.source,fresh.data.planDigest);expect(applied.status).toBe(200);
+    expect((await db.doc(PLAYER_MERGE_LOCK_PATH).get()).exists).toBe(false);
+    const q=await restore("restore-preview",applied.data.auditId);expect(q.status).toBe(200);
+    expect((await restore("restore-apply",applied.data.auditId,q.data.restoreDigest)).status).toBe(200);
+    expect((await db.doc(PLAYER_MERGE_LOCK_PATH).get()).exists).toBe(false);
+  });
+  it("rejects a missing or wrong lock inside the write transaction",async()=>{
+    const {acquirePlayerMergeLock,releasePlayerMergeLock,requirePlayerMergeLock}=await import("@/src/services/player/playerMergeLock");
+    await expect(db.runTransaction(tx=>requirePlayerMergeLock(db,tx,undefined,"apply"))).rejects.toThrow();
+    const token=await acquirePlayerMergeLock(db,"restore-apply");
+    try {await expect(db.runTransaction(tx=>requirePlayerMergeLock(db,tx,token,"apply"))).rejects.toThrow();}
+    finally {await releasePlayerMergeLock(db,token);}
+  });
+});

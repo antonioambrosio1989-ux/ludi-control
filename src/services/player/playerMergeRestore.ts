@@ -1,4 +1,5 @@
 import { FieldValue, type Firestore, type DocumentData } from "firebase-admin/firestore";
+import { requirePlayerMergeLock } from "./playerMergeLock";
 import { canApplyMergeInDemo, mergePlanDigest } from "./playerMergeSafety";
 
 const roots = new Set(["players", "playerPrivateProfiles", "seasonPlayers", "seasonPlayerKeys",
@@ -19,7 +20,7 @@ function map(value: unknown): value is DocumentData {
 
 // Demo only. A successful restoration of the known write set is not proof
 // that no other writer has introduced references elsewhere (V3-D).
-export async function restorePlayerMerge(db: Firestore, uid: string, input: Record<string, unknown>) {
+export async function restorePlayerMerge(db: Firestore, uid: string, input: Record<string, unknown>, lockToken?: string) {
   const projectId = (db as unknown as {projectId?: unknown}).projectId;
   required(typeof projectId === "string" && canApplyMergeInDemo(process.env, projectId), "Ripristino solo demo.");
   required(input.action === "restore-preview" || input.action === "restore-apply", "Azione non valida.");
@@ -28,6 +29,7 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
   if (apply) required(typeof input.restoreDigest === "string" && /^[a-f0-9]{64}$/.test(input.restoreDigest), "Anteprima ripristino obbligatoria.");
   const auditRef = db.collection("playerMergeAudits").doc(input.auditId);
   return db.runTransaction(async tx => {
+    if (apply) await requirePlayerMergeLock(db, tx, lockToken, "restore-apply");
     const audit = await tx.get(auditRef);
     const data = audit.data();
     required(audit.exists && data && data.version === "v3-c" && data.status === "completed", "Audit non ripristinabile o gia ripristinato.");

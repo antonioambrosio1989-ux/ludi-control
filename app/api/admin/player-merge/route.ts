@@ -1,6 +1,7 @@
 import "server-only";
 import { NextRequest } from "next/server";
 import { canApplyMergeInDemo, mergePlanDigest } from "@/src/services/player/playerMergeSafety";
+import { acquirePlayerMergeLock, requirePlayerMergeLock, releasePlayerMergeLock } from "@/src/services/player/playerMergeLock";
 import { restorePlayerMerge } from "@/src/services/player/playerMergeRestore";
 import { validateMergeTransfers } from "@/src/services/player/playerMergeTransfers";
 import { isDeepStrictEqual } from "node:util";
@@ -76,6 +77,7 @@ function combineProfile(target: DocumentData, source: DocumentData): DocumentDat
 
 export async function POST(request: NextRequest) {
   let uid: string;
+  let lockToken: string | undefined;
   try { ({ uid } = await requireAdminApi(request)); }
   catch { return respond({error: "Autenticazione amministratore richiesta."}, 403); }
   try {
@@ -90,7 +92,8 @@ export async function POST(request: NextRequest) {
       canApplyMergeInDemo(process.env, runtimeProjectId);
     if (input.action === "restore-preview" || input.action === "restore-apply") {
       if (!applyAllowed) return respond({error:"Ripristino consentito solo nel progetto demo."},403);
-      return respond(await restorePlayerMerge(adminDb, uid, input));
+      if (input.action === "restore-apply") lockToken = await acquirePlayerMergeLock(adminDb, "restore-apply");
+      return respond(await restorePlayerMerge(adminDb, uid, input, lockToken));
     }
     required(input.action === "preview" || input.action === "apply", "Azione non valida.");
     required(typeof input.targetPlayerId === "string" && idPattern.test(input.targetPlayerId), "ID principale non valido.");
@@ -102,6 +105,7 @@ export async function POST(request: NextRequest) {
     if (input.action === "apply")
       required(typeof input.planDigest === "string" && /^[a-f0-9]{64}$/.test(input.planDigest),
         "Anteprima obbligatoria. Ripetere l'analisi.");
+    if (input.action === "apply") lockToken = await acquirePlayerMergeLock(adminDb, "apply");
     const targetRef=adminDb.doc(`players/${targetId}`), sourceRef=adminDb.doc(`players/${sourceId}`);
     const targetPrivateRef=adminDb.doc(`playerPrivateProfiles/${targetId}`),sourcePrivateRef=adminDb.doc(`playerPrivateProfiles/${sourceId}`);
     const [targetSnap,sourceSnap,targetPrivateSnap,sourcePrivateSnap]=await Promise.all([
@@ -272,6 +276,7 @@ export async function POST(request: NextRequest) {
     // Rilettura atomica dei documenti interessati, con controllo anti-variazione.
     const auditRef=adminDb.collection("playerMergeAudits").doc();
     await adminDb.runTransaction(async tx=>{
+      await requirePlayerMergeLock(adminDb, tx, lockToken, "apply");
       const reads=await Promise.all(planned.map(x=>tx.get(x.ref)));
       const guardReads=await Promise.all(guards.map(x=>tx.get(x.ref)));
       guards.forEach((x,i)=>required(x.before===null ? !guardReads[i].exists : guardReads[i].exists && isDeepStrictEqual(guardReads[i].data(),x.before),
@@ -301,5 +306,10 @@ export async function POST(request: NextRequest) {
     const message=e instanceof Error?e.message:"Unione non riuscita.";
     console.error("LUDI PLAYER MERGE:",message);
     return respond({error:message},409);
+  } finally {
+    if (lockToken) {
+      try { await releasePlayerMergeLock(adminDb, lockToken); }
+      catch (error) { console.error("LUDI PLAYER MERGE: rilascio blocco fallito; verifica manuale necessaria", error); }
+    }
   }
 }

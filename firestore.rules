@@ -9,6 +9,10 @@ service cloud.firestore {
       return !exists(/databases/$(database)/documents/playerMergeLocks/global);
     }
     match /playerMergeLocks/{id} { allow read, write: if false; }
+    match /playerMergeTombstones/{path=**} { allow read, write: if false; }
+    function playerMergeIdAvailable(id) {
+      return !exists(/databases/$(database)/documents/playerMergeTombstones/$(id));
+    }
     match /playerMergeAudits/{path=**} { allow read, write: if false; }
 
 
@@ -555,7 +559,7 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin()) && playerMergeIdAvailable(documentId);
     }
 
     /*
@@ -575,7 +579,7 @@ service cloud.firestore {
       allow read:
         if isAdmin();
 
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
+      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin()) && playerMergeIdAvailable(documentId);
     }
 
     /*

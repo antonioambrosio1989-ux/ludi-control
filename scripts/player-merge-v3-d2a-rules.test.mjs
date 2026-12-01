@@ -55,6 +55,15 @@ test('V3-D2A: client writes freeze globally, reads and existing rules remain int
     await assertFails(getDoc(doc(admin,'playerMergeAudits/a/playerMergeBackupDocuments/0')));
     await assertFails(deleteDoc(doc(admin,'playerMergeAudits/a/playerMergeBackupDocuments/0')));
     await remove('playerMergeLocks/global');
+    await seed('playerMergeTombstones/old',{targetPlayerId:'p',version:'v3-d2c2'});
+    await assertFails(setDoc(doc(admin,'players/old'),{firstName:'Old'}));
+    await assertFails(setDoc(doc(admin,'playerPrivateProfiles/old'),{birthYear:1990}));
+    await assertFails(getDoc(doc(admin,'playerMergeTombstones/old')));
+    await assertFails(deleteDoc(doc(admin,'playerMergeTombstones/old')));
+    await assertFails(setDoc(doc(admin,'playerMergeTombstones/new'),{targetPlayerId:'p'}));
+    await assertSucceeds(setDoc(doc(admin,'players/new'),{firstName:'New'}));
+    await remove('playerMergeTombstones/old');
+    await assertSucceeds(setDoc(doc(admin,'players/old'),{firstName:'Restored'}));
     await assertSucceeds(updateDoc(doc(admin,'players/p'),{firstName:'After'}));
     await assertSucceeds(updateDoc(doc(admin,'seasonPlayers/r'),{shirtNumber:11}));
     await assertSucceeds(updateDoc(doc(user,'users/user/settings/preferences'),{favoritePlayers:[],updatedAt:serverTimestamp()}));

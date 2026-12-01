@@ -229,3 +229,28 @@ describe("V3-D1 global merge and restoration mutex",()=>{
     finally {await releasePlayerMergeLock(db,token);}
   });
 });
+
+describe("V3-D2C2 tombstones",()=>{
+  it("creates marker atomically and removes it on controlled restoration",async()=>{
+    const x=await seed(); const ref=db.doc(`playerMergeTombstones/${x.source}`);
+    const p=await request("preview",x.target,x.source); expect(p.status).toBe(200);
+    expect((await ref.get()).exists).toBe(false);
+    const r=await request("apply",x.target,x.source,p.data.planDigest); expect(r.status).toBe(200);
+    expect((await ref.get()).data()).toEqual({targetPlayerId:x.target,version:"v3-d2c2"});
+    expect((await db.doc(`players/${x.source}`).get()).exists).toBe(false);
+    const q=await restore("restore-preview",r.data.auditId); expect(q.status).toBe(200);
+    expect((await restore("restore-apply",r.data.auditId,q.data.restoreDigest)).status).toBe(200);
+    expect((await ref.get()).exists).toBe(false);
+    expect((await db.doc(`players/${x.source}`).get()).exists).toBe(true);
+  });
+  it("rejects already merged identities and altered markers",async()=>{
+    const x=await seed(); const ref=db.doc(`playerMergeTombstones/${x.source}`);
+    await ref.create({targetPlayerId:x.target,version:"v3-d2c2"});
+    expect((await request("preview",x.target,x.source)).status).toBe(409);
+    expect((await request("preview",x.source,x.target)).status).toBe(409);
+    const y=await mergedForRestore();
+    await db.doc(`playerMergeTombstones/${y.source}`).update({targetPlayerId:"wrong"});
+    expect((await restore("restore-preview",y.auditId)).status).toBe(409);
+    expect((await db.doc(`players/${y.source}`).get()).exists).toBe(false);
+  });
+});

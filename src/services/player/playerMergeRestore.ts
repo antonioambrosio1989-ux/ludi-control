@@ -3,7 +3,7 @@ import { requirePlayerMergeLock } from "./playerMergeLock";
 import { canApplyMergeInDemo, mergePlanDigest } from "./playerMergeSafety";
 
 const roots = new Set(["players", "playerPrivateProfiles", "seasonPlayers", "seasonPlayerKeys",
-  "seasonTransfers", "historicalPlayerSeasonStats", "matchReports", "hallOfFame", "hallOfChampions", "disciplinaryRecords"]);
+  "playerMergeTombstones", "seasonTransfers", "historicalPlayerSeasonStats", "matchReports", "hallOfFame", "hallOfChampions", "disciplinaryRecords"]);
 function required(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);
 }
@@ -32,7 +32,7 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
     if (apply) await requirePlayerMergeLock(db, tx, lockToken, "restore-apply");
     const audit = await tx.get(auditRef);
     const data = audit.data();
-    required(audit.exists && data && data.version === "v3-c" && data.status === "completed", "Audit non ripristinabile o gia ripristinato.");
+    required(audit.exists && data && data.version === "v3-d2c2" && data.status === "completed", "Audit non ripristinabile o gia ripristinato.");
     required(typeof data.targetPlayerId === "string" && typeof data.sourcePlayerId === "string" && data.targetPlayerId !== data.sourcePlayerId, "Identita audit non valida.");
     const paths: unknown = data.affectedPaths;
     required(Array.isArray(paths) && paths.length > 0 && paths.length <= 180 && paths.length === data.documentsAffected && paths.every(validPath) && new Set(paths).size === paths.length, "Percorsi audit non validi.");
@@ -50,6 +50,9 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
     });
     required(new Set(entries.map(e=>e.path)).size === paths.length, "Backup duplicato.");
     required(entries.some(e=>e.path===`players/${data.sourcePlayerId}` && e.operation==="delete") && entries.some(e=>e.path===`players/${data.targetPlayerId}` && e.operation==="set"), "Backup profili non valido.");
+    const tombstonePath = `playerMergeTombstones/${data.sourcePlayerId}`;
+    const markers = entries.filter(e=>e.path.startsWith("playerMergeTombstones/"));
+    required(markers.length===1 && markers[0].path===tombstonePath && markers[0].operation==="create", "Registro unione assente o non valido.");
     const refs = entries.map(e=>db.doc(e.path));
     const current = await Promise.all(refs.map(ref=>tx.get(ref)));
     entries.forEach((e,i)=>{
@@ -57,6 +60,8 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
       if (e.operation === "delete") required(!now.exists, "Documento ricreato dopo l'unione: "+e.path);
       else required(now.exists && now.updateTime?.isEqual(audit.createTime!), "Documento modificato dopo l'unione: "+e.path);
     });
+    const marker = current[entries.findIndex(e=>e.path===tombstonePath)];
+    required(marker.get("targetPlayerId")===data.targetPlayerId && marker.get("version")==="v3-d2c2", "Registro unione incoerente.");
     const restoreDigest = mergePlanDigest(uid,data.targetPlayerId,data.sourcePlayerId,[
       {path:auditRef.path,operation:"restore-audit",before:{data,createdAt:audit.createTime}},
       ...entries.map((e,i)=>({path:e.path,operation:"restore-"+e.operation,before:{backup:e.before,current:current[i].data()??null,updateTime:current[i].updateTime??null}})),

@@ -113,6 +113,10 @@ export async function POST(request: NextRequest) {
     ]);
     required(targetSnap.exists && sourceSnap.exists, "Uno dei profili non esiste più. Aggiornare l'elenco.");
     const target=targetSnap.data()!,source=sourceSnap.data()!;
+    const sourceTombstone=adminDb.doc(`playerMergeTombstones/${sourceId}`);
+    const targetTombstone=adminDb.doc(`playerMergeTombstones/${targetId}`);
+    const tombstones=await Promise.all([sourceTombstone.get(),targetTombstone.get()]);
+    required(tombstones.every(x=>!x.exists), "Profilo gia unificato: operazione bloccata.");
     required(typeof target.competitionId === "string" && !!target.competitionId && target.competitionId === source.competitionId, "Competizioni differenti: unione vietata.");
     required(target.birthYear == null && source.birthYear == null,
       "Anno di nascita presente in un profilo pubblico: correggere prima i dati privati.");
@@ -239,6 +243,7 @@ export async function POST(request: NextRequest) {
     }
     plan(targetRef,target,combineProfile(target,source));
     plan(sourceRef,source,undefined,true);
+    planned.push({ref:sourceTombstone,before:{__create:true},after:{targetPlayerId:targetId,version:"v3-d2c2"}});
     if(sourcePrivateSnap.exists){
       if(targetPrivateSnap.exists){
         const merged={...sourcePrivateSnap.data(),...targetPrivateSnap.data()};
@@ -261,6 +266,7 @@ export async function POST(request: NextRequest) {
       otherReferences:extraRefs.filter(x=>x.collection!=="historicalPlayerSeasonStats").length,
       userPreferences:settingsWithSource.length, transfers:approvedTransfers.size};
     const guards = [
+      {ref:targetTombstone,before:null},
       ...rosterTarget.map(x => ({ref:x.ref,before:x.before})),
       ...targetKeys.map(x => ({ref:x.doc.ref,before:x.doc.data()})),
       ...(!sourcePrivateSnap.exists ? [{ref:sourcePrivateRef,before:null}] : []),
@@ -298,7 +304,7 @@ export async function POST(request: NextRequest) {
         else if(x.before.__create) tx.create(x.ref,x.after!);
         else tx.set(x.ref,x.after!);
       }
-      tx.create(auditRef,{...result,uid,planDigest,version:"v3-c",at:FieldValue.serverTimestamp(),status:"completed",
+      tx.create(auditRef,{...result,uid,planDigest,version:"v3-d2c2",at:FieldValue.serverTimestamp(),status:"completed",
         affectedPaths:planned.map(x=>x.ref.path)});
     },{maxAttempts:3});
     return respond({...result,completed:true,auditId:auditRef.id});

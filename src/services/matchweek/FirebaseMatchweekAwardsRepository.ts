@@ -4,13 +4,11 @@ import {
   getDoc,
   onSnapshot,
   query,
-  serverTimestamp,
-  writeBatch,
   where,
   type Unsubscribe,
 } from "firebase/firestore";
 
-import { db } from "@/src/lib/firebase";
+import { auth, db } from "@/src/lib/firebase";
 
 import type {
   MatchweekAwardsLineup,
@@ -347,15 +345,6 @@ export const FirebaseMatchweekAwardsRepository =
       input:
         SaveMatchweekAwardsInput,
     ): Promise<void> {
-      const documentId =
-        createDocumentId({
-          seasonId:
-            input.seasonId,
-
-          matchweek:
-            input.matchweek,
-        });
-
       if (
         input.ludiWeekPublished &&
         (
@@ -381,137 +370,17 @@ export const FirebaseMatchweekAwardsRepository =
         );
       }
 
-      const batch = writeBatch(db);
-      batch.set(
-        doc(
-          db,
-          COLLECTION_NAME,
-          documentId,
-        ),
-        {
-          seasonId:
-            input.seasonId,
-
-          matchweek:
-            input.matchweek,
-
-          suggestedMvpPlayerId:
-            input
-              .suggestedMvpPlayerId ??
-            null,
-
-          confirmedMvpPlayerId:
-            input
-              .confirmedMvpPlayerId ??
-            null,
-
-          confirmedMvpPlayer:
-            input.confirmedMvpPlayer ??
-            null,
-
-          suggestedLineup: {
-            goalkeeperPlayerId:
-              input
-                .suggestedLineup
-                .goalkeeperPlayerId ??
-              null,
-
-            defenderPlayerIds:
-              input
-                .suggestedLineup
-                .defenderPlayerIds,
-
-            forwardPlayerIds:
-              input
-                .suggestedLineup
-                .forwardPlayerIds,
-
-            outfieldPlayerIds:
-              input
-                .suggestedLineup
-                .outfieldPlayerIds ??
-              [
-                ...input.suggestedLineup.defenderPlayerIds,
-                ...input.suggestedLineup.forwardPlayerIds,
-              ],
-          },
-
-          confirmedLineup: {
-            goalkeeperPlayerId:
-              input
-                .confirmedLineup
-                .goalkeeperPlayerId ??
-              null,
-
-            defenderPlayerIds:
-              input
-                .confirmedLineup
-                .defenderPlayerIds,
-
-            forwardPlayerIds:
-              input
-                .confirmedLineup
-                .forwardPlayerIds,
-
-            outfieldPlayerIds:
-              input
-                .confirmedLineup
-                .outfieldPlayerIds ??
-              [
-                ...input.confirmedLineup.defenderPlayerIds,
-                ...input.confirmedLineup.forwardPlayerIds,
-              ],
-          },
-
-          confirmedTeamOfWeekPlayers:
-            input.confirmedTeamOfWeekPlayers ??
-            [],
-
-          topFiveConfirmed:
-            input.topFiveConfirmed === true,
-
-          playerOfTheWeekConfirmed:
-            input.playerOfTheWeekConfirmed === true,
-
-          topFiveImageUrl:
-            input.topFiveImageUrl ??
-            null,
-
-          topFiveImageKey:
-            input.topFiveImageKey ??
-            null,
-
-          playerOfTheWeekImageUrl:
-            input.playerOfTheWeekImageUrl ??
-            null,
-
-          playerOfTheWeekImageKey:
-            input.playerOfTheWeekImageKey ??
-            null,
-
-          ...(input.ludiWeekPublished ? {
-            ludiWeekPublished: true,
-            ...(input.ludiWeekInstagramPostIds?.gotw
-              ? {
-                  ludiWeekInstagramPostIds:
-                    input.ludiWeekInstagramPostIds,
-                }
-              : {}),
-          } : {}),
-
-          status:
-            input.status,
-
-          createdAt:
-            serverTimestamp(),
-
-          updatedAt:
-            serverTimestamp(),
-        },
-        {
-          merge: true,
-        },
-      );
-      await batch.commit();
+      const user = auth.currentUser;
+      if (!user) throw new Error("Accedi nuovamente come amministratore.");
+      const response = await fetch("/api/admin/matchweek-awards", {
+        method: "POST",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}` },
+        body: JSON.stringify(input),
+      });
+      const result = await response.json() as { ok?: boolean; error?: string };
+      if (!response.ok || result.ok !== true) {
+        throw new Error(result.error || "Salvataggio dei premi non riuscito.");
+      }
     },
   };

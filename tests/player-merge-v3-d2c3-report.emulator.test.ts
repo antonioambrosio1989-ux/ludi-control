@@ -25,6 +25,8 @@ vi.mock("@/src/lib/firebaseAdmin", async () => {
   return { adminDb: getFirestore(app, "default") };
 });
 import { POST } from "../app/api/admin/match-report/route";
+import { POST as saveAwards } from "../app/api/admin/matchweek-awards/route";
+import type { SaveMatchweekAwardsInput } from "@/src/types/MatchweekAwardsPublication";
 
 let app: App;
 let db: Firestore;
@@ -201,5 +203,83 @@ describe("V3-D2C3 protected report API on isolated named Firestore", () => {
     expect((await call("mvp-photo", "regular", { expectedMvpPlayerId: playerId, expectedVersion: 2, photoUrl })).status).toBe(200);
     expect((await reportRef("regular").get()).data()).toMatchObject({ status: "published", version: 2, metadata: "keep", data: { ...makeReport(), mvpPhotoUrl: photoUrl } });
     expect((await call("mvp-photo", "regular", { expectedMvpPlayerId: playerId, expectedVersion: 2, photoUrl })).status).toBe(409);
+  });
+});
+
+const awardsRef = () => db.doc(`matchweekAwards/${seasonId}-mw1`);
+const snapshotPlayer = (id: string) => ({ playerId: id, playerName: "Demo", teamId: "home", teamName: "Home", role: "Portiere" });
+function makeAwards(): SaveMatchweekAwardsInput {
+  const lineup = () => ({ goalkeeperPlayerId: playerId, defenderPlayerIds: [playerId], forwardPlayerIds: [], outfieldPlayerIds: [playerId] });
+  return { seasonId, matchweek: 1, suggestedMvpPlayerId: playerId, confirmedMvpPlayerId: playerId,
+    confirmedMvpPlayer: snapshotPlayer(playerId), suggestedLineup: lineup(), confirmedLineup: lineup(),
+    confirmedTeamOfWeekPlayers: [snapshotPlayer(playerId)], status: "published", topFiveConfirmed: true, playerOfTheWeekConfirmed: true };
+}
+async function callAwards(input: unknown, authorized = true) {
+  const request = new NextRequest("http://localhost/api/admin/matchweek-awards", { method: "POST",
+    headers: { "content-type": "application/json", ...(authorized ? { authorization: "Bearer demo-admin" } : {}) }, body: JSON.stringify(input) });
+  const response = await saveAwards(request);
+  return { status: response.status, data: await response.json() as { ok?: boolean; code?: string } };
+}
+describe("V3-D2C4B2 Matchweek Awards reference guard", () => {
+  it("rejects unauthorized and unknown nested fields", async () => {
+    expect((await callAwards(makeAwards(), false)).status).toBe(403);
+    expect((await callAwards({ ...makeAwards(), confirmedLineup: { ...makeAwards().confirmedLineup, unexpectedPlayerId: oldId } })).status).toBe(400);
+    expect((await awardsRef().get()).exists).toBe(false);
+  });
+  it("checks every supported player reference including lineup arrays and snapshots", async () => {
+    await marker().set({ targetPlayerId: playerId });
+    const cases: Array<(a: SaveMatchweekAwardsInput) => void> = [
+      a => { a.suggestedMvpPlayerId = oldId; }, a => { a.confirmedMvpPlayerId = oldId; },
+      a => { a.confirmedMvpPlayer = snapshotPlayer(oldId); }, a => { a.confirmedTeamOfWeekPlayers.push(snapshotPlayer(oldId)); },
+    ];
+    for (const field of ["suggestedLineup", "confirmedLineup"] as const) {
+      cases.push(a => { a[field].goalkeeperPlayerId = oldId; });
+      for (const list of ["defenderPlayerIds", "forwardPlayerIds", "outfieldPlayerIds"] as const) {
+        cases.push(a => { a[field][list] = [oldId]; });
+      }
+    }
+    for (const alter of cases) {
+      const a = makeAwards(); alter(a);
+      expect(await callAwards(a)).toMatchObject({ status: 409, data: { code: "STALE_AWARDS_PLAYER" } });
+      expect((await awardsRef().get()).exists).toBe(false);
+    }
+  });
+  it("does not alter an existing award on stale input and permits corrected input", async () => {
+    expect((await callAwards(makeAwards())).status).toBe(200);
+    const before = (await awardsRef().get()).data();
+    await marker().set({ targetPlayerId: playerId });
+    expect(await callAwards({ ...makeAwards(), suggestedMvpPlayerId: ` ${oldId} ` })).toMatchObject({ status: 409, data: { code: "STALE_AWARDS_PLAYER" } });
+    expect((await awardsRef().get()).data()).toEqual(before);
+    expect((await callAwards(makeAwards())).status).toBe(200);
+  });
+  it("rejects writes while merge is occupied and resumes after unlock", async () => {
+    const lock = db.doc("playerMergeLocks/global");
+    await lock.set({ token: "occupied" });
+    try {
+      expect(await callAwards(makeAwards())).toMatchObject({ status: 409, data: { code: "PLAYER_MERGE_BUSY" } });
+      expect((await awardsRef().get()).exists).toBe(false);
+    } finally { await lock.delete(); }
+    expect((await callAwards(makeAwards())).status).toBe(200);
+  });
+  it("preserves unspecified metadata and allows both types of temporary players", async () => {
+    const a = makeAwards();
+    const gk = createTemporaryGoalkeeperId({teamId: "home", firstName: "Demo", lastName: "GK"});
+    const guest = createTemporaryLineupGuestId({teamId: "home", guestId: "guest", name: "Demo Guest", role: "Difensore"});
+    a.confirmedLineup.goalkeeperPlayerId = gk;
+    a.confirmedLineup.outfieldPlayerIds = [guest];
+    a.confirmedTeamOfWeekPlayers = [snapshotPlayer(gk), snapshotPlayer(guest)];
+    await awardsRef().set({ metadata: "keep", ludiWeekInstagramPostIds: { gotw: "old-post" }, confirmedLineup: { unused: "remove" } });
+    expect((await callAwards(a)).status).toBe(200);
+    const after = (await awardsRef().get()).data();
+    expect(after).toMatchObject({ metadata: "keep", ludiWeekInstagramPostIds: { gotw: "old-post" }, confirmedTeamOfWeekPlayers: a.confirmedTeamOfWeekPlayers });
+    expect(after?.confirmedLineup.unused).toBeUndefined();
+  });
+  it("enforces publication prerequisites on the server", async () => {
+    expect(await callAwards({ ...makeAwards(), ludiWeekPublished: true })).toMatchObject({ status: 400, data: { code: "INVALID_PUBLICATION" } });
+    expect((await awardsRef().get()).exists).toBe(false);
+    const a = makeAwards();
+    a.confirmedTeamOfWeekPlayers = [playerId, "two", "three", "four", "five"].map(snapshotPlayer);
+    expect((await callAwards({ ...a, ludiWeekPublished: true, topFiveImageUrl: "https://example.test/top.jpg", playerOfTheWeekImageUrl: "https://example.test/mvp.jpg", ludiWeekInstagramPostIds: { gotw: "post" } })).status).toBe(200);
+    expect((await awardsRef().get()).data()).toMatchObject({ ludiWeekPublished: true, ludiWeekInstagramPostIds: { gotw: "post" } });
   });
 });

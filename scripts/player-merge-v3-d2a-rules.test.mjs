@@ -119,6 +119,25 @@ test('V3-D2A: client writes freeze globally, reads and existing rules remain int
     await assertFails(mixed.commit());
     if ((await getDoc(doc(admin,'disciplinaryRecords/valid'))).data().counter !== undefined)
       throw new Error('Atomic batch partially committed');
+    // D2C4B2: preserve legacy/custom Hall of Fame items but reject merged player IDs.
+    for (const [id, data] of Object.entries({valid:{playerId:'p'}, team:{playerId:null}, custom:{}, legacy:{playerId:''}})) {
+      await assertSucceeds(setDoc(doc(admin,`hallOfFame/${id}`),{status:'published',...data}));
+      await assertSucceeds(getDoc(doc(guest,`hallOfFame/${id}`)));
+    }
+    await assertFails(setDoc(doc(admin,'hallOfFame/stale'),{status:'published',playerId:'old'}));
+    await assertFails(updateDoc(doc(admin,'hallOfFame/valid'),{playerId:'old'}));
+    await assertFails(updateDoc(doc(admin,'hallOfFame/valid'),{playerId:' old '}));
+    await assertSucceeds(setDoc(doc(admin,'hallOfFame/legacy-id'),{status:'published',playerId:'legacy|id'}));
+    await assertFails(updateDoc(doc(user,'hallOfFame/valid'),{playerId:'p'}));
+    await seed('hallOfFame/stale',{status:'published',playerId:'old'});
+    await assertFails(updateDoc(doc(admin,'hallOfFame/stale'),{updatedAt:serverTimestamp()}));
+    await assertSucceeds(deleteDoc(doc(admin,'hallOfFame/stale')));
+    await seed('matchweekAwards/s-mw1',{status:'published',seasonId:'s',matchweek:1});
+    await assertSucceeds(getDoc(doc(guest,'matchweekAwards/s-mw1')));
+    await assertFails(setDoc(doc(admin,'matchweekAwards/s-mw2'),{status:'draft',seasonId:'s',matchweek:2}));
+    await assertFails(updateDoc(doc(admin,'matchweekAwards/s-mw1'),{confirmedMvpPlayerId:'old'}));
+    await assertFails(updateDoc(doc(admin,'matchweekAwards/s-mw1'),{confirmedMvpPlayerId:'p'}));
+    await assertSucceeds(deleteDoc(doc(admin,'matchweekAwards/s-mw1')));
     await remove('playerMergeTombstones/old');
     await assertSucceeds(setDoc(doc(admin,'disciplinaryRecords/old-restored'),{playerId:'old',seasonId:'s'}));
     await assertSucceeds(updateDoc(preferences,{favoritePlayers:staleFavorites,updatedAt:serverTimestamp()}));

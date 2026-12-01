@@ -882,7 +882,13 @@ service cloud.firestore {
         if isAdmin()
         || resource.data.status == "published";
 
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
+      allow create, update: if playerMergeClientWritesUnlocked() && isAdmin()
+        && (request.resource.data.get('playerId', null) == null
+          || request.resource.data.get('playerId', null) == ''
+          || (request.resource.data.playerId is string
+            && request.resource.data.playerId.matches('^[^[:space:]](.*[^[:space:]])?$')
+            && playerMergeReferenceAvailable(request.resource.data.playerId)));
+      allow delete: if playerMergeClientWritesUnlocked() && isAdmin();
     }
 
     /*
@@ -938,7 +944,9 @@ service cloud.firestore {
         if isAdmin()
         || resource.data.status == "published";
 
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
+      // Nested arrays must be validated in the authenticated server transaction.
+      allow create, update: if false;
+      allow delete: if playerMergeClientWritesUnlocked() && isAdmin();
     }
 
     /*

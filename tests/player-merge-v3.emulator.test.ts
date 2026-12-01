@@ -125,3 +125,56 @@ describe("V3-A real route on isolated Firestore",()=>{
     finally {vi.stubEnv("LUDI_PLAYER_MERGE_V3_DEMO","true");}
   });
 });
+
+async function restore(action:string,auditId:string,restoreDigest?:string,auth=true){
+  const res=await post(new Request("http://localhost/api/admin/player-merge",{method:"POST",headers:{"Content-Type":"application/json",...(auth?{Authorization:"Bearer demo"}:{})},body:JSON.stringify({action,auditId,restoreDigest})}) as NextRequest);
+  return {status:res.status,data:await res.json()};
+}
+async function mergedForRestore(){
+  const x=await seed();
+  const transferId="transfer_"+x.tag;
+  const t={id:transferId,playerId:x.source,seasonId:x.season,competitionId:"demo",fromTeamId:"old_team",toTeamId:"team",effectiveDate:"2026-09-01"};
+  await db.doc(`seasonPlayers/${x.roster}`).update({initialTeamId:"old_team",transferHistory:[t]});
+  await db.doc(`seasonTransfers/${transferId}`).set({...t,seasonPlayerId:x.roster});
+  const p=await request("preview",x.target,x.source);expect(p.status).toBe(200);
+  const r=await request("apply",x.target,x.source,p.data.planDigest);expect(r.status).toBe(200);
+  return {...x,auditId:r.data.auditId as string,transferId};
+}
+describe("V3-C controlled restoration",()=>{
+  it("restores exact backup documents atomically, including transfers and deleted profiles",async()=>{
+    const x=await mergedForRestore();
+    const backups=await db.collection(`playerMergeAudits/${x.auditId}/playerMergeBackupDocuments`).get();
+    const p=await restore("restore-preview",x.auditId);expect(p.status).toBe(200);
+    expect((await db.doc(`players/${x.source}`).get()).exists).toBe(false);
+    const r=await restore("restore-apply",x.auditId,p.data.restoreDigest);expect(r.status).toBe(200);expect(r.data.restored).toBe(true);
+    for(const doc of backups.docs){
+      const b=doc.data();const now=await db.doc(b.path).get();
+      expect(now.exists).toBe(b.existed);
+      if(b.existed) expect(now.data()).toEqual(b.before);
+    }
+    expect((await db.doc(`playerMergeAudits/${x.auditId}`).get()).get("status")).toBe("restored");
+    expect((await restore("restore-apply",x.auditId,p.data.restoreDigest)).status).toBe(409);
+  });
+  it("rejects unauthorized, missing and forged confirmation",async()=>{
+    const x=await mergedForRestore();
+    expect((await restore("restore-preview",x.auditId,undefined,false)).status).toBe(403);
+    expect((await restore("restore-apply",x.auditId)).status).toBe(409);
+    expect((await restore("restore-apply",x.auditId,"0".repeat(64))).status).toBe(409);
+    expect((await db.doc(`players/${x.source}`).get()).exists).toBe(false);
+  });
+  it("blocks later report modifications without partial restoration",async()=>{
+    const x=await mergedForRestore();const p=await restore("restore-preview",x.auditId);expect(p.status).toBe(200);
+    await db.doc(`matchReports/report_${x.tag}`).update({players:[{playerId:x.target,goals:9}]});
+    expect((await restore("restore-apply",x.auditId,p.data.restoreDigest)).status).toBe(409);
+    expect((await db.doc(`players/${x.source}`).get()).exists).toBe(false);
+    expect((await db.doc(`seasonTransfers/${x.transferId}`).get()).get("playerId")).toBe(x.target);
+  });
+  it("blocks modified backup and refuses non-demo restore",async()=>{
+    const x=await mergedForRestore();
+    vi.stubEnv("LUDI_PLAYER_MERGE_V3_DEMO","false");
+    try {expect((await restore("restore-preview",x.auditId)).status).toBe(403);}
+    finally {vi.stubEnv("LUDI_PLAYER_MERGE_V3_DEMO","true");}
+    await db.doc(`playerMergeAudits/${x.auditId}/playerMergeBackupDocuments/0`).update({tampered:true});
+    expect((await restore("restore-preview",x.auditId)).status).toBe(409);
+  });
+});

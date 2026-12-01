@@ -1,6 +1,7 @@
 import "server-only";
 import { NextRequest } from "next/server";
 import { canApplyMergeInDemo, mergePlanDigest } from "@/src/services/player/playerMergeSafety";
+import { restorePlayerMerge } from "@/src/services/player/playerMergeRestore";
 import { validateMergeTransfers } from "@/src/services/player/playerMergeTransfers";
 import { isDeepStrictEqual } from "node:util";
 import { FieldValue, type DocumentReference, type DocumentData } from "firebase-admin/firestore";
@@ -82,16 +83,20 @@ export async function POST(request: NextRequest) {
     const raw: unknown = await request.json();
     required(raw && typeof raw === "object" && !Array.isArray(raw), "Richiesta non valida.");
     const input = raw as Record<string, unknown>;
-    required(input.action === "preview" || input.action === "apply", "Azione non valida.");
-    required(typeof input.targetPlayerId === "string" && idPattern.test(input.targetPlayerId), "ID principale non valido.");
-    required(typeof input.sourcePlayerId === "string" && idPattern.test(input.sourcePlayerId), "ID duplicato non valido.");
-    const targetId = input.targetPlayerId as string, sourceId = input.sourcePlayerId as string;
-    required(targetId !== sourceId, "Selezionare due profili differenti.");
     // V3-A: nessuna esecuzione reale prima della certificazione della concorrenza.
     const runtimeProjectId = (adminDb as unknown as { projectId?: unknown }).projectId;
     const applyAllowed = process.env.NODE_ENV === "test" &&
       typeof runtimeProjectId === "string" &&
       canApplyMergeInDemo(process.env, runtimeProjectId);
+    if (input.action === "restore-preview" || input.action === "restore-apply") {
+      if (!applyAllowed) return respond({error:"Ripristino consentito solo nel progetto demo."},403);
+      return respond(await restorePlayerMerge(adminDb, uid, input));
+    }
+    required(input.action === "preview" || input.action === "apply", "Azione non valida.");
+    required(typeof input.targetPlayerId === "string" && idPattern.test(input.targetPlayerId), "ID principale non valido.");
+    required(typeof input.sourcePlayerId === "string" && idPattern.test(input.sourcePlayerId), "ID duplicato non valido.");
+    const targetId = input.targetPlayerId as string, sourceId = input.sourcePlayerId as string;
+    required(targetId !== sourceId, "Selezionare due profili differenti.");
     if (input.action === "apply" && !applyAllowed)
       return respond({error:"V3-B: unione sospesa in produzione; disponibile solo l'analisi."},403);
     if (input.action === "apply")
@@ -288,7 +293,7 @@ export async function POST(request: NextRequest) {
         else if(x.before.__create) tx.create(x.ref,x.after!);
         else tx.set(x.ref,x.after!);
       }
-      tx.create(auditRef,{...result,uid,planDigest,version:"v3-b",at:FieldValue.serverTimestamp(),status:"completed",
+      tx.create(auditRef,{...result,uid,planDigest,version:"v3-c",at:FieldValue.serverTimestamp(),status:"completed",
         affectedPaths:planned.map(x=>x.ref.path)});
     },{maxAttempts:3});
     return respond({...result,completed:true,auditId:auditRef.id});

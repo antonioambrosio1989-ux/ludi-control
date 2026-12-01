@@ -1,6 +1,7 @@
 import "server-only";
 import { NextRequest } from "next/server";
 import { canApplyMergeInDemo, mergePlanDigest } from "@/src/services/player/playerMergeSafety";
+import { validateMergeTransfers } from "@/src/services/player/playerMergeTransfers";
 import { isDeepStrictEqual } from "node:util";
 import { FieldValue, type DocumentReference, type DocumentData } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
@@ -87,15 +88,12 @@ export async function POST(request: NextRequest) {
     const targetId = input.targetPlayerId as string, sourceId = input.sourcePlayerId as string;
     required(targetId !== sourceId, "Selezionare due profili differenti.");
     // V3-A: nessuna esecuzione reale prima della certificazione della concorrenza.
-    const runtimeProjectId = (adminDb as unknown as {
-      projectId?: unknown;
-    }).projectId;
-
+    const runtimeProjectId = (adminDb as unknown as { projectId?: unknown }).projectId;
     const applyAllowed = process.env.NODE_ENV === "test" &&
       typeof runtimeProjectId === "string" &&
       canApplyMergeInDemo(process.env, runtimeProjectId);
     if (input.action === "apply" && !applyAllowed)
-      return respond({error:"V3-A: unione sospesa in produzione; disponibile solo l'analisi."},403);
+      return respond({error:"V3-B: unione sospesa in produzione; disponibile solo l'analisi."},403);
     if (input.action === "apply")
       required(typeof input.planDigest === "string" && /^[a-f0-9]{64}$/.test(input.planDigest),
         "Anteprima obbligatoria. Ripetere l'analisi.");
@@ -167,12 +165,23 @@ export async function POST(request: NextRequest) {
     for (const x of rosterSource) {
       required(!rosterTarget.some(y => y.before.seasonId === x.before.seasonId),
         "Iscrizioni sovrapposte nella stessa stagione: migrazione dedicata necessaria.");
-      required(x.before.transferHistory === undefined ||
-        (Array.isArray(x.before.transferHistory) && x.before.transferHistory.length === 0),
-        "Cronologia trasferimenti presente: migrazione dedicata necessaria.");
+
+    }
+    const transferDocs = all.filter(x => x.collection === "seasonTransfers");
+    const approvedTransfers = validateMergeTransfers(
+      rosterSource.map(x => ({ id:x.ref.id, data:x.before })),
+      transferDocs.map(x => ({ id:x.doc.id, data:x.doc.data() })),
+      sourceId, target.competitionId,
+    );
+    for (const x of transferDocs) {
+      if (!approvedTransfers.has(x.doc.id)) continue;
+      const before = x.doc.data();
+      required(!mentions(before,targetId), "Trasferimento con entrambi i profili.");
+      plan(x.doc.ref,before,{...before,playerId:targetId});
     }
     const extraRefs: Array<{collection:string;ref:DocumentReference<DocumentData>;data:DocumentData}> = [];
     for (const x of all) {
+      if (x.collection === "seasonTransfers" && approvedTransfers.has(x.doc.id)) continue;
       if ((x.collection==="players"||x.collection==="playerPrivateProfiles") && [sourceId,targetId].includes(x.doc.id)) continue;
       if (x.collection==="seasonPlayers" && [sourceId,targetId].includes(x.doc.get("playerId"))) continue;
       if (x.collection==="seasonPlayerKeys" && [sourceId,targetId].includes(x.doc.get("playerId"))) continue;
@@ -241,7 +250,7 @@ export async function POST(request: NextRequest) {
       documentsAffected:planned.length,sourceRosters:rosterSource.length,
       historicalStats:extraRefs.filter(x=>x.collection==="historicalPlayerSeasonStats").length,
       otherReferences:extraRefs.filter(x=>x.collection!=="historicalPlayerSeasonStats").length,
-      userPreferences:settingsWithSource.length};
+      userPreferences:settingsWithSource.length, transfers:approvedTransfers.size};
     const guards = [
       ...rosterTarget.map(x => ({ref:x.ref,before:x.before})),
       ...targetKeys.map(x => ({ref:x.doc.ref,before:x.doc.data()})),
@@ -279,7 +288,7 @@ export async function POST(request: NextRequest) {
         else if(x.before.__create) tx.create(x.ref,x.after!);
         else tx.set(x.ref,x.after!);
       }
-      tx.create(auditRef,{...result,uid,planDigest,version:"v3-a",at:FieldValue.serverTimestamp(),status:"completed",
+      tx.create(auditRef,{...result,uid,planDigest,version:"v3-b",at:FieldValue.serverTimestamp(),status:"completed",
         affectedPaths:planned.map(x=>x.ref.path)});
     },{maxAttempts:3});
     return respond({...result,completed:true,auditId:auditRef.id});

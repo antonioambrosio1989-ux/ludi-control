@@ -97,6 +97,27 @@ describe("V3-A real route on isolated Firestore",()=>{
     const y=await seed();await db.doc(`seasonTransfers/transfer_${y.tag}`).set({playerId:y.source});
     expect((await request("preview",y.target,y.source)).status).toBe(409);
   });
+  it("migrates a verified transfer without losing the membership ID or history",async()=>{
+    const x=await seed();
+    const transferId="transfer_"+x.tag;
+    const t={id:transferId,playerId:x.source,seasonId:x.season,competitionId:"demo",fromTeamId:"old_team",toTeamId:"team",effectiveDate:"2026-09-01"};
+    await db.doc(`seasonPlayers/${x.roster}`).update({initialTeamId:"old_team",transferHistory:[t]});
+    await db.doc(`seasonTransfers/${transferId}`).set({...t,seasonPlayerId:x.roster});
+    const p=await request("preview",x.target,x.source);expect(p.status).toBe(200);expect(p.data.transfers).toBe(1);
+    const r=await request("apply",x.target,x.source,p.data.planDigest);expect(r.status).toBe(200);
+    expect((await db.doc(`seasonPlayers/${x.roster}`).get()).data()).toMatchObject({...x.record,playerId:x.target,initialTeamId:"old_team",transferHistory:[{...t,playerId:x.target}]});
+    expect((await db.doc(`seasonTransfers/${transferId}`).get()).data()).toEqual({...t,playerId:x.target,seasonPlayerId:x.roster});
+    const backups=await db.collection(`playerMergeAudits/${r.data.auditId}/playerMergeBackupDocuments`).get();
+    expect(backups.docs.some(d=>d.get("path")===`seasonTransfers/${transferId}`&&d.get("before.playerId")===x.source)).toBe(true);
+  });
+  it("blocks a mismatching transfer document",async()=>{
+    const x=await seed();const transferId="transfer_"+x.tag;
+    const t={id:transferId,playerId:x.source,seasonId:x.season,competitionId:"demo",fromTeamId:"old_team",toTeamId:"team",effectiveDate:"2026-09-01"};
+    await db.doc(`seasonPlayers/${x.roster}`).update({initialTeamId:"old_team",transferHistory:[t]});
+    await db.doc(`seasonTransfers/${transferId}`).set({...t,seasonPlayerId:x.roster,effectiveDate:"2026-09-02"});
+    expect((await request("preview",x.target,x.source)).status).toBe(409);
+    expect((await db.doc(`players/${x.source}`).get()).exists).toBe(true);
+  });
   it("disallows apply when demo flag is absent even with legacy flag enabled",async()=>{
     const x=await seed();const p=await request("preview",x.target,x.source);expect(p.status).toBe(200);
     vi.stubEnv("LUDI_PLAYER_MERGE_V3_DEMO","false");

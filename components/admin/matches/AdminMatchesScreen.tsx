@@ -382,7 +382,7 @@ const seasonTeamOptions =
     seasonId: string;
     reports: CloudMatchReport[];
   } | null>(null);
-  const [photoUploadMatchId, setPhotoUploadMatchId] = useState<string | null>(null);
+  const [photoUploadTarget, setPhotoUploadTarget] = useState<{ matchId: string; playerId: string; version: number } | null>(null);
   const [savingPhotoMatchId, setSavingPhotoMatchId] = useState<string | null>(null);
   const [photoUploadError, setPhotoUploadError] = useState<string | null>(null);
 
@@ -395,12 +395,13 @@ const seasonTeamOptions =
     [publishedSnapshot, currentSeasonId],
   );
 
-  async function savePublishedMvpPhoto(matchId: string, photoUrl: string) {
+  async function savePublishedMvpPhoto(target: { matchId: string; playerId: string; version: number }, photoUrl: string) {
+    const { matchId, playerId, version } = target;
     setSavingPhotoMatchId(matchId);
     setPhotoUploadError(null);
     try {
-      await FirebaseMatchReportRepository.setPublishedMvpPhoto(matchId, photoUrl);
-      setPhotoUploadMatchId(null);
+      await FirebaseMatchReportRepository.setPublishedMvpPhoto(matchId, photoUrl, playerId, version);
+      setPhotoUploadTarget(null);
       setActionSuccess("Foto MVP aggiunta al tabellino pubblicato.");
     } catch (error) {
       setPhotoUploadError(error instanceof Error ? error.message : "Impossibile salvare la foto MVP.");
@@ -2204,21 +2205,25 @@ async function handleCreateMatch() {
                           disabled={savingPhotoMatchId === match.id}
                           onClick={() => {
                             setPhotoUploadError(null);
-                            setPhotoUploadMatchId(photoUploadMatchId === match.id ? null : match.id);
+                            if (photoUploadTarget?.matchId === match.id) {
+                              setPhotoUploadTarget(null);
+                            } else if (publishedReport?.data.mvpPlayerId) {
+                              setPhotoUploadTarget({ matchId: match.id, playerId: publishedReport.data.mvpPlayerId, version: Number(publishedReport.version ?? 0) });
+                            }
                           }}
                           className="rounded-lg bg-[#06142E] px-3 py-2 text-xs font-black uppercase text-white disabled:opacity-50"
                         >
                           Carica foto
                         </button>
                       </div>
-                      {photoUploadMatchId === match.id && (
+                      {photoUploadTarget?.matchId === match.id && (
                         <div className="mt-3 rounded-lg bg-white p-3">
                           <PlayerPhotoUploader
                             playerName="MVP della partita"
                             label="Foto MVP"
                             enableEditor
                             value={undefined}
-                            onChange={(url) => { void savePublishedMvpPhoto(match.id, url); }}
+                            onChange={(url) => { void savePublishedMvpPhoto(photoUploadTarget, url); }}
                             onRemove={() => undefined}
                           />
                           {savingPhotoMatchId === match.id && (

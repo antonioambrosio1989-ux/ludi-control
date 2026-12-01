@@ -1,0 +1,205 @@
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { NextRequest } from "next/server";
+import { randomUUID } from "node:crypto";
+import { initializeApp, deleteApp, getApps, type App } from "firebase-admin/app";
+import { getFirestore, type Firestore } from "firebase-admin/firestore";
+import type { MatchWizardData } from "@/src/types/MatchWizardData";
+import { createTemporaryGoalkeeperId, createTemporaryLineupGuestId } from "@/src/services/match/TemporaryMatchPlayer";
+import { collectMatchReportMergeableIds } from "@/src/services/match/MatchReportPlayerMergeGuard";
+
+const projectId = "demo-ludi-match-report-v3";
+const host = process.env.FIRESTORE_EMULATOR_HOST;
+if (!host || !/^(?:127\.0\.0\.1|localhost):\d+$/.test(host) || process.env.GCLOUD_PROJECT !== projectId ||
+    (process.env.GOOGLE_CLOUD_PROJECT && process.env.GOOGLE_CLOUD_PROJECT !== projectId)) {
+  throw new Error("TEST BLOCCATO: solo Firestore Emulator locale demo-ludi-match-report-v3.");
+}
+vi.mock("server-only", () => ({}));
+vi.mock("@/src/lib/requireAdminApi", () => ({ requireAdminApi: async (request: NextRequest) => {
+  if (request.headers.get("authorization") !== "Bearer demo-admin") throw new Error("FORBIDDEN");
+  return { uid: "demo-admin" };
+} }));
+vi.mock("@/src/lib/firebaseAdmin", async () => {
+  const { getApps, initializeApp } = await import("firebase-admin/app");
+  const { getFirestore } = await import("firebase-admin/firestore");
+  const app = getApps().find(a => a.name === "ludi-report-v3-test") ?? initializeApp({ projectId: "demo-ludi-match-report-v3" }, "ludi-report-v3-test");
+  return { adminDb: getFirestore(app, "default") };
+});
+import { POST } from "../app/api/admin/match-report/route";
+
+let app: App;
+let db: Firestore;
+let matchId: string;
+let seasonId: string;
+let oldId: string;
+let playerId: string;
+type Phase = "regular" | "final";
+const matchRef = (phase: Phase) => db.collection(phase === "regular" ? "matches" : "finalStageMatches").doc(matchId);
+const reportRef = (phase: Phase) => db.collection(phase === "regular" ? "matchReports" : "finalStageMatchReports").doc(matchId);
+const jobRef = (phase: Phase) => db.doc(`matchPublicationJobs/${phase}_${matchId}`);
+const marker = () => db.doc(`playerMergeTombstones/${oldId}`);
+const identity = () => ({ seasonId, homeTeamId: "home", awayTeamId: "away" });
+const performance = (id: string) => ({ playerId: id, teamId: "home", status: "rated" as const, vote: 7, goals: 1, assists: 0, yellowCards: 0, redCards: 0 });
+const makeReport = (): MatchWizardData => ({ matchId, status: "played", homeScore: 1, awayScore: 0,
+  homePresentPlayerIds: [playerId], awayPresentPlayerIds: [], performances: { [playerId]: performance(playerId) },
+  goals: [{ id: "goal1", teamId: "home", minute: 5, type: "action", scorerPlayerId: playerId }], mvpPlayerId: playerId });
+async function call(action: "draft" | "publish" | "mvp-photo", phase: Phase, input: Record<string, unknown> = {}, authorized = true) {
+  const req = new NextRequest("http://localhost/api/admin/match-report", {
+    method: "POST", headers: { "content-type": "application/json", ...(authorized ? { authorization: "Bearer demo-admin" } : {}) },
+    body: JSON.stringify({ action, phase, matchId, report: makeReport(), expectedMatch: identity(), ...input }),
+  });
+  const response = await POST(req);
+  return { status: response.status, data: await response.json() as { ok?: boolean; code?: string; version?: number; error?: string } };
+}
+async function expectNoPublication(phase: Phase) {
+  expect((await reportRef(phase).get()).exists).toBe(false);
+  expect((await jobRef(phase).get()).exists).toBe(false);
+  expect((await reportRef(phase).collection("versions").get()).empty).toBe(true);
+  expect((await matchRef(phase).get()).data()?.status).toBe("finished");
+}
+beforeAll(() => {
+  app = getApps().find(a => a.name === "ludi-report-v3-test") ?? initializeApp({ projectId }, "ludi-report-v3-test");
+  db = getFirestore(app, "default");
+});
+beforeEach(async () => {
+  matchId = `match_${randomUUID()}`;
+  seasonId = `season_${randomUUID()}`;
+  oldId = `old_${randomUUID()}`;
+  playerId = `player_${randomUUID()}`;
+  await Promise.all([
+    db.doc("playerMergeLocks/global").delete(),
+    db.doc(`seasons/${seasonId}`).set({ status: "active", competitionId: "demo-competition" }),
+    matchRef("regular").set({ ...identity(), status: "finished", homeScore: 3, awayScore: 2, published: true }),
+    matchRef("final").set({ ...identity(), status: "finished", homeScore: 3, awayScore: 2, published: true }),
+  ]);
+});
+afterAll(async () => {
+  await db.doc("playerMergeLocks/global").delete();
+  await deleteApp(app);
+});
+
+describe("V3-D2C3 protected report API on isolated named Firestore", () => {
+  it("rejects unauthorized and malformed requests before any writes", async () => {
+    expect((await call("draft", "regular", {}, false)).status).toBe(403);
+    expect((await call("draft", "regular", { report: { ...makeReport(), unexpectedPlayerId: oldId } })).status).toBe(400);
+    expect((await call("publish", "regular", { expectedMatch: null })).status).toBe(400);
+    await expectNoPublication("regular");
+  });
+  const cases: Array<[string, (report: MatchWizardData, id: string) => void]> = [
+    ["home attendance", (r, id) => { r.homePresentPlayerIds.push(id); }],
+    ["away attendance", (r, id) => { r.awayPresentPlayerIds.push(id); }],
+    ["performance key", (r, id) => { r.performances[id] = performance(r.mvpPlayerId!); }],
+    ["performance value", (r, id) => { r.performances.other = performance(id); }],
+    ["goal scorer", (r, id) => { r.goals[0].scorerPlayerId = id; }],
+    ["goal assist", (r, id) => { r.goals[0].assistPlayerId = id; }],
+    ["MVP", (r, id) => { r.mvpPlayerId = id; }],
+  ];
+  it.each(cases)("rejects stale %s in drafts and publications of both phases", async (_label, mutate) => {
+    await marker().set({ targetPlayerId: playerId, version: "v3-d2c2" });
+    const report = makeReport(); mutate(report, oldId);
+    for (const phase of ["regular", "final"] as const) {
+      for (const action of ["draft", "publish"] as const) {
+        expect(await call(action, phase, { report })).toMatchObject({ status: 409, data: { code: "STALE_REPORT_PLAYER" } });
+      }
+      await expectNoPublication(phase);
+    }
+  });
+  it("deduplicates IDs and recognizes temporary players without permanent profiles", async () => {
+    const report = makeReport();
+    const guest = createTemporaryLineupGuestId({ teamId: "away", guestId: "guest", name: "Mario Rossi", role: "Attaccante" });
+    const goalkeeper = createTemporaryGoalkeeperId({ teamId: "home", firstName: "Luigi", lastName: "Verdi" });
+    report.homePresentPlayerIds.push(goalkeeper); report.awayPresentPlayerIds.push(guest);
+    report.performances[guest] = { ...performance(guest), teamId: "away" };
+    report.performances[goalkeeper] = performance(goalkeeper);
+    report.mvpPlayerId = goalkeeper;
+    report.goals[0].assistPlayerId = goalkeeper;
+    expect(collectMatchReportMergeableIds(report)).toEqual([playerId]);
+    expect((await db.doc(`players/${playerId}`).get()).exists).toBe(false);
+    for (const phase of ["regular", "final"] as const) {
+      expect(await call("draft", phase, { report })).toMatchObject({ status: 200, data: { ok: true } });
+      expect(await call("publish", phase, { report, expectedVersion: 1 })).toMatchObject({ status: 200, data: { version: 1 } });
+      expect((await reportRef(phase).get()).data()?.data).toEqual(report);
+    }
+  });
+  it("replaces nested draft data completely while preserving external metadata", async () => {
+    const previous = makeReport(); previous.performances[oldId] = performance(oldId); previous.mvpPhotoUrl = "https://example.test/old.jpg";
+    await marker().set({ targetPlayerId: playerId, version: "v3-d2c2" });
+    for (const phase of ["regular", "final"] as const) {
+      await reportRef(phase).set({ matchId, seasonId, status: "draft", version: 1, data: previous, customMetadata: "preserved" });
+      expect((await call("draft", phase)).status).toBe(200);
+      expect((await reportRef(phase).get()).data()).toMatchObject({ status: "draft", version: 1, customMetadata: "preserved" });
+      expect((await reportRef(phase).get()).data()?.data).toEqual(makeReport());
+      expect(await call("publish", phase, { expectedVersion: 1 })).toMatchObject({ status: 200, data: { version: 1 } });
+      expect((await reportRef(phase).collection("versions").doc("1").get()).data()?.data).toEqual(makeReport());
+      expect((await jobRef(phase).get()).data()).toMatchObject({ status: "pending", version: 1 });
+      expect((await matchRef(phase).get()).data()?.status).toBe("played");
+    }
+  });
+  it("blocks all server report writes while merge lock is held, then resumes", async () => {
+    await reportRef("regular").set({ matchId, seasonId, status: "published", version: 1, data: makeReport() });
+    const before = (await reportRef("regular").get()).data();
+    await db.doc("playerMergeLocks/global").set({ token: "demo", action: "apply" });
+    try {
+      for (const phase of ["regular", "final"] as const) {
+        for (const action of ["draft", "publish"] as const) {
+          expect(await call(action, phase)).toMatchObject({ status: 409, data: { code: "PLAYER_MERGE_BUSY" } });
+        }
+      }
+      expect(await call("mvp-photo", "regular", { expectedMvpPlayerId: playerId, expectedVersion: 1, photoUrl: "https://example.test/mvp.jpg" })).toMatchObject({ status: 409, data: { code: "PLAYER_MERGE_BUSY" } });
+      expect((await reportRef("regular").get()).data()).toEqual(before);
+      await expectNoPublication("final");
+    } finally { await db.doc("playerMergeLocks/global").delete(); }
+    expect((await call("draft", "final")).status).toBe(200);
+  });
+  it("does not overwrite a published report on autosave and preserves immutable history on republish", async () => {
+    expect(await call("publish", "regular", { expectedVersion: 0 })).toMatchObject({ status: 200, data: { version: 1 } });
+    const v1 = (await reportRef("regular").collection("versions").doc("1").get()).data();
+    const edited = { ...makeReport(), homeScore: 2 };
+    expect((await call("draft", "regular", { report: edited })).status).toBe(200);
+    expect((await reportRef("regular").get()).data()?.data).toEqual(makeReport());
+    expect(await call("publish", "regular", { report: edited, expectedVersion: 0 })).toMatchObject({ status: 409, data: { code: "STALE_VERSION" } });
+    expect(await call("publish", "regular", { report: edited, expectedVersion: 1 })).toMatchObject({ status: 200, data: { version: 2 } });
+    expect((await reportRef("regular").collection("versions").doc("1").get()).data()).toEqual(v1);
+    expect((await reportRef("regular").get()).data()?.data).toEqual(edited);
+    // Regular publication preserves the pre-existing live score until normal processing.
+    expect((await matchRef("regular").get()).data()).toMatchObject({ homeScore: 3, awayScore: 2 });
+  });
+  it("preserves score and penalty semantics of final-stage publication and postponement", async () => {
+    const report = { ...makeReport(), extraTimePlayed: true, homePenalties: 4, awayPenalties: 3 };
+    expect((await call("publish", "final", { report, expectedVersion: 0 })).status).toBe(200);
+    expect((await matchRef("final").get()).data()).toMatchObject({ status: "played", homeScore: 1, awayScore: 0, extraTimePlayed: true, homePenalties: 4, awayPenalties: 3 });
+    expect((await call("publish", "final", { report: { ...makeReport(), status: "postponed", homeScore: 0 }, expectedVersion: 1 })).status).toBe(200);
+    expect((await matchRef("final").get()).data()).toMatchObject({ status: "postponed", homeScore: 1, awayScore: 0, homePenalties: 4 });
+  });
+  it("rejects stale match identity, live publication, active processing and closed season without partial writes", async () => {
+    expect(await call("publish", "regular", { expectedMatch: { ...identity(), homeTeamId: "changed" } })).toMatchObject({ status: 409, data: { code: "STALE_MATCH" } });
+    await matchRef("regular").update({ status: "live" });
+    expect(await call("publish", "regular")).toMatchObject({ status: 409, data: { code: "LIVE_MATCH" } });
+    await matchRef("regular").update({ status: "finished" });
+    await db.doc(`matchPublicationLocks/${seasonId}`).set({ expiresAtMs: Date.now() + 60000 });
+    expect(await call("publish", "regular")).toMatchObject({ status: 409, data: { code: "PUBLICATION_BUSY" } });
+    await db.doc(`seasons/${seasonId}`).update({ status: "completed" });
+    expect(await call("draft", "regular")).toMatchObject({ status: 409, data: { code: "SEASON_CLOSED" } });
+    await expectNoPublication("regular");
+  });
+  it("rejects an existing version rather than overwriting history", async () => {
+    const versionRef = reportRef("regular").collection("versions").doc("1");
+    await versionRef.set({ immutable: true });
+    expect(await call("publish", "regular")).toMatchObject({ status: 409, data: { code: "VERSION_EXISTS" } });
+    expect((await versionRef.get()).data()).toEqual({ immutable: true });
+    expect((await reportRef("regular").get()).exists).toBe(false);
+    expect((await jobRef("regular").get()).exists).toBe(false);
+  });
+  it("binds an MVP photo to the original identity and version without rewriting the report", async () => {
+    await reportRef("regular").set({ matchId, seasonId, status: "published", version: 2, data: makeReport(), metadata: "keep" });
+    const photoUrl = "https://example.test/mvp.jpg";
+    for (const input of [{ expectedMvpPlayerId: oldId, expectedVersion: 2 }, { expectedMvpPlayerId: playerId, expectedVersion: 1 }]) {
+      expect(await call("mvp-photo", "regular", { ...input, photoUrl })).toMatchObject({ status: 409, data: { code: "STALE_MVP" } });
+    }
+    await db.doc(`playerMergeTombstones/${playerId}`).set({ targetPlayerId: oldId });
+    expect(await call("mvp-photo", "regular", { expectedMvpPlayerId: playerId, expectedVersion: 2, photoUrl })).toMatchObject({ status: 409, data: { code: "STALE_REPORT_PLAYER" } });
+    await db.doc(`playerMergeTombstones/${playerId}`).delete();
+    expect((await call("mvp-photo", "regular", { expectedMvpPlayerId: playerId, expectedVersion: 2, photoUrl })).status).toBe(200);
+    expect((await reportRef("regular").get()).data()).toMatchObject({ status: "published", version: 2, metadata: "keep", data: { ...makeReport(), mvpPhotoUrl: photoUrl } });
+    expect((await call("mvp-photo", "regular", { expectedMvpPlayerId: playerId, expectedVersion: 2, photoUrl })).status).toBe(409);
+  });
+});

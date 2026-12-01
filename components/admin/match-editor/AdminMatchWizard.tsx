@@ -1,5 +1,7 @@
 "use client";
 
+import { MatchReportWriteError } from "@/src/services/match/MatchReportAdminApi";
+
 import {
   useEffect,
   useMemo,
@@ -215,6 +217,8 @@ const [
       "loading",
     );
 
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
+
   const [
     publishError,
     setPublishError,
@@ -223,6 +227,7 @@ const [
   );
 
   const [publishedReportId, setPublishedReportId] = useState<string | null>(null);
+  const [loadedPublishedVersion, setLoadedPublishedVersion] = useState<number | undefined>(undefined);
   const editingPublishedReport = publishedReportId === matchId;
 
   const [
@@ -655,8 +660,10 @@ setFinalStageSeasonMatches(
 async function loadStoredReport() {
   let canAutosave = true;
   setDraftLoaded(false);
+  setLoadedPublishedVersion(undefined);
 
   setCloudSyncStatus("loading");
+  setCloudSyncError(null);
 
       try {
         const cloudReport =
@@ -674,6 +681,7 @@ async function loadStoredReport() {
 
         if (cloudReport) {
           setPublishedReportId(cloudReport.status === "published" ? matchId : null);
+          setLoadedPublishedVersion(cloudReport.status === "published" ? Number(cloudReport.version ?? 0) : undefined);
           setWizardData(
             (currentData) => ({
               ...currentData,
@@ -798,9 +806,8 @@ async function loadStoredReport() {
     const timeoutId =
       window.setTimeout(
         async () => {
-          setCloudSyncStatus(
-            "saving",
-          );
+          setCloudSyncStatus("saving");
+          setCloudSyncError(null);
 
           MatchReportStorage.saveDraft(
             wizardData,
@@ -828,9 +835,12 @@ if (
               error,
             );
 
-            setCloudSyncStatus(
-              "offline",
-            );
+            if (error instanceof MatchReportWriteError) {
+              setCloudSyncStatus("error");
+              setCloudSyncError(error.message);
+            } else {
+              setCloudSyncStatus("offline");
+            }
           }
         },
         1200,
@@ -1387,6 +1397,7 @@ awayPenalties:
 
         report:
           wizardData,
+        expectedVersion: loadedPublishedVersion,
       });
 
   setPublishedReportId(matchId);
@@ -1464,6 +1475,7 @@ const publishResult =
 
   report:
     wizardData,
+  expectedVersion: loadedPublishedVersion,
 });
 
       setPublishedReportId(matchId);
@@ -1776,6 +1788,9 @@ if (
           <p className="mt-1">Le modifiche saranno applicate solo premendo Pubblica. Se esci senza pubblicare, resta online il tabellino precedente e le modifiche vengono scartate.</p>
         </div>
       ) : <CloudSyncBadge status={cloudSyncStatus} />}
+      {!editingPublishedReport && cloudSyncError && (
+        <p role="alert" className="mb-5 text-sm font-bold text-red-700">{cloudSyncError}</p>
+      )}
 
       {publishError && (
         <section className="mb-5 rounded-[13px] border border-red-200 bg-red-50 p-4">

@@ -20,6 +20,9 @@ test('V3-D2A: client writes freeze globally, reads and existing rules remain int
     await seed('players/p', {firstName:'Demo'});
     await seed('seasonPlayers/r', {playerId:'p', seasonId:'s', teamId:'t', role:'Difensore', shirtNumber:9, status:'active'});
     await seed('matchReports/m', {status:'published', playerId:'p'});
+    await seed('finalStageMatchReports/f', {status:'published', playerId:'p'});
+    await seed('matchReports/m/versions/1', {version:1});
+    await seed('finalStageMatchReports/f/versions/1', {version:1});
     await seed('disciplinaryRecords/d', {playerId:'p'});
     await seed('playerMergeAudits/a', {status:'completed'});
     await seed('playerMergeAudits/a/playerMergeBackupDocuments/0', {private:true});
@@ -33,6 +36,18 @@ test('V3-D2A: client writes freeze globally, reads and existing rules remain int
     await assertFails(updateDoc(doc(user,'players/p'),{firstName:'Forbidden'}));
     await assertFails(setDoc(doc(admin,'playerMergeLocks/global'),{token:'fake'}));
     await assertSucceeds(setDoc(doc(user,'users/user/settings/preferences'),pref()));
+    // Even an admin using an old client cannot bypass the new server transaction.
+    for (const path of ['matchReports/m','finalStageMatchReports/f','matchReports/m/versions/1','finalStageMatchReports/f/versions/1']) {
+      await assertFails(updateDoc(doc(admin,path),{updatedAt:serverTimestamp()}));
+      await assertFails(deleteDoc(doc(admin,path)));
+    }
+    for (const path of ['matchReports/new','finalStageMatchReports/new','matchReportDrafts/regular_new','matchReports/m/versions/2','finalStageMatchReports/f/versions/2']) {
+      await assertFails(setDoc(doc(admin,path),{status:'draft'}));
+    }
+    await assertSucceeds(getDoc(doc(guest,'matchReports/m')));
+    await assertSucceeds(getDoc(doc(guest,'finalStageMatchReports/f')));
+    await assertSucceeds(getDoc(doc(admin,'matchReports/m/versions/1')));
+    await assertFails(getDoc(doc(guest,'matchReports/m/versions/1')));
     await seed('playerMergeLocks/global',{token:'server',action:'apply'});
     await assertSucceeds(getDoc(doc(guest,'players/p')));
     await assertSucceeds(getDoc(doc(guest,'matchReports/m')));
@@ -55,6 +70,8 @@ test('V3-D2A: client writes freeze globally, reads and existing rules remain int
     await assertFails(getDoc(doc(admin,'playerMergeAudits/a/playerMergeBackupDocuments/0')));
     await assertFails(deleteDoc(doc(admin,'playerMergeAudits/a/playerMergeBackupDocuments/0')));
     await remove('playerMergeLocks/global');
+    await assertFails(updateDoc(doc(admin,'matchReports/m'),{updatedAt:serverTimestamp()}));
+    await assertFails(updateDoc(doc(admin,'finalStageMatchReports/f'),{updatedAt:serverTimestamp()}));
     await seed('playerMergeTombstones/old',{targetPlayerId:'p',version:'v3-d2c2'});
     await assertFails(setDoc(doc(admin,'players/old'),{firstName:'Old'}));
     await assertFails(setDoc(doc(admin,'playerPrivateProfiles/old'),{birthYear:1990}));

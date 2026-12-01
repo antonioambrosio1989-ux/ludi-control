@@ -546,7 +546,8 @@ service cloud.firestore {
       allow read:
         if isAdmin() || resource.data.status == "published";
 
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
+      // V3-D2C3: all report writes are checked by the authenticated server API.
+      allow create, update, delete: if false;
     }
 
     /*
@@ -725,7 +726,8 @@ service cloud.firestore {
       allow read:
         if isAdmin() || resource.data.status == "published";
 
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
+      // V3-D2C3: all report writes are checked by the authenticated server API.
+      allow create, update, delete: if false;
     }
 
     /*
@@ -1742,15 +1744,15 @@ service cloud.firestore {
     match /gamesFriendGroups/{groupId} { allow read, write: if false; }
     match /gamesFriendMemberships/{membershipId} { allow read, write: if false; }
     match /matchReportDrafts/{draftId} { allow read: if isAdmin();
- allow write: if playerMergeClientWritesUnlocked() && (isAdmin()); }
+ allow write: if false; }
     match /matchPublicationJobs/{jobId} { allow read: if isAdmin();
  allow write: if playerMergeClientWritesUnlocked() && (isAdmin()); }
     match /matchPublicationLocks/{seasonId} { allow read: if isAdmin();
  allow write: if playerMergeClientWritesUnlocked() && (isAdmin()); }
     match /matchReports/{matchId}/versions/{version} { allow read: if isAdmin();
- allow write: if playerMergeClientWritesUnlocked() && (isAdmin()); }
+ allow write: if false; }
     match /finalStageMatchReports/{matchId}/versions/{version} { allow read: if isAdmin();
- allow write: if playerMergeClientWritesUnlocked() && (isAdmin()); }
+ allow write: if false; }
 
     match /{document=**} {
       allow read, write:

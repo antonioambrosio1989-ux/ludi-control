@@ -5,18 +5,14 @@ import {
   getDocs,
   onSnapshot,
   query,
-  serverTimestamp,
-  setDoc,
-  runTransaction,
   where,
-  writeBatch,
   type Unsubscribe,
 } from "firebase/firestore";
 
 import { db } from "@/src/lib/firebase";
+import { MatchReportAdminApi } from "@/src/services/match/MatchReportAdminApi";
 
 import { FirebaseMatchRepository } from "@/src/services/match/FirebaseMatchRepository";
-import { assertSeasonWritable } from "@/src/services/season/SeasonWriteGuard";
 
 import type { MatchWizardData } from "@/src/types/MatchWizardData";
 
@@ -307,48 +303,6 @@ function getReportRef(
   );
 }
 
-async function getWritableMatchSeasonId(
-  matchId: string,
-): Promise<string> {
-  const normalizedMatchId =
-    String(matchId).trim();
-
-  if (!normalizedMatchId) {
-    throw new Error(
-      "La partita non è stata specificata.",
-    );
-  }
-
-  const match =
-    await FirebaseMatchRepository.getById(
-      normalizedMatchId,
-    );
-
-  if (!match) {
-    throw new Error(
-      "La partita selezionata non esiste.",
-    );
-  }
-
-  const seasonId =
-    String(
-      match.seasonId ??
-        "",
-    ).trim();
-
-  if (!seasonId) {
-    throw new Error(
-      "La partita non appartiene a una stagione valida.",
-    );
-  }
-
-  await assertSeasonWritable(
-    seasonId,
-  );
-
-  return seasonId;
-}
-
 export const FirebaseMatchReportRepository = {
   subscribeAll(
     onChange: (
@@ -545,345 +499,24 @@ export const FirebaseMatchReportRepository = {
     return snapshot.data() as CloudMatchReport;
   },
 
-  /** Aggiorna solo la fotografia MVP di un tabellino già pubblicato. */
-  async setPublishedMvpPhoto(matchId: string, photoUrl: string): Promise<void> {
-    const normalizedPhotoUrl = photoUrl.trim();
-    if (!/^https:\/\//i.test(normalizedPhotoUrl)) {
-      throw new Error("La foto MVP deve avere un URL HTTPS valido.");
-    }
-    await getWritableMatchSeasonId(matchId);
-    const reference = getReportRef(matchId);
-    await runTransaction(db, async (transaction) => {
-      const snapshot = await transaction.get(reference);
-      if (!snapshot.exists() || snapshot.data().status !== "published") {
-        throw new Error("Il tabellino deve essere pubblicato prima di caricare la foto MVP.");
-      }
-      if (!snapshot.data().data?.mvpPlayerId) {
-        throw new Error("Il tabellino non ha un MVP selezionato.");
-      }
-      // Nested update: non sovrascrive voti, gol, stato e timestamp di pubblicazione.
-      transaction.update(reference, {
-        "data.mvpPhotoUrl": normalizedPhotoUrl,
-        updatedAt: serverTimestamp(),
-      });
-    });
+  /** The selected MVP identity is captured when the upload panel opens. */
+  async setPublishedMvpPhoto(matchId: string, photoUrl: string, expectedMvpPlayerId: string, expectedVersion: number): Promise<void> {
+    await MatchReportAdminApi.setMvpPhoto(matchId, photoUrl, expectedMvpPlayerId, expectedVersion);
   },
 
   async saveDraft(data: MatchWizardData): Promise<void> {
-    const seasonId = await getWritableMatchSeasonId(data.matchId);
-    const reference = getReportRef(data.matchId);
-    await runTransaction(db, async (transaction) => {
-      const snapshot = await transaction.get(reference);
-      const existing = snapshot.exists() ? snapshot.data() as CloudMatchReport : undefined;
-      // A published report changes only through explicit publication.
-      if (existing?.status === "published") return;
-      transaction.set(reference, {
-        matchId: data.matchId, seasonId, status: "draft",
-        version: existing?.version ?? 1, data,
-        updatedAt: serverTimestamp(), publishedAt: existing?.publishedAt ?? null,
-      }, { merge: true });
-    });
+    await MatchReportAdminApi.saveDraft("regular", data);
   },
 
-  async publish(
-    data: MatchWizardData,
-  ): Promise<void> {
-    const seasonId =
-      await getWritableMatchSeasonId(
-        data.matchId,
-      );
-
-    const reference =
-      getReportRef(
-        data.matchId,
-      );
-
-    const existingSnapshot =
-      await getDoc(reference);
-
-    const existing =
-      existingSnapshot.exists()
-        ? (existingSnapshot.data() as CloudMatchReport)
-        : undefined;
-
-    const nextVersion =
-      existing?.status ===
-      "published"
-        ? existing.version + 1
-        : existing?.version ??
-          1;
-
-    await setDoc(
-      reference,
-      {
-        matchId:
-          data.matchId,
-
-        seasonId,
-
-        status:
-          "published",
-
-        version:
-          nextVersion,
-
-        data,
-
-        updatedAt:
-          serverTimestamp(),
-
-        publishedAt:
-          serverTimestamp(),
-      },
-      {
-        merge: true,
-      },
-    );
+  async publish(data: MatchWizardData): Promise<void> {
+    const match = await FirebaseMatchRepository.getById(data.matchId);
+    if (!match) throw new Error("La partita selezionata non esiste.");
+    await MatchReportAdminApi.publish("regular", match, data);
   },
 
-  async mergePlayerReferences({
-    sourcePlayerId,
-    targetPlayerId,
-  }: {
-    sourcePlayerId: string;
-    targetPlayerId: string;
-  }): Promise<number> {
-    const normalizedSourcePlayerId =
-      sourcePlayerId.trim();
-
-    const normalizedTargetPlayerId =
-      targetPlayerId.trim();
-
-    if (
-      !normalizedSourcePlayerId ||
-      !normalizedTargetPlayerId
-    ) {
-      throw new Error(
-        "Gli ID dei giocatori sono obbligatori.",
-      );
-    }
-
-    if (
-      normalizedSourcePlayerId ===
-      normalizedTargetPlayerId
-    ) {
-      return 0;
-    }
-
-    const snapshot =
-      await getDocs(
-        collection(
-          db,
-          COLLECTION_NAME,
-        ),
-      );
-
-    let changedReports =
-      0;
-
-    const pendingUpdates: {
-      reference: ReturnType<typeof doc>;
-      data: MatchWizardData;
-    }[] = [];
-
-    for (
-      const currentDocument of
-        snapshot.docs
-    ) {
-      const report =
-        currentDocument.data() as CloudMatchReport;
-
-      if (
-        !report.data
-      ) {
-        continue;
-      }
-
-      const {
-        data:
-          nextData,
-
-        changed,
-      } =
-        replacePlayerIdInMatchWizardData(
-          report.data,
-
-          normalizedSourcePlayerId,
-
-          normalizedTargetPlayerId,
-        );
-
-      if (
-        !changed
-      ) {
-        continue;
-      }
-
-      pendingUpdates.push({
-        reference:
-          currentDocument.ref,
-
-        data:
-          nextData,
-      });
-
-      changedReports +=
-        1;
-    }
-
-    /*
-     * Firestore permette massimo
-     * 500 operazioni per batch.
-     *
-     * Qui lavoriamo a blocchi da 400
-     * per stare tranquilli.
-     */
-    for (
-      let index = 0;
-      index <
-      pendingUpdates.length;
-      index += 400
-    ) {
-      const chunk =
-        pendingUpdates.slice(
-          index,
-          index + 400,
-        );
-
-      const batch =
-        writeBatch(
-          db,
-        );
-
-      for (
-        const update of
-          chunk
-      ) {
-        batch.update(
-          update.reference,
-          {
-            data:
-              update.data,
-
-            updatedAt:
-              serverTimestamp(),
-          },
-        );
-      }
-
-      await batch.commit();
-    }
-
-    return changedReports;
+  // Legacy non-atomic bulk merge is deliberately disabled.
+  async mergePlayerReferences(input: { sourcePlayerId: string; targetPlayerId: string }): Promise<number> {
+    void input;
+    throw new Error("Utilizza l'unione giocatori amministrativa certificata.");
   },
 };
-function replacePlayerIdInMatchWizardData(
-  data: MatchWizardData,
-  sourcePlayerId: string,
-  targetPlayerId: string,
-): {
-  data: MatchWizardData;
-  changed: boolean;
-} {
-  let changed =
-    false;
-
-  function replaceValue(
-    value: unknown,
-  ): unknown {
-    if (
-      Array.isArray(
-        value,
-      )
-    ) {
-      return value.map(
-        (
-          item,
-        ) =>
-          replaceValue(
-            item,
-          ),
-      );
-    }
-
-    if (
-      value &&
-      typeof value ===
-        "object"
-    ) {
-      const record =
-        value as Record<
-          string,
-          unknown
-        >;
-
-      const nextRecord:
-        Record<
-          string,
-          unknown
-        > = {};
-
-      for (
-        const [
-          key,
-          currentValue,
-        ] of
-          Object.entries(
-            record,
-          )
-      ) {
-        /*
-         * Sostituiamo solamente
-         * campi che rappresentano
-         * esplicitamente un playerId.
-         *
-         * Evitiamo quindi di sostituire
-         * stringhe casuali presenti
-         * nel report.
-         */
-        if (
-          key ===
-            "playerId" &&
-          String(
-            currentValue ??
-              "",
-          ) ===
-            sourcePlayerId
-        ) {
-          nextRecord[
-            key
-          ] =
-            targetPlayerId;
-
-          changed =
-            true;
-
-          continue;
-        }
-
-        nextRecord[
-          key
-        ] =
-          replaceValue(
-            currentValue,
-          );
-      }
-
-      return nextRecord;
-    }
-
-    return value;
-  }
-
-  const nextData =
-    replaceValue(
-      data,
-    ) as MatchWizardData;
-
-  return {
-    data:
-      nextData,
-
-    changed,
-  };
-}

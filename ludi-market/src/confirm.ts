@@ -24,6 +24,9 @@ export const confirmChampionshipTransfer=onCall({region:"europe-west1",maxInstan
  return db.runTransaction(async(tx)=>{
   const [admin,season,roster]=await Promise.all([tx.get(adminRef),tx.get(seasonRef),tx.get(rosterRef)]);
   if(!admin.exists || admin.get("active")!==true) throw new HttpsError("permission-denied","Amministratore non autorizzato.");
+  // P2A: Admin SDK bypasses Firestore rules; read mutex in this transaction.
+  if ((await tx.get(db.doc("playerMergeLocks/global"))).exists)
+   throw new HttpsError("failed-precondition", "PLAYER_MERGE_BUSY");
   if(!season.exists || !roster.exists) throw new HttpsError("not-found","Stagione o iscrizione non trovata.");
   if(roster.get("seasonId")!==seasonId || roster.get("status")!=="active") throw new HttpsError("failed-precondition","Iscrizione non attiva.");
   try {assertMarketOpen(season.data()??{},effectiveDate,romeToday());}catch(e){precondition(e);}

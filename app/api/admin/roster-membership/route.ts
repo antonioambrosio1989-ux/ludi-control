@@ -1,3 +1,4 @@
+import { prepareShadowIndex, stageShadowIndex } from "@/src/services/player/playerMergeShadowIndex";
 import { assertPlayerMergeUnlocked, assertExistingRosterPlayers, PLAYER_MERGE_BUSY, PLAYER_MERGE_MISSING } from "@/src/services/player/playerMergeWriteGuard";
 import "server-only";
 import { NextRequest } from "next/server";
@@ -111,12 +112,15 @@ export async function POST(request: NextRequest) {
         const periods: InactivePeriod[] = Array.isArray(record.inactivePeriods)
           ? record.inactivePeriods : [];
         if (periods.some((item) => !item.to)) throw new Error("INTERVALS_INCONSISTENT");
-        tx.update(ref, {
+        const patch = {
           status: "inactive",
           leftAt: nextDay,
           inactivePeriods: [...periods, { from: nextDay }],
           updatedAt: FieldValue.serverTimestamp(),
-        });
+        };
+        const shadow = await prepareShadowIndex(adminDb, tx);
+        stageShadowIndex(adminDb, tx, shadow, [{path: ref.path, after: {...record, ...patch}}]);
+        tx.update(ref, patch);
         return;
       }
 
@@ -206,7 +210,7 @@ export async function POST(request: NextRequest) {
       } else if (typeof record.leftAt === "string" && record.leftAt <= today) {
         periods.push({ from: record.leftAt, to: today });
       }
-      tx.update(ref, {
+      const patch = {
         status: "active",
         role: input.role,
         shirtNumber: shirtNumber ?? null,
@@ -214,13 +218,18 @@ export async function POST(request: NextRequest) {
         inactivePeriods: periods,
         ...transferUpdate,
         updatedAt: FieldValue.serverTimestamp(),
-      });
-      if (transferRecord && transferRef) {
-        tx.create(transferRef, {
-          ...transferRecord, seasonPlayerId,
-          createdAt: FieldValue.serverTimestamp(),
-        });
+      };
+      const transferData = transferRecord && transferRef ? {...transferRecord, seasonPlayerId, createdAt: FieldValue.serverTimestamp()} : null;
+      const shadow = await prepareShadowIndex(adminDb, tx);
+      if (shadow) {
+        const after = {...record, ...patch};
+        const {leftAt: removedLeftAt, ...rest} = after;
+        void removedLeftAt;
+        stageShadowIndex(adminDb, tx, shadow, [{path: ref.path, after: rest},
+          ...(transferData && transferRef ? [{path: transferRef.path, after: transferData}] : [])]);
       }
+      tx.update(ref, patch);
+      if (transferData && transferRef) tx.create(transferRef, transferData);
     });
     return respond({ ok: true, action });
   } catch (error) {

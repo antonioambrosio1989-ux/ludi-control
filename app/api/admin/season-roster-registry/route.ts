@@ -1,3 +1,4 @@
+import { prepareShadowIndex, stageShadowIndex, shadowIndexEnabled } from "@/src/services/player/playerMergeShadowIndex";
 import { assertPlayerMergeUnlocked, assertExistingRosterPlayers, PLAYER_MERGE_BUSY, PLAYER_MERGE_MISSING } from "@/src/services/player/playerMergeWriteGuard";
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
@@ -67,12 +68,16 @@ async function createOne(input: Input): Promise<string> {
       throw new Error("Squadra non iscritta o ritirata.");
     if (key.exists || !existing.empty) throw new Error("Giocatore già iscritto nella stagione.");
     if (shirt && !shirt.empty) throw new Error("Numero maglia già utilizzato.");
-    tx.create(rosterRef, {
+    const rosterData = {
       seasonId: input.seasonId, playerId: input.playerId, teamId: input.teamId,
       role: input.role, shirtNumber: input.shirtNumber ?? null, status: "active",
       createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
-    });
-    tx.create(keyRef, { seasonId: input.seasonId, playerId: input.playerId, seasonPlayerId: rosterRef.id });
+    };
+    const keyData = { seasonId: input.seasonId, playerId: input.playerId, seasonPlayerId: rosterRef.id };
+    const shadow = await prepareShadowIndex(adminDb, tx);
+    stageShadowIndex(adminDb, tx, shadow, [{path: rosterRef.path, after: rosterData}, {path: keyRef.path, after: keyData}]);
+    tx.create(rosterRef, rosterData);
+    tx.create(keyRef, keyData);
   });
   return rosterRef.id;
 }
@@ -134,13 +139,23 @@ async function createManyAtomic(inputs: Input[]): Promise<number> {
         .where("status", "==", "active").limit(1))));
     if (existingShirts.some(snap => snap && !snap.empty)) throw new Error("Numero maglia già utilizzato.");
 
-    inputs.forEach((input, i) => {
-      tx.create(rosterRefs[i], {
+    const rows = inputs.map((input, i) => ({
+      rosterData: {
         seasonId: input.seasonId, playerId: input.playerId, teamId: input.teamId,
         role: input.role, shirtNumber: input.shirtNumber ?? null, status: "active",
         createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
-      });
-      tx.create(keyRefs[i], { seasonId: input.seasonId, playerId: input.playerId, seasonPlayerId: rosterRefs[i].id });
+      },
+      keyData: { seasonId: input.seasonId, playerId: input.playerId, seasonPlayerId: rosterRefs[i].id },
+    }));
+    const shadow = await prepareShadowIndex(adminDb, tx);
+    // Demo only: two rows per enrollment, never split an atomic import.
+    if (shadow && rows.length > 75) throw new Error("SHADOW_IMPORT_LIMIT_75");
+    stageShadowIndex(adminDb, tx, shadow, rows.flatMap((row, i) => [
+      {path: rosterRefs[i].path, after: row.rosterData}, {path: keyRefs[i].path, after: row.keyData},
+    ]));
+    rows.forEach((row, i) => {
+      tx.create(rosterRefs[i], row.rosterData);
+      tx.create(keyRefs[i], row.keyData);
     });
   });
   return inputs.length;
@@ -168,6 +183,8 @@ async function removeOne(seasonPlayerId: string, expectedPlayerId: string): Prom
       throw new Error("Storico presente: eliminazione bloccata.");
     if (!key.exists || key.get("seasonPlayerId") !== seasonPlayerId || key.get("seasonId") !== seasonId || key.get("playerId") !== playerId)
       throw new Error("Registro non coerente.");
+    const shadow = await prepareShadowIndex(adminDb, tx);
+    stageShadowIndex(adminDb, tx, shadow, [{path: rosterRef.path, after: null}, {path: keyRef.path, after: null}]);
     tx.delete(rosterRef);
     tx.delete(keyRef);
   });
@@ -308,7 +325,7 @@ async function registerLineupGuest(body: Record<string, unknown>, adminUid: stri
 
 export async function POST(request: NextRequest) {
   // Fail closed: niente scritture da Preview; produzione solo con opt-in esplicito.
-  if (!registryWritesAllowed) return reply({ error: "Registro server non abilitato per questo ambiente." }, 403);
+  if (!registryWritesAllowed && !shadowIndexEnabled(adminDb)) return reply({ error: "Registro server non abilitato per questo ambiente." }, 403);
   if (!(await checkAdmin(request))) return reply({ error: "Amministratore non autorizzato." }, 403);
   let body: Record<string, unknown>;
   try {

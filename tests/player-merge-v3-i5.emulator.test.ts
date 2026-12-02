@@ -17,7 +17,7 @@ vi.mock("@/src/lib/requireAdminApi", () => ({requireAdminApi: async (request: Re
   if (request.headers.get("authorization") !== "Bearer demo") throw new Error("FORBIDDEN");
   return {uid: "demo-admin"};
 }}));
-vi.mock("@/src/lib/firebaseAdmin", () => ({get adminDb() { return db; }}));
+vi.mock("@/src/lib/firebaseAdmin", () => ({get adminDb() { return db; }, adminAuth: {verifyIdToken: async (token: string) => {if (token !== "demo") throw new Error("FORBIDDEN"); return {uid: "demo-admin"};}}}));
 
 beforeAll(async () => {
   if (process.env.FIRESTORE_EMULATOR_HOST !== "127.0.0.1:8188" || process.env.GCLOUD_PROJECT !== projectId)
@@ -217,4 +217,50 @@ it("I7 actual Hall of Champions API: create, update, delete and archive restore"
     expect((await row.get()).exists).toBe(false);
     expect((await db.doc(path).get()).exists).toBe(false);
   } finally { await lock.delete(); }
+}, 180000);
+
+
+it("I8 roster API: create, release, restore, remove and atomic import", async () => {
+  const registry = (await import("@/app/api/admin/season-roster-registry/route")).POST;
+  const membership = (await import("@/app/api/admin/roster-membership/route")).POST;
+  const tag = randomUUID(), seasonId = `i8_${tag}`, playerId = `player_${tag}`, other = `other_${tag}`, teamId = `team_${tag}`;
+  await Promise.all([
+    db.doc("admins/demo-admin").set({active: true}),
+    db.doc(`seasons/${seasonId}`).set({status: "draft", competitionId: "demo"}),
+    db.doc(`seasons/${seasonId}/teamEntries/${teamId}`).set({status: "active", teamId}),
+    db.doc(`players/${playerId}`).set({competitionId: "demo"}),
+    db.doc(`players/${other}`).set({competitionId: "demo"}),
+  ]);
+  const epoch = (await shadow.readShadowRevision(db))!;
+  const input = {seasonId, playerId, teamId, role: "Portiere"};
+  const created = await call(registry, {action: "create", input});
+  expect(created.status, JSON.stringify(created.data)).toBe(200);
+  const seasonPlayerId = created.data.seasonPlayerId;
+  const path = `seasonPlayers/${seasonPlayerId}`;
+  const ref = db.doc(path);
+  const row = db.collection(shadow.SHADOW_ROWS).doc(shadow.shadowRowId(path));
+  const check = async (delta: number) => {
+    expect(await shadow.readShadowRevision(db)).toBe(epoch + delta);
+    expect((await row.get()).updateTime?.isEqual((await ref.get()).updateTime!)).toBe(true);
+    expect((await shadow.lookupShadowReferences(db, playerId)).paths).toContain(path);
+  };
+  await check(1);
+  const release = await call(membership, {action: "release", seasonPlayerId, expectedPlayerId: playerId});
+  expect(release.status, JSON.stringify(release.data)).toBe(200);
+  await check(2);
+  expect((await ref.get()).get("status")).toBe("inactive");
+  const restored = await call(membership, {action: "restore", seasonPlayerId, expectedPlayerId: playerId, teamId, role: "Portiere"});
+  expect(restored.status, JSON.stringify(restored.data)).toBe(200);
+  await check(3);
+  expect((await ref.get()).get("leftAt")).toBeUndefined();
+  const removed = await call(registry, {action: "remove", seasonPlayerId, expectedPlayerId: playerId});
+  expect(removed.status, JSON.stringify(removed.data)).toBe(200);
+  expect(await shadow.readShadowRevision(db)).toBe(epoch + 4);
+  expect((await row.get()).exists).toBe(false);
+  const imported = await call(registry, {action: "createMany", inputs: [input, {...input, playerId: other}]});
+  expect(imported.status, JSON.stringify(imported.data)).toBe(200);
+  expect(await shadow.readShadowRevision(db)).toBe(epoch + 5);
+  const duplicate = await call(registry, {action: "createMany", inputs: [input]});
+  expect(duplicate.status).toBe(409);
+  expect(await shadow.readShadowRevision(db)).toBe(epoch + 5);
 }, 180000);

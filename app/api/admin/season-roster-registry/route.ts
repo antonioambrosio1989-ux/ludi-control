@@ -285,39 +285,54 @@ async function registerLineupGuest(body: Record<string, unknown>, adminUid: stri
     const isKeeper = oldSide.goalkeeperId === guestId || keeper.guestPlayerId === guestId;
     const changedAt = FieldValue.serverTimestamp();
     const status = nextPlayerIds.length + nextGuests.length >= 5 ? "published" : "needs_review";
-    if (!exact.length) {
-      tx.create(freshPlayerRef, {
-        competitionId, firstName: first, lastName: last, nationality: "IT",
-        photoUrl: null, coverImageUrl: null, historicalImportSources: [],
-        preferredFoot: null, baseRating: null, achievements: [], createdAt: changedAt, updatedAt: changedAt,
-      });
-      tx.create(adminDb.collection("playerPrivateProfiles").doc(playerId), {
-        birthYear: year, createdAt: changedAt, updatedAt: changedAt,
-      });
-    }
-    if (!identityKey.exists) tx.create(identityRef, { competitionId, firstName: first, lastName: last, birthYear: year, playerId });
-    tx.create(rosterRef, {
-      seasonId, playerId, teamId, role, shirtNumber: number ?? null, status: "active",
-      createdAt: changedAt, updatedAt: changedAt,
-    });
-    tx.create(keyRef, { seasonId, playerId, seasonPlayerId: rosterRef.id });
-    tx.update(lineupRef, {
-      [`${side}.guestPlayers`]: nextGuests, [`${side}.approvedGuestIds`]: nextApproved,
-      [`${side}.playerIds`]: nextPlayerIds, [`${side}.status`]: status,
-      ...(isKeeper ? { [`${side}.goalkeeperId`]: playerId,
-        [`${side}.goalkeeper`]: { kind: "roster", playerId } } : {}),
-      [`${side}.adminEditedAt`]: changedAt, [`${side}.lastModifiedAt`]: changedAt, updatedAt: changedAt,
-    });
-    if (request.exists) tx.set(requestRef, {
+    const playerData = {
+      competitionId, firstName: first, lastName: last, nationality: "IT",
+      photoUrl: null, coverImageUrl: null, historicalImportSources: [],
+      preferredFoot: null, baseRating: null, achievements: [], createdAt: changedAt, updatedAt: changedAt,
+    };
+    const privateRef = adminDb.collection("playerPrivateProfiles").doc(playerId);
+    const privateData = {birthYear: year, createdAt: changedAt, updatedAt: changedAt};
+    const identityData = {competitionId, firstName: first, lastName: last, birthYear: year, playerId};
+    const rosterData = {seasonId, playerId, teamId, role, shirtNumber: number ?? null, status: "active", createdAt: changedAt, updatedAt: changedAt};
+    const keyData = {seasonId, playerId, seasonPlayerId: rosterRef.id};
+    const sideData = {
       guestPlayers: nextGuests, approvedGuestIds: nextApproved, playerIds: nextPlayerIds,
-      status, ...(isKeeper ? { goalkeeperId: playerId, goalkeeper: { kind: "roster", playerId } } : {}),
+      status, ...(isKeeper ? {goalkeeperId: playerId, goalkeeper: {kind: "roster", playerId}} : {}),
+      adminEditedAt: changedAt, lastModifiedAt: changedAt,
+    };
+    const requestData = {
+      guestPlayers: nextGuests, approvedGuestIds: nextApproved, playerIds: nextPlayerIds,
+      status, ...(isKeeper ? {goalkeeperId: playerId, goalkeeper: {kind: "roster", playerId}} : {}),
       adminEditedAt: changedAt, updatedAt: changedAt,
-    }, { merge: true });
-    tx.set(auditRef, {
+    };
+    const auditData = {
       matchId, seasonId, teamId, side, adminUid, action: "register_lineup_guest",
       guestId, guestName: expectedGuestName, playerId, seasonPlayerId: rosterRef.id,
       source: "ludi-control", createdAt: changedAt,
+    };
+    const shadow = await prepareShadowIndex(adminDb, tx);
+    stageShadowIndex(adminDb, tx, shadow, [
+      ...(!exact.length ? [{path: freshPlayerRef.path, after: playerData}, {path: privateRef.path, after: privateData}] : []),
+      ...(!identityKey.exists ? [{path: identityRef.path, after: identityData}] : []),
+      {path: rosterRef.path, after: rosterData}, {path: keyRef.path, after: keyData},
+      {path: lineupRef.path, after: {...lineup.data(), [side as string]: {...oldSide, ...sideData}, updatedAt: changedAt}},
+      ...(request.exists ? [{path: requestRef.path, after: {...request.data(), ...requestData,
+        ...(isKeeper ? {goalkeeper: {...record(request.get("goalkeeper")),  ...record(requestData.goalkeeper)}} : {})}}] : []),
+      {path: auditRef.path, after: auditData},
+    ]);
+    if (!exact.length) {
+      tx.create(freshPlayerRef, playerData);
+      tx.create(privateRef, privateData);
+    }
+    if (!identityKey.exists) tx.create(identityRef, identityData);
+    tx.create(rosterRef, rosterData);
+    tx.create(keyRef, keyData);
+    tx.update(lineupRef, {
+      ...Object.fromEntries(Object.entries(sideData).map(([field, value]) => [`${side}.${field}`, value])),
+      updatedAt: changedAt,
     });
+    if (request.exists) tx.set(requestRef, requestData, { merge: true });
+    tx.set(auditRef, auditData);
     resultingPlayerId = playerId;
   });
   return resultingPlayerId;

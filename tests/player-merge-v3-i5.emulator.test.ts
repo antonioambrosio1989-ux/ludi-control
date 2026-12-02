@@ -264,3 +264,36 @@ it("I8 roster API: create, release, restore, remove and atomic import", async ()
   expect(duplicate.status).toBe(409);
   expect(await shadow.readShadowRevision(db)).toBe(epoch + 5);
 }, 180000);
+
+it("I9 guest registration indexes all committed documents atomically", async () => {
+  const post = (await import("@/app/api/admin/season-roster-registry/route")).POST;
+  const tag = randomUUID(), seasonId = `i9_${tag}`, teamId = `team_${tag}`, matchId = `match_${tag}`, guestId = `guest_${tag}`;
+  const name = `Demo Guest${tag}`;
+  const guest = {id: guestId, name, firstName: "Demo", lastName: `Guest${tag}`, birthYear: 1990, role: "Portiere"};
+  const side = {teamId, playerIds: [], guestPlayers: [guest], approvedGuestIds: [guestId], goalkeeperId: guestId, goalkeeper: {kind: "guest", guestPlayerId: guestId}};
+  const lineupPath = `matchLineups/${matchId}`, requestPath = `lineupRequests/${matchId}__${teamId}`;
+  await Promise.all([
+    db.doc("admins/demo-admin").set({active: true}),
+    db.doc(`seasons/${seasonId}`).set({status: "draft", competitionId: `demo_${tag}`}),
+    db.doc(`seasons/${seasonId}/teamEntries/${teamId}`).set({status: "active", teamId}),
+    db.doc(`matches/${matchId}`).set({seasonId, homeTeamId: teamId, awayTeamId: "away"}),
+    db.doc(lineupPath).set({home: side}),
+    db.doc(requestPath).set(side),
+  ]);
+  const epoch = (await shadow.readShadowRevision(db))!;
+  const input = {action: "register_lineup_guest", matchId, seasonId, teamId, side: "home", guestId, expectedGuestName: name};
+  const result = await call(post, input);
+  expect(result.status, JSON.stringify(result.data)).toBe(200);
+  const playerId = result.data.playerId as string;
+  expect(playerId).toBeTruthy();
+  expect(await shadow.readShadowRevision(db)).toBe(epoch + 1);
+  const paths = (await shadow.lookupShadowReferences(db, playerId)).paths;
+  for (const path of [lineupPath, requestPath, `players/${playerId}`, `playerPrivateProfiles/${playerId}`]) {
+    expect(paths).toContain(path);
+    expect((await db.collection(shadow.SHADOW_ROWS).doc(shadow.shadowRowId(path)).get()).updateTime?.isEqual((await db.doc(path).get()).updateTime!)).toBe(true);
+  }
+  expect((await db.doc(lineupPath).get()).get("home.goalkeeperId")).toBe(playerId);
+  expect((await db.doc(lineupPath).get()).get("home.guestPlayers")).toEqual([]);
+  expect((await call(post, input)).status).not.toBe(200);
+  expect(await shadow.readShadowRevision(db)).toBe(epoch + 1);
+}, 180000);

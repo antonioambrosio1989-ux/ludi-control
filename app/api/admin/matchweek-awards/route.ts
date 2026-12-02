@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
+import { prepareShadowIndex, stageShadowIndex } from "@/src/services/player/playerMergeShadowIndex";
 import { assertPlayerMergeUnlocked } from "@/src/services/player/playerMergeWriteGuard";
 import { normalizeMatchweekAwards, assertMatchweekAwardReferencesAvailable } from "@/src/services/matchweek/MatchweekAwardsPlayerMergeGuard";
 
@@ -28,6 +29,8 @@ export async function POST(request: NextRequest) {
       // supplied by the existing client (including legacy metadata) survive.
       await assertMatchweekAwardReferencesAvailable(adminDb, tx, { ...before.data(), ...data });
       const write = { ...data, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() };
+      const shadow = await prepareShadowIndex(adminDb, tx);
+      stageShadowIndex(adminDb, tx, shadow, [{path: ref.path, after: { ...before.data(), ...write }}]);
       tx.set(ref, write, { mergeFields: Object.keys(write) });
     });
     return reply({ ok: true });

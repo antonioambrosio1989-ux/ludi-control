@@ -1,5 +1,6 @@
 import { FieldValue, DocumentReference, type Timestamp, type Firestore, type DocumentData } from "firebase-admin/firestore";
 import { discoverPlayerMergeCollections, MergeScanBudget, scanMergePages } from "./playerMergeCollectionInventory";
+import { readShadowRevision, prepareShadowIndex, stageShadowIndex, SHADOW_REVISION_PATH } from "./playerMergeShadowIndex";
 import { requirePlayerMergeLock } from "./playerMergeLock";
 import { canApplyMergeInDemo, mergePlanDigest } from "./playerMergeSafety";
 
@@ -87,14 +88,18 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
       required(!ids.some(id => doc.ref.path.split("/").some(part => part.includes(id))) && !mentionsIdentity(doc.data(), ids),
         "Nuovo riferimento o modifica successiva al merge: " + doc.ref.path);
     }
+    const shadowRevision = await readShadowRevision(db, tx);
     const restoreDigest = mergePlanDigest(uid,data.targetPlayerId,data.sourcePlayerId,[
+      ...(shadowRevision === null ? [] : [{path: SHADOW_REVISION_PATH, operation: "shadow-index-epoch", before: shadowRevision}]),
       {path:auditRef.path,operation:"restore-audit",before:{data,createdAt:audit.createTime}},
       ...entries.map((e,i)=>({path:e.path,operation:"restore-"+e.operation,before:{backup:e.before,current:current[i].data()??null,updateTime:current[i].updateTime??null}})),
     ]);
     const result = {auditId:auditRef.id,documentsAffected:entries.length,restoreDigest,targetPlayerId:data.targetPlayerId,sourcePlayerId:data.sourcePlayerId};
     if (!apply) return {...result,preview:true};
     required(input.restoreDigest === restoreDigest, "Anteprima ripristino non valida o obsoleta.");
+    const shadow = await prepareShadowIndex(db, tx, shadowRevision, ids);
     // All reads above; all writes below. No partial restoration.
+    stageShadowIndex(db, tx, shadow, entries.map(e => ({path: e.path, after: e.operation === "create" ? null : e.before!})));
     entries.forEach((e,i)=>{
       if (e.operation === "create") tx.delete(refs[i]);
       else if (e.operation === "delete") tx.create(refs[i],e.before!);

@@ -4,6 +4,7 @@ import { canApplyMergeInDemo, mergePlanDigest } from "@/src/services/player/play
 import { acquirePlayerMergeLock, requirePlayerMergeLock, releasePlayerMergeLock } from "@/src/services/player/playerMergeLock";
 import { inspectPlayerMergeOperations, recoverPlayerMergeLock } from "@/src/services/player/PlayerMergeOperations";
 import { discoverPlayerMergeCollections, MergeScanBudget, readMergePages } from "@/src/services/player/playerMergeCollectionInventory";
+import { readShadowRevision, prepareShadowIndex, stageShadowIndex, SHADOW_REVISION_PATH } from "@/src/services/player/playerMergeShadowIndex";
 import { restorePlayerMerge } from "@/src/services/player/playerMergeRestore";
 import { validateMergeTransfers } from "@/src/services/player/playerMergeTransfers";
 import { isDeepStrictEqual } from "node:util";
@@ -292,7 +293,9 @@ export async function POST(request: NextRequest) {
       ...(!targetPrivateSnap.exists && !sourcePrivateSnap.exists ? [{ref:targetPrivateRef,before:null}] : []),
       ...(targetPrivateSnap.exists && !sourcePrivateSnap.exists ? [{ref:targetPrivateRef,before:targetPrivateSnap.data()!}] : []),
     ];
+    const shadowRevision = await readShadowRevision(adminDb);
     const planDigest = mergePlanDigest(uid,targetId,sourceId,[
+      ...(shadowRevision === null ? [] : [{path: SHADOW_REVISION_PATH, operation: "shadow-index-epoch", before: shadowRevision}]),
       ...planned.map(x => ({path:x.ref.path,operation:x.remove ? "delete" : x.before.__create ? "create" : "set",before:x.before})),
       ...guards.map(x => ({path:x.ref.path,operation:"read",before:x.before})),
     ]);
@@ -312,6 +315,8 @@ export async function POST(request: NextRequest) {
         else required(now.exists && isDeepStrictEqual(now.data(),x.before),
           "Dati modificati durante l'anteprima: "+x.ref.path);
       });
+      const shadow = await prepareShadowIndex(adminDb, tx, shadowRevision, [sourceId, targetId]);
+      stageShadowIndex(adminDb, tx, shadow, planned.map(x => ({path: x.ref.path, after: x.remove ? null : x.after!})));
       for(const [index,x] of planned.entries()) {
         // Backup atomico server-only. Se eccede i limiti Firestore, fallisce tutta la transazione.
         tx.create(auditRef.collection("playerMergeBackupDocuments").doc(String(index)),{

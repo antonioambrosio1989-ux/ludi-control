@@ -137,3 +137,61 @@ test("Firestore Emulator: blocco Player Merge respinge la risoluzione e consente
   await functions.resolveLineupRosterSuggestion(edit);
   assert.equal((await read(`lineupRosterSuggestions/${id}`)).status, "match_only");
 });
+
+
+test("I12: actual suggestion trigger indexes post-images, blocks during merge, ignores replay and refuses corrupt revision", async () => {
+  assert.equal(project, "demo-ludi-player-merge-v3");
+  assert.equal(host, "127.0.0.1:8188");
+  const flags = { NODE_ENV: "test", LUDI_PLAYER_MERGE_ENABLED: "true", LUDI_PLAYER_MERGE_V3_DEMO: "true", LUDI_PLAYER_MERGE_V3_I5_DEMO: "true" };
+  const previous = Object.fromEntries(Object.keys(flags).map(k => [k, process.env[k]]));
+  Object.assign(process.env, flags);
+  const revision = db.doc("playerMergeShadowIndexState/global");
+  const lock = db.doc("playerMergeLocks/global");
+  const hash = (domain, value) => crypto.createHash("sha256").update(domain + "\0" + value).digest("hex");
+  const revisionBefore = await revision.get();
+  const rows = [];
+  try {
+    for (const action of ["rename_guest", "approve_guest", "register_lineup_guest", "delete_guest"]) {
+      const id = `i12_${action}_${suffix}`;
+      const p = `lineupRosterSuggestions/${id}`;
+      const playerId = `player_${suffix}`;
+      const row = db.doc(`playerMergeShadowIndexRows/${hash("path", p)}`);
+      rows.push(row);
+      const seed = { ...base, seasonId: id, teamId, matchId: id, guestId: id, playerId };
+      await put(p, seed);
+      const edit = event(`edit_${id}`, { action, seasonId: id, teamId, matchId: id, guestId: id, guestName: seed.name, previousGuestName: seed.name, nextGuestName: "Nuovo Nome" }, "editId");
+      const prior = (await revision.get()).data()?.epoch ?? 0;
+      await lock.create({ token: "i12" });
+      try {
+        await assert.rejects(() => functions.resolveLineupRosterSuggestion(edit), /PLAYER_MERGE_BUSY/);
+        assert.equal((await read(p)).status, "pending");
+        assert.equal((await row.get()).exists, false);
+        assert.equal((await revision.get()).data()?.epoch ?? 0, prior);
+      } finally { await lock.delete(); }
+      await functions.resolveLineupRosterSuggestion(edit);
+      const doc = await db.doc(p).get(), indexed = await row.get();
+      assert.equal(indexed.get("epoch"), prior + 1);
+      assert.equal(indexed.get("coverage"), "partial");
+      assert.equal(indexed.get("authorization"), false);
+      assert.equal(indexed.get("documentPath"), p);
+      assert.equal(indexed.get("playerKeys").includes(hash("identity", playerId)), true);
+      assert.equal(indexed.updateTime.isEqual(doc.updateTime), true);
+      assert.equal(doc.get("status"), ({rename_guest:"pending",approve_guest:"match_only",register_lineup_guest:"approved",delete_guest:"dismissed"})[action]);
+      if (action === "rename_guest") assert.equal(doc.get("name"), "Nuovo Nome");
+      await functions.resolveLineupRosterSuggestion(edit);
+      assert.equal((await revision.get()).get("epoch"), prior + 1);
+    }
+    const id = `i12_bad_${suffix}`, p = `lineupRosterSuggestions/${id}`;
+    await put(p, { ...base, seasonId: id, matchId: id, guestId: id });
+    const row = db.doc(`playerMergeShadowIndexRows/${hash("path", p)}`);
+    rows.push(row);
+    await revision.set({version:"invalid",epoch:1});
+    await assert.rejects(() => functions.resolveLineupRosterSuggestion(event(`edit_${id}`, {action:"delete_guest",seasonId:id,teamId,matchId:id,guestId:id,guestName:base.name}, "editId")), /SHADOW_REVISION_INVALID/);
+    assert.equal((await read(p)).status, "pending");
+    assert.equal((await row.get()).exists, false);
+  } finally {
+    if (revisionBefore.exists) await revision.set(revisionBefore.data()); else await revision.delete();
+    for (const row of rows) await row.delete();
+    for (const [k,v] of Object.entries(previous)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
+  }
+});

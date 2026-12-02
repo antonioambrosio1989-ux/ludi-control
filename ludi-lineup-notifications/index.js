@@ -9,6 +9,7 @@ const { getMessaging } = require("firebase-admin/messaging");
 if (!getApps().length) initializeApp();
 const db = getFirestore(getApps()[0], "default");
 const REGION = "europe-west1";
+const { prepareShadowIndex, stageShadowIndex } = require("./player-merge-shadow");
 
 function string(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -222,13 +223,14 @@ exports.resolveLineupRosterSuggestion = onDocumentCreated({
       return;
     }
     const ref = candidates[0].ref;
+    const before = candidates[0].data();
     if (isRename) {
       const nextName = string(edit.nextGuestName);
       if (!nextName) return;
-      tx.update(ref, { name: nextName, updatedAt: FieldValue.serverTimestamp() });
+      await updateSuggestion(tx, ref, before, { name: nextName, updatedAt: FieldValue.serverTimestamp() });
       return;
     }
-    tx.update(ref, {
+    await updateSuggestion(tx, ref, before, {
       status,
       resolvedAt: FieldValue.serverTimestamp(),
       resolvedByEditId: event.params.editId,
@@ -236,3 +238,11 @@ exports.resolveLineupRosterSuggestion = onDocumentCreated({
     });
   });
 });
+
+// Only the local, explicitly enabled demo creates shadow rows. The helper is
+// uses the same revision and key format as the application shadow index.
+async function updateSuggestion(tx, ref, before, patch) {
+  const shadow = await prepareShadowIndex(db, tx);
+  stageShadowIndex(db, tx, shadow, [{ path: ref.path, after: { ...before, ...patch } }]);
+  tx.update(ref, patch);
+}

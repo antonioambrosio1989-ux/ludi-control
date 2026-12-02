@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue, type DocumentData, type DocumentReference, type Transaction } from "firebase-admin/firestore";
 import { createHash } from "node:crypto";
 import { adminAuth, adminDb } from "@/src/lib/firebaseAdmin";
 
 import { assertPlayerMergeUnlocked, assertExistingRosterPlayers, PLAYER_MERGE_BUSY, PLAYER_MERGE_MISSING } from "@/src/services/player/playerMergeWriteGuard";
+
+import { prepareShadowIndex, stageShadowIndex } from "@/src/services/player/playerMergeShadowIndex";
 
 export const runtime = "nodejs";
 
@@ -17,6 +19,51 @@ const sameSet = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id) => b.includes(id));
 const errorResponse = (message: string, status: number) =>
   NextResponse.json({ error: message }, { status, headers: { "Cache-Control": "no-store" } });
+
+// I11: use identical payloads for the real writes and their diagnostic post-images.
+// This helper is scoped to the four lineup operations below.
+function lineupWrites(tx: Transaction, before: Map<string, DocumentData | undefined>) {
+  const operations: Array<{ref: DocumentReference; data: DocumentData; mode: "update" | "merge" | "set"}> = [];
+  const plain = (value: unknown): value is DocumentData => !!value && typeof value === "object" &&
+    (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+  function merge(old: DocumentData, patch: DocumentData): DocumentData {
+    const result = {...old};
+    for (const [key, value] of Object.entries(patch)) {
+      result[key] = plain(value) && Object.keys(value).length && plain(old[key]) ? merge(old[key], value) : value;
+    }
+    return result;
+  }
+  function postImage(old: DocumentData, data: DocumentData, mode: "update" | "merge" | "set"): DocumentData {
+    if (mode === "set") return data;
+    if (mode === "merge") return merge(old, data);
+    const result = {...old};
+    for (const [key, value] of Object.entries(data)) {
+      const parts = key.split(".");
+      if (parts.length === 1) result[key] = value;
+      else if (parts.length === 2 && (parts[0] === "home" || parts[0] === "away")) {
+        result[parts[0]] = {...asRecord(result[parts[0]]), [parts[1]]: value};
+      } else throw new Error("SHADOW_UNSUPPORTED_LINEUP_FIELD");
+    }
+    return result;
+  }
+  return {
+    update(ref: DocumentReference, data: DocumentData) { operations.push({ref, data, mode: "update"}); },
+    set(ref: DocumentReference, data: DocumentData, options?: {merge: true}) {
+      operations.push({ref, data, mode: options?.merge ? "merge" : "set"});
+    },
+    async commit() {
+      const shadow = await prepareShadowIndex(adminDb, tx);
+      if (shadow) stageShadowIndex(adminDb, tx, shadow, operations.map(({ref, data, mode}) => ({
+        path: ref.path, after: postImage(before.get(ref.path) ?? {}, data, mode),
+      })));
+      for (const {ref, data, mode} of operations) {
+        if (mode === "update") tx.update(ref, data);
+        else if (mode === "merge") tx.set(ref, data, {merge: true});
+        else tx.set(ref, data);
+      }
+    },
+  };
+}
 
 export async function POST(request: NextRequest) {
   try {
@@ -63,24 +110,26 @@ export async function POST(request: NextRequest) {
         const previousApproved = stringIds(oldSide.approvedGuestIds);
         if (previousApproved.includes(guestId)) return;
         const nextApproved = [...previousApproved, guestId];
+        const writes = lineupWrites(tx, new Map([[lineupRef.path, lineupSnap.data()], [requestRef.path, requestSnap.data()]]));
         const changedAt = FieldValue.serverTimestamp();
-        tx.update(lineupRef, {
+        writes.update(lineupRef, {
           [`${side}.approvedGuestIds`]: nextApproved,
           [`${side}.adminEditedAt`]: changedAt,
           [`${side}.lastModifiedAt`]: changedAt,
           updatedAt: changedAt,
         });
-        if (requestSnap.exists) tx.update(requestRef, {
+        if (requestSnap.exists) writes.update(requestRef, {
           approvedGuestIds: nextApproved,
           adminEditedAt: changedAt,
           updatedAt: changedAt,
         });
-        tx.set(auditRef, {
+        writes.set(auditRef, {
           matchId, seasonId, teamId, side, adminUid: uid,
           action: "approve_guest", guestId,
           guestName: expectedGuestName,
           source: "ludi-control", createdAt: changedAt,
         });
+        await writes.commit();
       });
       return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
     }
@@ -135,16 +184,18 @@ export async function POST(request: NextRequest) {
           ? { ...guest, name, lastName: formattedLast, firstName: formattedFirst || null, normalizedName,
                birthYear: cleanedBirthYear, role: role ?? guest.role ?? null, shirtNumber: cleanedShirtNumber }
           : guest);
+        const writes = lineupWrites(tx, new Map([[lineupRef.path, lineupSnap.data()], [requestRef.path, requestSnap.data()]]));
         const changedAt = FieldValue.serverTimestamp();
-        tx.update(lineupRef, { [`${side}.guestPlayers`]: updatedGuests,
+        writes.update(lineupRef, { [`${side}.guestPlayers`]: updatedGuests,
           [`${side}.adminEditedAt`]: changedAt, [`${side}.lastModifiedAt`]: changedAt,
           updatedAt: changedAt });
-        if (requestSnap.exists) tx.update(requestRef, {
+        if (requestSnap.exists) writes.update(requestRef, {
           guestPlayers: updatedGuests, adminEditedAt: changedAt, updatedAt: changedAt,
         });
-        tx.set(auditRef, { matchId, seasonId, teamId, side, adminUid: uid,
+        writes.set(auditRef, { matchId, seasonId, teamId, side, adminUid: uid,
           action: "rename_guest", guestId, previousGuestName: expectedGuestName,
           nextGuestName: name, source: "ludi-control", createdAt: changedAt });
+        await writes.commit();
       });
       return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
     }
@@ -178,9 +229,10 @@ export async function POST(request: NextRequest) {
          const nextPlayerIds = stringIds(oldSide.playerIds).filter((id) => id !== guestId);
          const oldKeeper = asRecord(oldSide.goalkeeper);
          const isKeeper = oldSide.goalkeeperId === guestId || oldKeeper.guestPlayerId === guestId;
+         const writes = lineupWrites(tx, new Map([[lineupRef.path, lineupSnap.data()], [requestRef.path, requestSnap.data()]]));
          const changedAt = FieldValue.serverTimestamp();
          const status = nextPlayerIds.length + nextGuests.length >= 5 ? "published" : "needs_review";
-         tx.update(lineupRef, {
+         writes.update(lineupRef, {
            [`${side}.guestPlayers`]: nextGuests,
            [`${side}.approvedGuestIds`]: nextApproved,
            [`${side}.playerIds`]: nextPlayerIds,
@@ -190,16 +242,17 @@ export async function POST(request: NextRequest) {
            [`${side}.lastModifiedAt`]: changedAt,
            updatedAt: changedAt,
          });
-         if (requestSnap.exists) tx.set(requestRef, {
+         if (requestSnap.exists) writes.set(requestRef, {
            guestPlayers: nextGuests, approvedGuestIds: nextApproved,
            playerIds: nextPlayerIds, status,
            ...(isKeeper ? { goalkeeperId: null, goalkeeper: null } : {}),
            adminEditedAt: changedAt, updatedAt: changedAt,
          }, { merge: true });
-         tx.set(auditRef, { matchId, seasonId, teamId, side, adminUid: uid,
+         writes.set(auditRef, { matchId, seasonId, teamId, side, adminUid: uid,
            action: "delete_guest", guestId, previousGuestName: expectedGuestName,
            wasApproved: stringIds(oldSide.approvedGuestIds).includes(guestId),
            wasGoalkeeper: isKeeper, source: "ludi-control", createdAt: changedAt });
+         await writes.commit();
        });
        return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
      }
@@ -287,22 +340,24 @@ export async function POST(request: NextRequest) {
         !guests.some((g) => g.id === oldGoalkeeper) && !selectedGoalkeeper)
         throw new Error("Hai rimosso il portiere: indica chi giocherà in porta.");
       const status = (playerIds as string[]).length + guests.length >= 5 ? "published" : "needs_review";
+      const writes = lineupWrites(tx, new Map([[lineupRef.path, lineupSnap.data()], [requestRef.path, requestSnap.data()]]));
       const changedAt = FieldValue.serverTimestamp();
-      tx.set(lineupRef, {
+      writes.set(lineupRef, {
         matchId, seasonId,
         [validatedSide]: { ...old, teamId, status, playerIds, guestPlayers: guests, goalkeeperId: selectedGoalkeeper || null,
           adminEditedAt: changedAt, lastModifiedAt: changedAt },
         updatedAt: changedAt,
       }, { merge: true });
       if (requestSnap.exists) {
-        tx.set(requestRef, {
+        writes.set(requestRef, {
           status, playerIds, guestPlayers: guests, goalkeeperId: selectedGoalkeeper || null,
           pendingPlayerConfirmation: null, pendingLineupEdit: null,
           unresolvedLabels: [], adminEditedAt: changedAt, updatedAt: changedAt,
         }, { merge: true });
       }
-      tx.set(auditRef, { matchId, seasonId, teamId, side, adminUid: uid,
+      writes.set(auditRef, { matchId, seasonId, teamId, side, adminUid: uid,
         previousPlayerIds: oldIds, nextPlayerIds: playerIds, previousGoalkeeperId: oldGoalkeeper || null, nextGoalkeeperId: selectedGoalkeeper || null, source: "ludi-control", createdAt: changedAt });
+      await writes.commit();
     });
     return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {

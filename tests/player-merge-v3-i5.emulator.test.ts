@@ -297,3 +297,133 @@ it("I9 guest registration indexes all committed documents atomically", async () 
   expect((await call(post, input)).status).not.toBe(200);
   expect(await shadow.readShadowRevision(db)).toBe(epoch + 1);
 }, 180000);
+
+
+it("I10 report lifecycle: indexed draft cleanup and locked writes leave history untouched", async () => {
+  const post = (await import("@/app/api/admin/match-report/route")).POST;
+  const tag = randomUUID(), seasonId = `i10_${tag}`, matchId = `match_${tag}`, playerId = `player_${tag}`;
+  const identity = {seasonId, homeTeamId: "home", awayTeamId: "away"};
+  await db.doc(`seasons/${seasonId}`).set({status: "active"});
+  const lock = db.doc("playerMergeLocks/global");
+  expect((await lock.get()).exists).toBe(false);
+  for (const phase of ["regular", "final"] as const) {
+    const matchPath = `${phase === "regular" ? "matches" : "finalStageMatches"}/${matchId}`;
+    const reportPath = `${phase === "regular" ? "matchReports" : "finalStageMatchReports"}/${matchId}`;
+    const draftPath = `matchReportDrafts/${phase}_${matchId}`;
+    const jobPath = `matchPublicationJobs/${phase}_${matchId}`;
+    const historyPath = `${reportPath}/versions/1`;
+    const row = (path: string) => db.collection(shadow.SHADOW_ROWS).doc(shadow.shadowRowId(path));
+    const report = {matchId, status: "played", homeScore: 2, awayScore: 0, homePresentPlayerIds: [playerId], awayPresentPlayerIds: [], performances: {}, goals: [], mvpPlayerId: playerId};
+    const body = {phase, matchId, report, expectedMatch: identity};
+    await db.doc(matchPath).set({...identity, status: "finished"});
+    // Seed a genuinely indexed legacy draft, not just an unindexed document.
+    await db.runTransaction(async tx => {
+      const context = await shadow.prepareShadowIndex(db, tx);
+      shadow.stageShadowIndex(db, tx, context, [{path: draftPath, after: {playerId}}]);
+      tx.create(db.doc(draftPath), {playerId});
+    });
+    expect((await row(draftPath).get()).exists).toBe(true);
+    expect((await shadow.lookupShadowReferences(db, playerId)).paths).toContain(draftPath);
+    const epoch = (await shadow.readShadowRevision(db))!;
+    const draft = await call(post, {...body, action: "draft"});
+    expect(draft.status, JSON.stringify(draft.data)).toBe(200);
+    const paths = [matchPath, reportPath, draftPath, jobPath, historyPath];
+    const snapshot = async () => Promise.all(paths.flatMap(path => [db.doc(path), row(path)]).map(async ref => {
+      const snap = await ref.get();
+      return {path: ref.path, exists: snap.exists, data: snap.data(), updateTime: snap.updateTime};
+    }));
+    const lockedDraft = await snapshot();
+    await lock.create({token: tag, action: "apply"});
+    try {
+      for (const input of [{...body, action: "draft"}, {...body, action: "publish", expectedVersion: 1}]) {
+        const denied = await call(post, input);
+        expect(denied.status).toBe(409);
+        expect(denied.data.code).toBe("PLAYER_MERGE_BUSY");
+      }
+      expect(await snapshot()).toEqual(lockedDraft);
+      expect(await shadow.readShadowRevision(db)).toBe(epoch + 1);
+    } finally { await lock.delete(); }
+    const published = await call(post, {...body, action: "publish", expectedVersion: 1});
+    expect(published.status, JSON.stringify(published.data)).toBe(200);
+    expect(await shadow.readShadowRevision(db)).toBe(epoch + 2);
+    expect((await db.doc(draftPath).get()).exists).toBe(false);
+    expect((await row(draftPath).get()).exists).toBe(false);
+    const references = (await shadow.lookupShadowReferences(db, playerId)).paths;
+    expect(references).not.toContain(draftPath);
+    expect(references).toEqual(expect.arrayContaining([reportPath, historyPath]));
+    const publishedState = await snapshot();
+    await lock.create({token: tag, action: "apply"});
+    try {
+      const denied = await call(post, {...body, action: "publish", expectedVersion: 1});
+      expect(denied.status).toBe(409);
+      expect(denied.data.code).toBe("PLAYER_MERGE_BUSY");
+      if (phase === "regular") {
+        const photo = await call(post, {...body, action: "mvp-photo", expectedVersion: 1, expectedMvpPlayerId: playerId, photoUrl: "https://example.test/i10.jpg"});
+        expect(photo.status).toBe(409);
+        expect(photo.data.code).toBe("PLAYER_MERGE_BUSY");
+      }
+      expect(await snapshot()).toEqual(publishedState);
+      expect(await shadow.readShadowRevision(db)).toBe(epoch + 2);
+    } finally { await lock.delete(); }
+  }
+}, 180000);
+
+
+it("I11 lineup admin API: all four operations index exact post-images and respect merge lock", async () => {
+  const post = (await import("@/app/api/admin/lineups/route")).POST;
+  const tag = randomUUID(), seasonId = `i11_${tag}`, matchId = `match_${tag}`, teamId = `team_${tag}`;
+  const playerId = `player_${tag}`, guestId = `guest_${tag}`, otherId = `other_${tag}`;
+  const name = "Demo Guest";
+  const guest = {id: guestId, name};
+  const home = {teamId, playerIds: [playerId], guestPlayers: [guest], approvedGuestIds: [], goalkeeperId: guestId, goalkeeper: {kind: "guest", guestPlayerId: guestId}};
+  const lineup = db.doc(`matchLineups/${matchId}`), request = db.doc(`lineupRequests/${matchId}__${teamId}`);
+  await Promise.all([
+    db.doc("admins/demo-admin").set({active: true}),
+    db.doc(`matches/${matchId}`).set({seasonId, homeTeamId: teamId, awayTeamId: "away"}),
+    db.doc(`players/${playerId}`).set({}),
+    db.doc(`seasonPlayers/i11_${tag}`).set({seasonId, teamId, playerId, status: "active"}),
+    lineup.set({matchId, seasonId, home, away: {playerIds: [otherId]}}), request.set(home),
+  ]);
+  const base = {matchId, seasonId, teamId, side: "home", guestId, expectedGuestName: name};
+  const epoch = (await shadow.readShadowRevision(db))!;
+  const check = async (delta: number) => {
+    expect(await shadow.readShadowRevision(db)).toBe(epoch + delta);
+    const audits = await db.collection("lineupAdminEdits").where("matchId", "==", matchId).get();
+    expect(audits.size).toBe(delta);
+    for (const doc of [(await lineup.get()), (await request.get()), ...audits.docs]) {
+      const row = await db.collection(shadow.SHADOW_ROWS).doc(shadow.shadowRowId(doc.ref.path)).get();
+      expect(row.updateTime?.isEqual(doc.updateTime!)).toBe(true);
+    }
+    expect((await shadow.lookupShadowReferences(db, playerId)).paths).toContain(lineup.path);
+    expect((await shadow.lookupShadowReferences(db, otherId)).paths).toContain(lineup.path);
+  };
+  const approve = {...base, action: "approve_guest"};
+  const rename = {...base, action: "rename_guest", lastName: "Rossi", firstName: "Mario"};
+  const remove = {...base, action: "delete_guest", expectedGuestName: "Rossi Mario"};
+  const save = {matchId, seasonId, teamId, side: "home", playerIds: [playerId], expectedPlayerIds: [playerId], goalkeeperId: playerId, expectedGoalkeeperId: null};
+  const lock = db.doc("playerMergeLocks/global");
+  await lock.set({active: true});
+  try {
+    for (const input of [approve, rename, remove, save]) expect((await call(post, input)).status).toBe(409);
+    expect(await shadow.readShadowRevision(db)).toBe(epoch);
+    expect((await lineup.get()).get("home")).toEqual(home);
+    expect((await request.get()).data()).toEqual(home);
+    expect((await db.collection("lineupAdminEdits").where("matchId", "==", matchId).get()).empty).toBe(true);
+  } finally { await lock.delete(); }
+  for (const [i, input] of [approve, rename, remove, save].entries()) {
+    const result = await call(post, input);
+    expect(result.status, JSON.stringify(result.data)).toBe(200);
+    await check(i + 1);
+    if (i === 0) {
+      expect((await call(post, approve)).status).toBe(200);
+      await check(1);
+    }
+    if (i === 2) {
+      expect((await lineup.get()).get("home.goalkeeper")).toBeNull();
+      expect((await request.get()).get("guestPlayers")).toEqual([]);
+      expect((await shadow.lookupShadowReferences(db, guestId)).paths).not.toContain(lineup.path);
+    }
+  }
+  expect((await lineup.get()).get("home.goalkeeperId")).toBe(playerId);
+  expect((await request.get()).get("goalkeeperId")).toBe(playerId);
+}, 180000);

@@ -261,6 +261,8 @@ async function registerLineupGuest(body: Record<string, unknown>, adminUid: stri
     if (sameName.some((doc, index) => privateProfiles[index].get("birthYear") == null))
       throw new Error("Esiste un omonimo senza anno di nascita: verificare manualmente prima dell'iscrizione.");
     const playerId = exact[0]?.id ?? freshPlayerRef.id;
+    if ((await tx.get(adminDb.doc(`playerMergeTombstones/${playerId}`))).exists)
+      throw new Error(PLAYER_MERGE_MISSING);
     const identityHash = createHash("sha256")
       .update(JSON.stringify([competitionId, normalizedIdentityPart(first), normalizedIdentityPart(last), year]))
       .digest("hex");

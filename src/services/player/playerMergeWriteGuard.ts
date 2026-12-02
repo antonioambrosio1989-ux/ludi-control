@@ -13,4 +13,6 @@ export async function assertExistingRosterPlayers(db: Firestore, tx: Transaction
   if (refs.length === 0) return;
   const profiles = await tx.getAll(...refs);
   if (profiles.some(profile => !profile.exists)) throw new Error(PLAYER_MERGE_MISSING);
+  const tombstones = await tx.getAll(...refs.map(ref => db.doc(`playerMergeTombstones/${ref.id}`)));
+  if (tombstones.some(tombstone => tombstone.exists)) throw new Error(PLAYER_MERGE_MISSING);
 }

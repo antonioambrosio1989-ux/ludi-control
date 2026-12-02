@@ -427,3 +427,80 @@ it("I11 lineup admin API: all four operations index exact post-images and respec
   expect((await lineup.get()).get("home.goalkeeperId")).toBe(playerId);
   expect((await request.get()).get("goalkeeperId")).toBe(playerId);
 }, 180000);
+
+
+it("P2C roster routes reject tombstoned profiles without partial writes", async () => {
+  const registry = (await import("@/app/api/admin/season-roster-registry/route")).POST;
+  const membership = (await import("@/app/api/admin/roster-membership/route")).POST;
+  const tag = randomUUID(), seasonId = `p2c_${tag}`, teamId = `team_${tag}`;
+  const playerId = `player_${tag}`, other = `other_${tag}`;
+  const tombstone = db.doc(`playerMergeTombstones/${playerId}`);
+  await Promise.all([
+    db.doc("admins/demo-admin").set({active: true}),
+    db.doc(`seasons/${seasonId}`).set({status: "draft", competitionId: `demo_${tag}`}),
+    db.doc(`seasons/${seasonId}/teamEntries/${teamId}`).set({status: "active", teamId}),
+    db.doc(`players/${playerId}`).set({competitionId: `demo_${tag}`}),
+    db.doc(`players/${other}`).set({competitionId: `demo_${tag}`}),
+    tombstone.set({targetPlayerId: other}),
+  ]);
+  const input = {seasonId, playerId, teamId, role: "Portiere"};
+  const epoch = await shadow.readShadowRevision(db);
+  expect((await call(registry, {action: "create", input})).status).toBe(409);
+  expect((await call(registry, {action: "createMany", inputs: [{...input, playerId: other}, input]})).status).toBe(409);
+  expect((await db.collection("seasonPlayers").where("seasonId", "==", seasonId).get()).empty).toBe(true);
+  for (const id of [playerId, other]) expect((await db.doc(`seasonPlayerKeys/${registryKey(seasonId, id)}`).get()).exists).toBe(false);
+  expect(await shadow.readShadowRevision(db)).toBe(epoch);
+  await tombstone.delete();
+  const created = await call(registry, {action: "create", input});
+  expect(created.status, JSON.stringify(created.data)).toBe(200);
+  const seasonPlayerId = created.data.seasonPlayerId;
+  const ref = db.doc(`seasonPlayers/${seasonPlayerId}`);
+  const release = {action: "release", seasonPlayerId, expectedPlayerId: playerId};
+  const restore = {action: "restore", seasonPlayerId, expectedPlayerId: playerId, teamId, role: "Portiere"};
+  await tombstone.set({targetPlayerId: other});
+  const before = await ref.get(), revision = await shadow.readShadowRevision(db);
+  expect((await call(membership, release)).status).toBe(409);
+  expect((await ref.get()).updateTime?.isEqual(before.updateTime!)).toBe(true);
+  expect(await shadow.readShadowRevision(db)).toBe(revision);
+  await tombstone.delete();
+  expect((await call(membership, release)).status).toBe(200);
+  await tombstone.set({targetPlayerId: other});
+  const inactive = await ref.get(), inactiveRevision = await shadow.readShadowRevision(db);
+  expect((await call(membership, restore)).status).toBe(409);
+  expect((await ref.get()).updateTime?.isEqual(inactive.updateTime!)).toBe(true);
+  expect(await shadow.readShadowRevision(db)).toBe(inactiveRevision);
+  await tombstone.delete();
+  expect((await call(membership, restore)).status).toBe(200);
+}, 180000);
+
+it("P2C guest registration rejects a tombstoned exact identity", async () => {
+  const post = (await import("@/app/api/admin/season-roster-registry/route")).POST;
+  const tag = randomUUID(), seasonId = `p2cg_${tag}`, teamId = `team_${tag}`, matchId = `match_${tag}`, guestId = `guest_${tag}`, playerId = `player_${tag}`;
+  const name = `Demo Guest${tag}`, competitionId = `demo_${tag}`;
+  const guest = {id: guestId, name, firstName: "Demo", lastName: `Guest${tag}`, birthYear: 1990, role: "Portiere"};
+  const side = {teamId, playerIds: [], guestPlayers: [guest], approvedGuestIds: [guestId], goalkeeperId: guestId, goalkeeper: {kind: "guest", guestPlayerId: guestId}};
+  const lineup = db.doc(`matchLineups/${matchId}`), request = db.doc(`lineupRequests/${matchId}__${teamId}`);
+  const tombstone = db.doc(`playerMergeTombstones/${playerId}`);
+  await Promise.all([
+    db.doc("admins/demo-admin").set({active: true}),
+    db.doc(`seasons/${seasonId}`).set({status: "draft", competitionId}),
+    db.doc(`seasons/${seasonId}/teamEntries/${teamId}`).set({status: "active", teamId}),
+    db.doc(`matches/${matchId}`).set({seasonId, homeTeamId: teamId, awayTeamId: "away"}),
+    db.doc(`players/${playerId}`).set({competitionId, firstName: guest.firstName, lastName: guest.lastName}),
+    db.doc(`playerPrivateProfiles/${playerId}`).set({birthYear: 1990}),
+    tombstone.set({targetPlayerId: `other_${tag}`}), lineup.set({home: side}), request.set(side),
+  ]);
+  const before = await lineup.get(), requestBefore = await request.get(), epoch = await shadow.readShadowRevision(db);
+  const input = {action: "register_lineup_guest", matchId, seasonId, teamId, side: "home", guestId, expectedGuestName: name};
+  const rejected = await call(post, input);
+  expect(rejected.status, JSON.stringify(rejected.data)).toBe(409);
+  expect((await lineup.get()).updateTime?.isEqual(before.updateTime!)).toBe(true);
+  expect((await request.get()).updateTime?.isEqual(requestBefore.updateTime!)).toBe(true);
+  expect((await db.collection("seasonPlayers").where("seasonId", "==", seasonId).get()).empty).toBe(true);
+  expect((await db.doc(`seasonPlayerKeys/${registryKey(seasonId, playerId)}`).get()).exists).toBe(false);
+  expect(await shadow.readShadowRevision(db)).toBe(epoch);
+  await tombstone.delete();
+  const valid = await call(post, input);
+  expect(valid.status, JSON.stringify(valid.data)).toBe(200);
+  expect(valid.data.playerId).toBe(playerId);
+}, 180000);

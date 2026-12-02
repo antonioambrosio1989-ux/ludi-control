@@ -173,3 +173,48 @@ it("I6 real report API: drafts, publication, history, MVP photo and candidate pa
   expect((await shadow.lookupShadowReferences(db, collision)).paths).not.toContain(path);
   expect((await shadow.lookupShadowReferences(db, "abc")).paths).toContain(path);
 }, 180000);
+
+
+it("I7 actual Hall of Champions API: create, update, delete and archive restore", async () => {
+  const post = (await import("@/app/api/admin/hall-of-champions/route")).POST;
+  const {HISTORICAL_ARCHIVE_LOCK_PATH} = await import("@/src/services/season/historicalArchiveLock");
+  const tag = randomUUID(), first = `champ_${tag}`, second = `runner_${tag}`;
+  const data = {seasonName: "2026-27", competitionName: "Demo", championTeamName: "Home", runnerUpTeamName: "Away", championScore: 2, runnerUpScore: 1, roster: [{playerId: first}], finalGoals: []};
+  const epoch = (await shadow.readShadowRevision(db))!;
+  const created = await call(post, {action: "create", data});
+  expect(created.status, JSON.stringify(created.data)).toBe(200);
+  const id = created.data.id, path = `hallOfChampions/${id}`;
+  const row = db.collection(shadow.SHADOW_ROWS).doc(shadow.shadowRowId(path));
+  expect(await shadow.readShadowRevision(db)).toBe(epoch + 1);
+  expect((await shadow.lookupShadowReferences(db, first)).paths).toContain(path);
+  const changed = await call(post, {action: "update", id, data: {...data, roster: [{playerId: second}]}});
+  expect(changed.status, JSON.stringify(changed.data)).toBe(200);
+  expect(await shadow.readShadowRevision(db)).toBe(epoch + 2);
+  expect((await shadow.lookupShadowReferences(db, first)).paths).not.toContain(path);
+  expect((await shadow.lookupShadowReferences(db, second)).paths).toContain(path);
+  expect((await row.get()).updateTime?.isEqual((await db.doc(path).get()).updateTime!)).toBe(true);
+  const deleted = await call(post, {action: "delete", id});
+  expect(deleted.status, JSON.stringify(deleted.data)).toBe(200);
+  expect(await shadow.readShadowRevision(db)).toBe(epoch + 3);
+  expect((await row.get()).exists).toBe(false);
+  expect((await db.doc(path).get()).exists).toBe(false);
+  const token = randomUUID();
+  const lock = db.doc(HISTORICAL_ARCHIVE_LOCK_PATH);
+  await lock.set({token, uid: "demo-admin"});
+  try {
+    const denied = await call(post, {action: "archive-restore", id, data, archiveToken: "wrong"});
+    expect(denied.status).toBe(409);
+    expect(await shadow.readShadowRevision(db)).toBe(epoch + 3);
+    const restored = await call(post, {action: "archive-restore", id, data, archiveToken: token});
+    expect(restored.status, JSON.stringify(restored.data)).toBe(200);
+    expect((await shadow.lookupShadowReferences(db, first)).paths).toContain(path);
+    const updated = await call(post, {action: "archive-update", id, data: {seasonName: "2027-28"}, archiveToken: token});
+    expect(updated.status, JSON.stringify(updated.data)).toBe(200);
+    expect((await shadow.lookupShadowReferences(db, first)).paths).toContain(path);
+    const removed = await call(post, {action: "archive-delete", id, archiveToken: token});
+    expect(removed.status, JSON.stringify(removed.data)).toBe(200);
+    expect(await shadow.readShadowRevision(db)).toBe(epoch + 6);
+    expect((await row.get()).exists).toBe(false);
+    expect((await db.doc(path).get()).exists).toBe(false);
+  } finally { await lock.delete(); }
+}, 180000);

@@ -6,6 +6,7 @@ import { requireAdminApi } from "@/src/lib/requireAdminApi";
 import { assertPlayerMergeUnlocked } from "@/src/services/player/playerMergeWriteGuard";
 import { HISTORICAL_ARCHIVE_LOCK_PATH } from "@/src/services/season/historicalArchiveLock";
 import { assertChampionsReferencesAvailable, decodeChampionsWrite } from "@/src/services/awards/HallOfChampionsPlayerMergeGuard";
+import { prepareShadowIndex, stageShadowIndex } from "@/src/services/player/playerMergeShadowIndex";
 import { isRecord } from "@/src/services/awards/HallOfChampionsWire";
 
 export const runtime = "nodejs";
@@ -42,7 +43,11 @@ export async function POST(request: NextRequest) {
       const before = await tx.get(ref);
       if (removing) {
         if (!before.exists && action === "delete") throw new Error("CHAMPIONS_NOT_FOUND");
-        if (before.exists) tx.delete(ref);
+        if (before.exists) {
+          const shadow = await prepareShadowIndex(adminDb, tx);
+          stageShadowIndex(adminDb, tx, shadow, [{path: ref.path, after: null}]);
+          tx.delete(ref);
+        }
         return;
       }
       if (!data) throw new Error("INVALID_CHAMPIONS");
@@ -50,9 +55,13 @@ export async function POST(request: NextRequest) {
       if (creating && before.exists) throw new Error("CHAMPIONS_EXISTS");
       if (!creating && !before.exists) throw new Error("CHAMPIONS_NOT_FOUND");
       await assertChampionsReferencesAvailable(adminDb, tx, creating ? data : { ...before.data(), ...data });
-      if (action === "archive-restore") tx.create(ref, data); // exact snapshot, including timestamps
-      else if (action === "create") tx.create(ref, { ...data, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
-      else tx.update(ref, { ...data, updatedAt: FieldValue.serverTimestamp() });
+      const payload = action === "archive-restore" ? data : action === "create"
+        ? { ...data, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }
+        : { ...data, updatedAt: FieldValue.serverTimestamp() };
+      const shadow = await prepareShadowIndex(adminDb, tx);
+      stageShadowIndex(adminDb, tx, shadow, [{path: ref.path, after: creating ? payload : {...before.data(), ...payload}}]);
+      if (creating) tx.create(ref, payload);
+      else tx.update(ref, payload);
     });
     return reply({ ok: true, id: ref.id });
   } catch (error) {

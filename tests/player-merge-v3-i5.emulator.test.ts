@@ -504,3 +504,57 @@ it("P2C guest registration rejects a tombstoned exact identity", async () => {
   expect(valid.status, JSON.stringify(valid.data)).toBe(200);
   expect(valid.data.playerId).toBe(playerId);
 }, 180000);
+
+
+it("P2D lineup save rejects a tombstoned guest goalkeeper atomically", async () => {
+  const post = (await import("@/app/api/admin/lineups/route")).POST;
+  const tag = randomUUID(), seasonId = `p2d_${tag}`, matchId = `match_${tag}`, teamId = `team_${tag}`;
+  const playerId = `player_${tag}`, guestId = `guest_${tag}`;
+  const home = {teamId, playerIds: [playerId], guestPlayers: [{id: guestId, name: "Demo Keeper"}], approvedGuestIds: [guestId]};
+  const lineup = db.doc(`matchLineups/${matchId}`), request = db.doc(`lineupRequests/${matchId}__${teamId}`);
+  const marker = db.doc(`playerMergeTombstones/${guestId}`);
+  await Promise.all([
+    db.doc("admins/demo-admin").set({active: true}),
+    db.doc(`matches/${matchId}`).set({seasonId, homeTeamId: teamId, awayTeamId: "away"}),
+    db.doc(`players/${playerId}`).set({}),
+    db.doc(`seasonPlayers/p2d_${tag}`).set({seasonId, teamId, playerId, status: "active"}),
+    lineup.set({matchId, seasonId, home}), request.set(home), marker.set({targetPlayerId: playerId}),
+  ]);
+  const body = {matchId, seasonId, teamId, side: "home", playerIds: [playerId], expectedPlayerIds: [playerId], goalkeeperId: guestId, expectedGoalkeeperId: null};
+  const epoch = (await shadow.readShadowRevision(db))!;
+  expect((await call(post, body)).status).toBe(409);
+  expect((await lineup.get()).get("home")).toEqual(home);
+  expect((await request.get()).data()).toEqual(home);
+  expect((await db.collection("lineupAdminEdits").where("matchId", "==", matchId).get()).empty).toBe(true);
+  expect(await shadow.readShadowRevision(db)).toBe(epoch);
+  await marker.delete();
+  const allowed = await call(post, body);
+  expect(allowed.status, JSON.stringify(allowed.data)).toBe(200);
+  expect((await lineup.get()).get("home.goalkeeperId")).toBe(guestId);
+  expect(await shadow.readShadowRevision(db)).toBe(epoch + 1);
+}, 180000);
+
+it("P2D regular and final reports reject tombstoned references in drafts and publication", async () => {
+  const post = (await import("@/app/api/admin/match-report/route")).POST;
+  const tag = randomUUID(), seasonId = `p2d_${tag}`, matchId = `match_${tag}`, playerId = `player_${tag}`;
+  const identity = {seasonId, homeTeamId: "home", awayTeamId: "away"};
+  await db.doc(`seasons/${seasonId}`).set({status: "active"});
+  await db.doc(`playerMergeTombstones/${playerId}`).set({targetPlayerId: `target_${tag}`});
+  const report = {matchId, status: "played", homeScore: 1, awayScore: 0, homePresentPlayerIds: [playerId], awayPresentPlayerIds: [], performances: {}, goals: [], mvpPlayerId: playerId};
+  for (const phase of ["regular", "final"] as const) {
+    const match = db.doc(`${phase === "regular" ? "matches" : "finalStageMatches"}/${matchId}`);
+    const path = `${phase === "regular" ? "matchReports" : "finalStageMatchReports"}/${matchId}`;
+    await match.set({...identity, status: "finished"});
+    const before = (await match.get()).data();
+    const epoch = await shadow.readShadowRevision(db);
+    for (const action of ["draft", "publish"]) {
+      const denied = await call(post, {phase, matchId, report, expectedMatch: identity, expectedVersion: 1, action});
+      expect(denied.status, JSON.stringify(denied.data)).toBe(409);
+      expect((await db.doc(path).get()).exists).toBe(false);
+      expect((await db.doc(`${path}/versions/1`).get()).exists).toBe(false);
+      expect((await db.doc(`matchPublicationJobs/${phase}_${matchId}`).get()).exists).toBe(false);
+      expect((await match.get()).data()).toEqual(before);
+      expect(await shadow.readShadowRevision(db)).toBe(epoch);
+    }
+  }
+}, 180000);

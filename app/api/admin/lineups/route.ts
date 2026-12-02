@@ -317,9 +317,6 @@ export async function POST(request: NextRequest) {
       if (!(playerIds as string[]).every((id) => active.has(id)))
         throw new Error("Uno o più giocatori non appartengono alla rosa attiva.");
       await assertExistingRosterPlayers(adminDb, tx, playerIds as string[]);
-      const tombstones = [...new Set(playerIds as string[])].map(id => adminDb.doc(`playerMergeTombstones/${id}`));
-      if (tombstones.length && (await tx.getAll(...tombstones)).some(doc => doc.exists))
-        throw new Error(PLAYER_MERGE_MISSING);
       const oldGuests = Array.isArray(old.guestPlayers) ? old.guestPlayers.map(asRecord) : [];
       let guests = oldGuests;
       let selectedGoalkeeper = typeof goalkeeperId === "string" ? goalkeeperId : "";
@@ -339,6 +336,13 @@ export async function POST(request: NextRequest) {
       if (oldGoalkeeper && !(playerIds as string[]).includes(oldGoalkeeper) &&
         !guests.some((g) => g.id === oldGoalkeeper) && !selectedGoalkeeper)
         throw new Error("Hai rimosso il portiere: indica chi giocherà in porta.");
+      // Roster IDs are already checked by the shared P2C guard. Guest keepers
+      // may have no profile, but must never reuse a tombstoned identity.
+      if (selectedGoalkeeper && !(playerIds as string[]).includes(selectedGoalkeeper)) {
+        if (!validId(selectedGoalkeeper) ||
+            (await tx.get(adminDb.doc(`playerMergeTombstones/${selectedGoalkeeper}`))).exists)
+          throw new Error(PLAYER_MERGE_MISSING);
+      }
       const status = (playerIds as string[]).length + guests.length >= 5 ? "published" : "needs_review";
       const writes = lineupWrites(tx, new Map([[lineupRef.path, lineupSnap.data()], [requestRef.path, requestSnap.data()]]));
       const changedAt = FieldValue.serverTimestamp();

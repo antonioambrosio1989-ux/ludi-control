@@ -39,6 +39,13 @@ export const confirmChampionshipTransfer=onCall({region:"europe-west1",maxInstan
   const [competition,from,to,registry]=await Promise.all([tx.get(competitionRef),tx.get(fromRef),tx.get(toRef),tx.get(registryRef)]);
   if(!competition.exists || !from.exists || !to.exists || from.get("status")!=="active" || to.get("status")!=="active") throw new HttpsError("failed-precondition","Competizione o squadre non attive.");
   if(!registry.exists || registry.get("seasonId")!==seasonId || registry.get("playerId")!==playerId || registry.get("seasonPlayerId")!==seasonPlayerId) throw new HttpsError("failed-precondition","Registro seasonPlayerKeys incoerente.");
+  // P2B: read both documents in the same transaction, including absent markers.
+  const [profile,tombstone]=await Promise.all([
+   tx.get(db.collection("players").doc(playerId)),
+   tx.get(db.collection("playerMergeTombstones").doc(playerId))
+  ]);
+  if(tombstone.exists) throw new HttpsError("failed-precondition","PLAYER_MERGE_STALE_PLAYER");
+  if(!profile.exists) throw new HttpsError("failed-precondition","PLAYER_MERGE_MISSING");
   const rawHistory=roster.get("transferHistory")??[];
   if(!Array.isArray(rawHistory)) throw new HttpsError("failed-precondition","Storico non valido.");
   const initialTeamId=id(roster.get("initialTeamId")??fromTeamId,"initialTeamId");let current=initialTeamId;

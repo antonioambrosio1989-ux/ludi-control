@@ -12,12 +12,13 @@ const today=romeToday(), seasonId='p2a-season', playerId='p2a-player', seasonPla
 const lock=db.doc('playerMergeLocks/global'), roster=db.doc(`seasonPlayers/${seasonPlayerId}`), transfers=db.collection('seasonTransfers');
 const request={auth:{uid,token:{}},data:{seasonId,seasonPlayerId,toTeamId,effectiveDate:today}};
 test.after(async()=>{await db.terminate();await deleteApp(app);});
-test('P2A actual market callable: lock rejects both writes; unlocked transfer succeeds',async()=>{
+test('P2A/P2B actual market callable: lock, missing profile, tombstone, inconsistent registry; valid transfer succeeds',async()=>{
  const key='sp_'+Buffer.from(JSON.stringify([seasonId,playerId]),'utf8').toString('base64url');
  const batch=db.batch();
  batch.set(db.doc(`admins/${uid}`),{active:true});
  batch.set(db.doc(`seasons/${seasonId}`),{status:'active',format:'double_round_robin',firstReturnMatchweek:12,marketWindow:{startDate:today,endDate:today},competitionId:'p2a-competition',startYear:Number(today.slice(0,4))-1});
  batch.set(roster,{seasonId,playerId,teamId:fromTeamId,status:'active',transferHistory:[]});
+ batch.set(db.doc(`players/${playerId}`),{name:'P2 test player'});
  batch.set(db.doc('competitions/p2a-competition'),{});
  for(const team of [fromTeamId,toTeamId]) batch.set(db.doc(`seasons/${seasonId}/teamEntries/${team}`),{status:'active'});
  batch.set(db.doc(`seasonPlayerKeys/${key}`),{seasonId,playerId,seasonPlayerId});
@@ -27,6 +28,24 @@ test('P2A actual market callable: lock rejects both writes; unlocked transfer su
  assert.deepEqual((await roster.get()).data(),before);
  assert.equal((await transfers.where('seasonPlayerId','==',seasonPlayerId).get()).size,0);
  await lock.delete();
+ const profile=db.doc(`players/${playerId}`);
+ const marker=db.doc(`playerMergeTombstones/${playerId}`);
+ const registry=db.doc(`seasonPlayerKeys/${key}`);
+ async function rejectedWithoutWrites(message){
+  await assert.rejects(confirmChampionshipTransfer.run(request),e=>e.code==='failed-precondition' && e.message.includes(message));
+  assert.deepEqual((await roster.get()).data(),before);
+  assert.equal((await transfers.where('seasonPlayerId','==',seasonPlayerId).get()).size,0);
+ }
+ await profile.delete();
+ await rejectedWithoutWrites('PLAYER_MERGE_MISSING');
+ await marker.set({targetPlayerId:'p2b-target'});
+ await rejectedWithoutWrites('PLAYER_MERGE_STALE_PLAYER');
+ await profile.set({name:'P2 test player'});
+ await rejectedWithoutWrites('PLAYER_MERGE_STALE_PLAYER');
+ await marker.delete();
+ await registry.update({seasonPlayerId:'wrong-roster'});
+ await rejectedWithoutWrites('Registro seasonPlayerKeys incoerente');
+ await registry.update({seasonPlayerId:seasonPlayerId});
  const result=await confirmChampionshipTransfer.run(request);
  assert.equal(result.saved,true); assert.equal((await roster.get()).get('teamId'),toTeamId);
  assert.equal((await transfers.doc(result.transferId).get()).get('playerId'),playerId);

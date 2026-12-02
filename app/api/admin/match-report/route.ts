@@ -5,6 +5,7 @@ import { adminDb } from "@/src/lib/firebaseAdmin";
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
 import { assertPlayerMergeUnlocked } from "@/src/services/player/playerMergeWriteGuard";
 import { assertMatchReportReferencesAvailable } from "@/src/services/match/MatchReportPlayerMergeGuard";
+import { prepareShadowIndex, stageShadowIndex } from "@/src/services/player/playerMergeShadowIndex";
 import type { MatchWizardData } from "@/src/types/MatchWizardData";
 
 export const runtime = "nodejs";
@@ -118,7 +119,10 @@ export async function POST(request: NextRequest) {
             Number(existing.version ?? 0) !== expectedVersion || existing.data?.mvpPhotoUrl) throw new Error("STALE_MVP");
         if (!record(existing.data)) throw new Error("STALE_MVP");
         await assertMatchReportReferencesAvailable(adminDb, tx, existing.data);
-        tx.update(reportRef, { "data.mvpPhotoUrl": photoUrl, updatedAt: FieldValue.serverTimestamp() });
+        const updatedAt = FieldValue.serverTimestamp();
+        const shadow = await prepareShadowIndex(adminDb, tx);
+        stageShadowIndex(adminDb, tx, shadow, [{path: reportRef.path, after: {...existing, data: {...existing.data, mvpPhotoUrl: photoUrl}, updatedAt}}]);
+        tx.update(reportRef, { "data.mvpPhotoUrl": photoUrl, updatedAt });
         return { ok: true, version: Number(expectedVersion) };
       }
 
@@ -134,6 +138,8 @@ export async function POST(request: NextRequest) {
       };
       if (action === "draft") {
         // Updating the top-level 'data' field replaces the entire map, not only its leaves.
+        const shadow = await prepareShadowIndex(adminDb, tx);
+        stageShadowIndex(adminDb, tx, shadow, [{path: reportRef.path, after: {...existing, ...payload}}]);
         if (reportSnap.exists) tx.update(reportRef, payload); else tx.create(reportRef, payload);
         return { ok: true, version: Number(payload.version) };
       }
@@ -151,21 +157,30 @@ export async function POST(request: NextRequest) {
       const versionRef = reportRef.collection("versions").doc(String(version));
       if ((await tx.get(versionRef)).exists) throw new Error("VERSION_EXISTS");
       const jobId = `${phase}_${matchId}`;
-      tx.delete(adminDb.collection("matchReportDrafts").doc(jobId));
-      tx.set(adminDb.collection("matchPublicationJobs").doc(jobId), {
-        phase, matchId, seasonId, version, status: "pending", attempts: 0, error: null, updatedAt: FieldValue.serverTimestamp(),
-      });
-      tx.create(versionRef, { matchId, seasonId, version, data: report, publishedBy: uid, publishedAt: FieldValue.serverTimestamp() });
-      if (reportSnap.exists) tx.update(reportRef, payload); else tx.create(reportRef, payload);
+      const draftRef = adminDb.collection("matchReportDrafts").doc(jobId);
+      const jobRef = adminDb.collection("matchPublicationJobs").doc(jobId);
+      const job = {phase, matchId, seasonId, version, status: "pending", attempts: 0, error: null, updatedAt: FieldValue.serverTimestamp()};
+      const historical = {matchId, seasonId, version, data: report, publishedBy: uid, publishedAt: FieldValue.serverTimestamp()};
       const status = report.status === "postponed" ? "postponed" : report.status === "walkover" ? "walkover" : "played";
-      tx.update(matchRef, {
+      const matchUpdate = {
         status, published: true, updatedAt: FieldValue.serverTimestamp(),
         ...(phase === "final" && status !== "postponed" ? {
           homeScore: report.homeScore, awayScore: report.awayScore,
           extraTimePlayed: report.extraTimePlayed === true,
           homePenalties: report.homePenalties ?? null, awayPenalties: report.awayPenalties ?? null,
         } : {}),
-      });
+      };
+      const shadow = await prepareShadowIndex(adminDb, tx);
+      stageShadowIndex(adminDb, tx, shadow, [
+        {path: draftRef.path, after: null}, {path: jobRef.path, after: job},
+        {path: versionRef.path, after: historical}, {path: reportRef.path, after: {...existing, ...payload}},
+        {path: matchRef.path, after: {...stored, ...matchUpdate}},
+      ]);
+      tx.delete(draftRef);
+      tx.set(jobRef, job);
+      tx.create(versionRef, historical);
+      if (reportSnap.exists) tx.update(reportRef, payload); else tx.create(reportRef, payload);
+      tx.update(matchRef, matchUpdate);
       return { ok: true, version };
     });
     return respond(result);

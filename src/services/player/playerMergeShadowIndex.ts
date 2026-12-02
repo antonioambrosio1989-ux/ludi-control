@@ -7,9 +7,10 @@ import { canApplyMergeInDemo } from "./playerMergeSafety";
 // This namespace must never be initialized in production by this module.
 export const SHADOW_REVISION_PATH = "playerMergeShadowIndexState/global";
 export const SHADOW_ROWS = "playerMergeShadowIndexRows";
-const VERSION = "v3-i5-shadow";
+const VERSION = "v3-i6-shadow";
 const ID = /^[A-Za-z0-9_-]{1,180}$/;
-const MAX_PLAYERS = 2000;
+const MAX_PATH_KEYS = 4096;
+const PATH_PREFIX_LENGTH = 8;
 const MAX_CHANGES = 150; // leaves room for existing backups + writes + audit
 const MAX_HITS = 512;
 const MAX_LOOKUP = 150;
@@ -31,16 +32,16 @@ function validPath(path: string): boolean {
 
 // Match the conservative inventory semantics (exact scalar/map/reference IDs,
 // substring matches in path segments). Do not index personal values themselves.
-// Only identities known to this transaction are included. Unknown identities,
-// uninstrumented writes, and preexisting documents are NOT certified.
-export function collectShadowPlayerKeys(path: string, data: DocumentData, identities: readonly string[]): string[] {
+// Candidate extraction includes ID-shaped values even without a current profile.
+// Uninstrumented writes and preexisting documents are NOT certified.
+function collectKeys(path: string, data: DocumentData, identities?: readonly string[]): string[] {
   requireShadow(validPath(path), "SHADOW_INVALID_PATH");
-  const known = new Set(identities);
-  requireShadow(known.size <= MAX_PLAYERS + 2 && [...known].every(id => ID.test(id)), "SHADOW_INVALID_IDENTITIES");
+  const known = identities === undefined ? null : new Set(identities);
+  requireShadow(known === null || [...known].every(id => ID.test(id)), "SHADOW_INVALID_IDENTITIES");
   const found = new Set<string>();
-  const exact = (value: string) => { if (known.has(value)) found.add(value); };
+  const exact = (value: string) => { if (known ? known.has(value) : ID.test(value)) found.add(value); };
   const parts = path.split("/");
-  for (const id of known) if (parts.some(part => part.includes(id))) found.add(id);
+  if (known) for (const id of known) if (parts.some(part => part.includes(id))) found.add(id);
   const walk = (value: unknown, depth: number): void => {
     requireShadow(depth <= 100, "SHADOW_DEPTH");
     if (typeof value === "string") { exact(value); return; }
@@ -65,6 +66,29 @@ export function collectShadowPlayerKeys(path: string, data: DocumentData, identi
   return [...found].map(identityKey).sort();
 }
 
+export function collectShadowPlayerKeys(path: string, data: DocumentData, identities: readonly string[]): string[] {
+  return collectKeys(path, data, identities);
+}
+
+// Candidate keys do not depend on existing player profiles. Prefixes up to eight
+// ASCII ID characters cover every possible valid ID substring in a path.
+// A prefix hit is only a candidate: lookup verifies the full ID in the source.
+export function collectShadowPathKeys(path: string): string[] {
+  requireShadow(validPath(path), "SHADOW_INVALID_PATH");
+  const keys = new Set<string>();
+  for (const part of path.split("/")) {
+    for (let start = 0; start < part.length; start++) {
+      for (let len = 1; len <= PATH_PREFIX_LENGTH && start + len <= part.length; len++) {
+        const candidate = part.slice(start, start + len);
+        if (!ID.test(candidate)) break;
+        keys.add(hash("path-prefix", candidate));
+        requireShadow(keys.size <= MAX_PATH_KEYS, "SHADOW_PATH_KEY_LIMIT");
+      }
+    }
+  }
+  return [...keys].sort();
+}
+
 export async function readShadowRevision(db: Firestore, tx?: Transaction): Promise<number | null> {
   if (!shadowIndexEnabled(db)) return null;
   const ref = db.doc(SHADOW_REVISION_PATH);
@@ -77,7 +101,7 @@ export async function readShadowRevision(db: Firestore, tx?: Transaction): Promi
   return epoch;
 }
 
-type ShadowContext = { epoch: number; identities: string[] };
+type ShadowContext = { epoch: number };
 type ShadowChange = { path: string; after: DocumentData | null };
 
 // Must run BEFORE any writes on the transaction. An expected epoch binds the
@@ -86,11 +110,8 @@ export async function prepareShadowIndex(db: Firestore, tx: Transaction, expecte
   const epoch = await readShadowRevision(db, tx);
   if (expected !== undefined && expected !== epoch) throw new Error("SHADOW_STALE_PREVIEW");
   if (epoch === null) return null;
-  const players = await tx.get(db.collection("players").limit(MAX_PLAYERS + 1));
-  requireShadow(players.size <= MAX_PLAYERS, "SHADOW_PLAYER_LIMIT");
-  const identities = [...new Set([...players.docs.map(doc => doc.id).filter(id => ID.test(id)), ...extraIds])].sort();
-  requireShadow(identities.length <= MAX_PLAYERS + 2 && identities.every(id => ID.test(id)), "SHADOW_INVALID_IDENTITIES");
-  return { epoch, identities };
+  requireShadow(extraIds.every(id => ID.test(id)), "SHADOW_INVALID_IDENTITIES");
+  return { epoch };
 }
 
 // All index writes are staged on the SAME Firestore transaction as the real
@@ -107,7 +128,8 @@ export function stageShadowIndex(db: Firestore, tx: Transaction, context: Shadow
       data: change.after === null ? null : {
         version: VERSION, coverage: "partial", authorization: false, epoch,
         documentPath: change.path,
-        playerKeys: collectShadowPlayerKeys(change.path, change.after, context.identities),
+        playerKeys: collectKeys(change.path, change.after),
+        pathKeys: collectShadowPathKeys(change.path),
         indexedAt: FieldValue.serverTimestamp(),
       },
     };
@@ -127,19 +149,25 @@ export async function lookupShadowReferences(db: Firestore, playerId: string) {
   return db.runTransaction(async tx => {
     const epoch = await readShadowRevision(db, tx);
     const key = identityKey(playerId);
-    const rows = await tx.get(db.collection(SHADOW_ROWS).where("playerKeys", "array-contains", key).limit(MAX_LOOKUP + 1));
+    const prefix = hash("path-prefix", playerId.slice(0, PATH_PREFIX_LENGTH));
+    const collection = db.collection(SHADOW_ROWS);
+    const [exactRows, pathRows] = await Promise.all([
+      tx.get(collection.where("playerKeys", "array-contains", key).limit(MAX_LOOKUP + 1)),
+      tx.get(collection.where("pathKeys", "array-contains", prefix).limit(MAX_LOOKUP + 1)),
+    ]);
+    const rows = new Map([...exactRows.docs, ...pathRows.docs].map(row => [row.id, row]));
     requireShadow(rows.size <= MAX_LOOKUP, "SHADOW_LOOKUP_LIMIT");
     const paths: string[] = [];
-    for (const row of rows.docs) {
+    for (const row of rows.values()) {
       const path: unknown = row.get("documentPath");
       if (typeof path !== "string" || !validPath(path) || row.id !== shadowRowId(path) || row.get("version") !== VERSION ||
           row.get("authorization") !== false || row.get("coverage") !== "partial" ||
           typeof row.get("epoch") !== "number" || !Number.isSafeInteger(row.get("epoch")) || row.get("epoch") < 1 || epoch === null || row.get("epoch") > epoch)
         throw new Error("SHADOW_INDEX_DRIFT");
       const doc = await tx.get(db.doc(path));
-      if (!doc.exists || !doc.updateTime || !row.updateTime || !doc.updateTime.isEqual(row.updateTime) ||
-          !collectShadowPlayerKeys(path, doc.data()!, [playerId]).includes(key)) throw new Error("SHADOW_INDEX_DRIFT");
-      paths.push(path);
+      if (!doc.exists || !doc.updateTime || !row.updateTime || !doc.updateTime.isEqual(row.updateTime)) throw new Error("SHADOW_INDEX_DRIFT");
+      if (collectShadowPlayerKeys(path, doc.data()!, [playerId]).includes(key)) paths.push(path);
+      else if ((row.get("playerKeys") as unknown[])?.includes(key)) throw new Error("SHADOW_INDEX_DRIFT");
     }
     return {epoch, paths: paths.sort(), coverage: "partial" as const, authorization: false as const};
   });

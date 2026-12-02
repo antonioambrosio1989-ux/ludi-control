@@ -50,12 +50,39 @@ describe("V3-I5 shadow reference extraction and safety gate", () => {
   });
   it("rejects invalid shadow state and non-loopback demo", async () => {
     enableDemo();
-    const values: Record<string, unknown> = {version: "v3-i5-shadow", coverage: "partial", authorization: true, epoch: 1};
+    const values: Record<string, unknown> = {version: "v3-i6-shadow", coverage: "partial", authorization: true, epoch: 1};
     const db = {projectId: "demo-ludi-player-merge-v3", doc: () => ({get: async () => ({exists: true, get: (name: string) => values[name]})})} as unknown as Firestore;
     expect(shadowIndexEnabled(db)).toBe(true);
     await expect(readShadowRevision(db)).rejects.toThrow("SHADOW_REVISION_INVALID");
     vi.stubEnv("FIRESTORE_EMULATOR_HOST", "remote.example:8188");
     expect(shadowIndexEnabled(db)).toBe(false);
     expect(await readShadowRevision(db)).toBeNull();
+  });
+});
+
+describe("V3-I6 candidate indexing", () => {
+  it("prepares without reading players or any collection", async () => {
+    enableDemo();
+    const collection = vi.fn(() => { throw new Error("unexpected collection read"); });
+    const db = {projectId: "demo-ludi-player-merge-v3", doc: vi.fn(() => ({})), collection} as unknown as Firestore;
+    const get = vi.fn(async () => ({exists: false}));
+    const tx = {get} as unknown as Transaction;
+    expect(await prepareShadowIndex(db, tx, 0, ["new_player"])).toEqual({epoch: 0});
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(collection).not.toHaveBeenCalled();
+  });
+  it("indexes candidate scalar and map keys without an existing profile", async () => {
+    enableDemo();
+    const set = vi.fn((_ref: unknown, _value: Record<string, unknown>) => undefined);
+    const db = {projectId: "demo-ludi-player-merge-v3", doc: (path: string) => path,
+      collection: (name: string) => ({doc: (id: string) => `${name}/${id}`})} as unknown as Firestore;
+    const tx = {set} as unknown as Transaction;
+    stageShadowIndex(db, tx, {epoch: 0}, [{path: "records/prefix_abcdefgh_more", after: {unregistered: "new_player", map: {another_player: 1}, note: "two words"}}]);
+    const row = set.mock.calls[0][1];
+    expect(row.playerKeys).toEqual(expect.arrayContaining([key("new_player"), key("another_player")]));
+    expect(row.playerKeys).not.toContain(key("two words"));
+    expect(row.pathKeys).toContain(createHash("sha256").update("path-prefix\0abcdefgh").digest("hex"));
+    expect(row.pathKeys).toContain(createHash("sha256").update("path-prefix\0abc").digest("hex"));
+    expect(row.authorization).toBe(false);
   });
 });

@@ -125,3 +125,51 @@ it("I5 real Firestore transaction: abort after staging rolls back both index and
   expect((await db.collection(shadow.SHADOW_ROWS).doc(shadow.shadowRowId(path)).get()).exists).toBe(false);
   expect(await shadow.readShadowRevision(db)).toBe(before);
 });
+
+it("I6 real report API: drafts, publication, history, MVP photo and candidate path filtering", async () => {
+  const post = (await import("@/app/api/admin/match-report/route")).POST;
+  const tag = randomUUID(), seasonId = `season_${tag}`, matchId = `match_${tag}`, playerId = `unregistered_${tag}`;
+  const identity = {seasonId, homeTeamId: "home", awayTeamId: "away"};
+  await db.doc(`seasons/${seasonId}`).set({status: "active"});
+  const report = {matchId, status: "played", homeScore: 1, awayScore: 0, homePresentPlayerIds: [playerId], awayPresentPlayerIds: [], performances: {}, goals: [], mvpPlayerId: playerId};
+  expect((await db.doc(`players/${playerId}`).get()).exists).toBe(false);
+  for (const phase of ["regular", "final"] as const) {
+    const matchPath = `${phase === "regular" ? "matches" : "finalStageMatches"}/${matchId}`;
+    const reportPath = `${phase === "regular" ? "matchReports" : "finalStageMatchReports"}/${matchId}`;
+    await db.doc(matchPath).set({...identity, status: "finished"});
+    const draftPath = `matchReportDrafts/${phase}_${matchId}`;
+    await db.doc(draftPath).set({playerId});
+    const body = {phase, matchId, report, expectedMatch: identity};
+    const before = (await shadow.readShadowRevision(db))!;
+    const draft = await call(post, {...body, action: "draft"});
+    expect(draft.status, JSON.stringify(draft.data)).toBe(200);
+    expect(await shadow.readShadowRevision(db)).toBe(before + 1);
+    expect((await shadow.lookupShadowReferences(db, playerId)).paths).toContain(reportPath);
+    const published = await call(post, {...body, action: "publish", expectedVersion: 1});
+    expect(published.status, JSON.stringify(published.data)).toBe(200);
+    expect(await shadow.readShadowRevision(db)).toBe(before + 2);
+    expect((await db.doc(draftPath).get()).exists).toBe(false);
+    for (const path of [reportPath, `${reportPath}/versions/1`, matchPath, `matchPublicationJobs/${phase}_${matchId}`]) {
+      const doc = await db.doc(path).get();
+      const row = await db.collection(shadow.SHADOW_ROWS).doc(shadow.shadowRowId(path)).get();
+      expect(row.updateTime?.isEqual(doc.updateTime!)).toBe(true);
+    }
+    expect((await shadow.lookupShadowReferences(db, playerId)).paths).toContain(`${reportPath}/versions/1`);
+    if (phase === "regular") {
+      const photo = await call(post, {...body, action: "mvp-photo", expectedMvpPlayerId: playerId, expectedVersion: 1, photoUrl: "https://example.test/mvp.jpg"});
+      expect(photo.status, JSON.stringify(photo.data)).toBe(200);
+      expect(await shadow.readShadowRevision(db)).toBe(before + 3);
+      expect((await db.doc(reportPath).get()).get("data.mvpPhotoUrl")).toBe("https://example.test/mvp.jpg");
+    }
+  }
+  const embedded = `abcdefghi_${tag}`, collision = `abcdefghZ_${tag}`;
+  const path = `i6Paths/prefix_${embedded}_suffix`;
+  await db.runTransaction(async tx => {
+    const context = await shadow.prepareShadowIndex(db, tx);
+    shadow.stageShadowIndex(db, tx, context, [{path, after: {score: 1}}]);
+    tx.create(db.doc(path), {score: 1});
+  });
+  expect((await shadow.lookupShadowReferences(db, embedded)).paths).toContain(path);
+  expect((await shadow.lookupShadowReferences(db, collision)).paths).not.toContain(path);
+  expect((await shadow.lookupShadowReferences(db, "abc")).paths).toContain(path);
+}, 180000);

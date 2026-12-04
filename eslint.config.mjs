@@ -12,8 +12,15 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "functions/lib/**",
+    ".ludi-backups/**",
+    "ludi-market/lib/**",
     "next-env.d.ts",
   ]),
+  // The market emulator test intentionally uses Node CommonJS.
+  {
+    files: ["ludi-market/tests/playerMergeP2A.emulator.cjs"],
+    rules: { "@typescript-eslint/no-require-imports": "off" },
+  },
 ]);
 
 export default eslintConfig;

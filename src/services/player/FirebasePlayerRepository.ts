@@ -1166,27 +1166,11 @@ if (
     async remove(
       playerId: string,
     ): Promise<void> {
-      const batch =
-        writeBatch(
-          db,
-        );
-
-      batch.delete(
-        doc(
-          db,
-          COLLECTION,
-          playerId,
-        ),
+      if (!playerId.trim()) {
+        throw new Error("Identificativo giocatore non valido.");
+      }
+      throw new Error(
+        "Eliminazione giocatori temporaneamente sospesa per proteggere rose, tabellini e statistiche.",
       );
-
-      batch.delete(
-        doc(
-          db,
-          PRIVATE_COLLECTION,
-          playerId,
-        ),
-      );
-
-      await batch.commit();
     },
   };

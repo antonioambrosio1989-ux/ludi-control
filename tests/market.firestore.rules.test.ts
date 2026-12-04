@@ -19,7 +19,8 @@ function getEmulator() {
   }
   const [host, portString] = value.split(":");
   const port = Number(portString);
-  if (!host || !Number.isInteger(port)) throw new Error("Indirizzo emulator non valido.");
+  if (host !== "127.0.0.1" || !Number.isInteger(port) || port < 1 || port > 65535)
+    throw new Error("Emulatore locale obbligatorio (127.0.0.1).");
   return { host, port };
 }
 
@@ -130,5 +131,50 @@ describe("Mercato - Firestore Security Rules Fase 5C", () => {
 
   it("admin: scrittura diretta seasonPlayerKeys negata", async () => {
     await assertFails(adminDb().doc("seasonPlayerKeys/market-check-key").set({ seasonId: "season-market-test" }));
+  });
+});
+
+
+describe("R4.4D.5B.1 - Player deletion freeze", () => {
+  const publicPath = "players/delete-guard-player";
+  const privatePath = "playerPrivateProfiles/delete-guard-player";
+
+  beforeEach(async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const db = ctx.firestore();
+      await db.doc(publicPath).set({ firstName: "Demo", lastName: "Player" });
+      await db.doc(privatePath).set({ birthYear: 1990 });
+    });
+  });
+
+  it("denies direct admin public deletion", async () => {
+    await assertFails(adminDb().doc(publicPath).delete());
+  });
+
+  it("denies direct admin private deletion", async () => {
+    await assertFails(adminDb().doc(privatePath).delete());
+  });
+
+  it("denies the old atomic deletion batch and preserves both documents", async () => {
+    const db = adminDb();
+    const batch = db.batch();
+    batch.delete(db.doc(publicPath));
+    batch.delete(db.doc(privatePath));
+    await assertFails(batch.commit());
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      const privileged = ctx.firestore();
+      if (!(await privileged.doc(publicPath).get()).exists ||
+          !(await privileged.doc(privatePath).get()).exists) {
+        throw new Error("Deletion batch modified a profile");
+      }
+    });
+  });
+
+  it("preserves admin creation and ordinary profile updates", async () => {
+    const db = adminDb();
+    await assertSucceeds(db.doc("players/delete-guard-new").set({ firstName: "Demo", lastName: "New" }));
+    await assertSucceeds(db.doc("playerPrivateProfiles/delete-guard-new").set({ birthYear: 1991 }));
+    await assertSucceeds(db.doc(publicPath).update({ firstName: "Updated" }));
+    await assertSucceeds(db.doc(privatePath).update({ birthYear: 1992 }));
   });
 });

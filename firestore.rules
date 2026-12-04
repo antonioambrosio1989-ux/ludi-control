@@ -568,7 +568,9 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin()) && playerMergeIdAvailable(documentId);
+      allow create, update: if playerMergeClientWritesUnlocked() && (isAdmin()) && playerMergeIdAvailable(documentId);
+      // R4.4D.5B.1: hard deletion remains disabled until a safe server path exists.
+      allow delete: if false;
     }
 
     /*
@@ -588,7 +590,9 @@ service cloud.firestore {
       allow read:
         if isAdmin();
 
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin()) && playerMergeIdAvailable(documentId);
+      allow create, update: if playerMergeClientWritesUnlocked() && (isAdmin()) && playerMergeIdAvailable(documentId);
+      // R4.4D.5B.1: hard deletion remains disabled until a safe server path exists.
+      allow delete: if false;
     }
 
     /*

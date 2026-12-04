@@ -178,3 +178,28 @@ describe("R4.4D.5B.1 - Player deletion freeze", () => {
     await assertSucceeds(db.doc(privatePath).update({ birthYear: 1992 }));
   });
 });
+
+
+describe("R4.4D.5E - Final stage identity immutability", () => {
+  const entry = "finalStagePlayers/final-stage-demo";
+  beforeEach(async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc(entry).set({
+        playerId: "demo-original", seasonId: "demo-season",
+        teamId: "demo-team", role: "Difensore", shirtNumber: 5,
+      });
+    });
+  });
+
+  it("rejects changing the registered player identity", async () => {
+    await assertFails(adminDb().doc(entry).update({ playerId: "demo-other" }));
+  });
+
+  it("allows ordinary role and shirt number updates", async () => {
+    await assertSucceeds(adminDb().doc(entry).update({ role: "Attaccante", shirtNumber: 9 }));
+  });
+
+  it("rejects removing the registered identity by replacement", async () => {
+    await assertFails(adminDb().doc(entry).set({ teamId: "demo-team", role: "Difensore" }));
+  });
+});

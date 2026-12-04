@@ -1,4 +1,6 @@
 import "server-only";
+import { consumePredictionCredit } from "@/src/server/games/FreePredictionCarnetServer";
+import { resolveCurrentGamesSeasonId } from "@/src/server/games/GamesEntitlementServer";
 
 import { FieldValue, type DocumentData, type QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
@@ -1088,6 +1090,8 @@ async function getPredictionSeasonLeaderboard({
 }
 
 export async function savePredictionTicket(gameId: string, uid: string, selections: PredictionSelection[]) {
+  const gamesSeasonId = await resolveCurrentGamesSeasonId();
+  if (!gamesSeasonId) throw new Error("CARNET_UNAVAILABLE");
   const ticket = await getPredictionTicket(gameId, uid);
 
   if (ticket.selections.length > 0) {
@@ -1145,6 +1149,7 @@ export async function savePredictionTicket(gameId: string, uid: string, selectio
         throw new Error("TICKET_LOCKED");
       }
 
+      await consumePredictionCredit(transaction,gameId,uid,gamesSeasonId);
       transaction.create(
         reference,
         {

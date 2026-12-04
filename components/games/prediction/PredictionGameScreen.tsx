@@ -4,7 +4,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { CheckCircle2, Clock3, Crown, LockKeyhole, Trophy } from "lucide-react";
-import Image from "next/image";
 import AppShell from "@/components/ui/AppShell";
 import { currentRomeDateTimeKey } from "@/src/services/games/prediction/PredictionTime";
 import { useAuth } from "@/src/hooks/useAuth";
@@ -44,6 +43,9 @@ const DEMO_PREDICTION_TICKET: PredictionTicket = {
 
 export default function PredictionGameScreen({ gameId, demoMode = false }: { gameId: string; demoMode?: boolean }) {
   const { user } = useAuth();
+  const [carnet,setCarnet] = useState<{gamesSeasonId:string;remainingCredits:number} | null>(null);
+  const [code,setCode] = useState("");
+  const [redeeming,setRedeeming] = useState(false);
   const [ticket, setTicket] = useState<PredictionTicket | null>(demoMode ? DEMO_PREDICTION_TICKET : null);
   const [selections, setSelections] = useState<Record<string, Partial<PredictionSelection>>>({});
   const [loading, setLoading] = useState(!demoMode);
@@ -56,7 +58,7 @@ export default function PredictionGameScreen({ gameId, demoMode = false }: { gam
       ...init,
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${await user.getIdToken()}`, ...init?.headers },
     });
-    const value = await response.json() as { ticket?: PredictionTicket; error?: string };
+    const value = await response.json() as { ticket?: PredictionTicket; carnet?: {gamesSeasonId:string;remainingCredits:number}; error?: string };
     if (!response.ok) throw new Error(value.error || "Operazione non riuscita.");
     return value;
   }, [gameId, user]);
@@ -67,6 +69,7 @@ export default function PredictionGameScreen({ gameId, demoMode = false }: { gam
     setError(null);
     try {
       const value = await request();
+      if (value.carnet) setCarnet(value.carnet);
       if (value.ticket) {
         setTicket(value.ticket);
         setSelections(Object.fromEntries(value.ticket.selections.map((selection) => [selection.matchId, selection])));
@@ -152,8 +155,19 @@ export default function PredictionGameScreen({ gameId, demoMode = false }: { gam
     setSelections((current) => ({ ...current, [matchId]: { ...current[matchId], matchId, goalBand: value } }));
   }
 
+  async function redeemCarnet() {
+    if (!user || !carnet || redeeming || !code.trim()) return;
+    setRedeeming(true); setError(null);
+    try {
+      const response = await fetch("/api/games/redeem-code",{method:"POST",headers:{"Content-Type":"application/json",Authorization:`Bearer ${await user.getIdToken()}`},body:JSON.stringify({gameId,gamesSeasonId:carnet.gamesSeasonId,code})});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "Riscatto non disponibile.");
+      setCode(""); await load(true);
+    } catch (e) {setError(e instanceof Error ? e.message : "Riscatto non disponibile.");}
+    finally {setRedeeming(false);}
+  }
   async function submit() {
-    if (!ticket || !complete || effectiveLocked || submitting) return;
+    if (!ticket || !complete || effectiveLocked || submitting || (!demoMode && (!carnet || carnet.remainingCredits <= 0))) return;
     if (!window.confirm("Confermi l’invio? Dopo la conferma la schedina non potrà più essere modificata.")) return;
     setSubmitting(true); setError(null);
     try {
@@ -187,6 +201,15 @@ export default function PredictionGameScreen({ gameId, demoMode = false }: { gam
     </Message>
      : error && !ticket ? 
     <Message error>{error}</Message> : ticket ? <>
+    {!demoMode && carnet ? <section className="mt-4 rounded-[18px] bg-[#06142E] p-4 text-white">
+      <p className="text-[10px] font-black uppercase text-white/60">Giocate residue · pronostici gratuiti</p>
+      <p className="text-2xl font-black">{carnet.remainingCredits}</p>
+      {carnet.remainingCredits === 0 ? <form className="mt-3" onSubmit={e=>{e.preventDefault();void redeemCarnet();}}>
+        <label htmlFor="prediction-free-code" className="text-xs font-bold">Codice gratuito</label>
+        <input id="prediction-free-code" className="mt-1 w-full rounded-lg bg-white p-3 text-[#06142E] uppercase" value={code} onChange={e=>setCode(e.target.value.toUpperCase())} maxLength={128} autoComplete="off" />
+        <button type="submit" disabled={redeeming || !code.trim()} className="mt-2 w-full rounded-lg bg-[#0B5FFF] p-3 font-black disabled:opacity-50">RISCATTA CODICE</button>
+      </form> : null}
+    </section> : null}
     <div className="mt-4 flex items-justify gap-3 rounded-[18px] bg-[#F5F5F2] p-3">
       <Clock3 size={20} className="shrink-0 text-[#0B5FFF]" />
         <div>
@@ -204,15 +227,6 @@ export default function PredictionGameScreen({ gameId, demoMode = false }: { gam
       {ticket.isScored && alreadySubmitted ? <div className="mt-3 flex items-center justify-between rounded-[18px] bg-[#06142E] p-4 text-white"><div><p className="text-[9px] font-black uppercase text-white/45">Punteggio ottenuto</p><p className="mt-1 text-2xl font-black">{ticket.score ?? 0} / {ticket.maxScore}</p></div><Trophy className="text-[#FFD45A]" /></div> : null}
       {error ? <Message error>{error}</Message> : null}
 
-      <div className="mt-5 overflow-hidden rounded-[16px]">
-        <Image
-          src="/games/ludi-bet-club-voucher-settimanale.png"
-          alt="Indovina tutti gli esiti della giornata e vinci un voucher di 25 euro presso il centro scommesse Intralot Terzigno"
-          width={994}
-          height={206}
-          className="h-auto w-full"
-        />
-      </div>
 
       <div className="mt-5 space-y-4">{ticket.matches.map((match, index) => {
         const current = selections[match.id];
@@ -225,17 +239,8 @@ export default function PredictionGameScreen({ gameId, demoMode = false }: { gam
           {current && match.result ? match.result.status === "postponed" ? <p className="mt-3 text-[9px] font-black uppercase text-[#06142E]/40">Gara rinviata · 0 punti</p> : <div className="mt-3 flex gap-2 text-[9px] font-black uppercase"><span className={current.oneXTwo === match.result.oneXTwo ? "text-emerald-700" : "text-red-600"}>1X2 {current.oneXTwo === match.result.oneXTwo ? "+30" : "+0"}</span>{match.result.status === "walkover" ? <span className="text-[#06142E]/40">U/O non conteggiato</span> : <span className={current.goalBand === match.result.goalBand ? "text-emerald-700" : "text-red-600"}>U/O {current.goalBand === match.result.goalBand ? "+20" : "+0"}</span>}</div> : null}
         </article>;
       })}</div>
-      {!effectiveLocked ? <button type="button" disabled={!complete || submitting} onClick={() => void submit()} className="mt-5 min-h-14 w-full rounded-[15px] bg-[#0B5FFF] text-sm font-black uppercase text-white disabled:opacity-35">{submitting ? "Invio..." : "Conferma e invia schedina"}</button> : null}
+      {!effectiveLocked ? <button type="button" disabled={!complete || submitting || (!demoMode && (!carnet || carnet.remainingCredits <= 0))} onClick={() => void submit()} className="mt-5 min-h-14 w-full rounded-[15px] bg-[#0B5FFF] text-sm font-black uppercase text-white disabled:opacity-35">{submitting ? "Invio..." : "Conferma e invia schedina"}</button> : null}
 
-      <div className="mt-7 overflow-hidden rounded-[20px]">
-        <Image
-          src="/games/ludi-bet-club-premi.png"
-          alt="Premio primo classificato: kit da gara della squadra a scelta"
-          width={1426}
-          height={364}
-          className="h-auto w-full"
-        />
-      </div>
 
       <LeaderboardSection
         title="Classifica generale"

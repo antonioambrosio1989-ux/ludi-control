@@ -125,6 +125,27 @@ export function isActiveSingleGamePurchaseData(
   );
 }
 
+// A permanent catalog ID may represent multiple editions in one Games season.
+// Legacy records remain valid only while no explicit edition has been configured.
+export function isPurchaseValidForEdition(
+  purchase: Record<string, unknown> | undefined,
+  game: Record<string, unknown>,
+  now = Date.now(),
+): boolean {
+  if (!purchase || !isActiveSingleGamePurchaseData(purchase)) return false;
+  if (game.status === "suppressed") return false;
+  const edition = game.accessEditionId;
+  if (edition !== undefined && edition !== null) {
+    if (typeof edition !== "string" || !edition.trim() || purchase.accessEditionId !== edition) return false;
+  } else if (purchase.accessEditionId != null) return false;
+  for (const deadline of [game.accessEndsAt, purchase.accessEndsAt]) {
+    if (deadline == null) continue;
+    const end = toMillis(deadline);
+    if (end === null || now >= end) return false;
+  }
+  return true;
+}
+
 export async function getUserGamesAccessSummary({
   userId,
   gamesSeasonId,
@@ -135,71 +156,21 @@ export async function getUserGamesAccessSummary({
   gamesSeasonId:
     string;
 }): Promise<GamesAccessSummary> {
-  const subscriptionId =
-    `${userId}-${gamesSeasonId}`;
+  const purchasesSnapshot = await adminDb.collection("gamesGamePurchases")
+    .where("userId", "==", userId).get();
 
-  const [
-    subscriptionSnapshot,
-    purchasesSnapshot,
-  ] =
-    await Promise.all([
-      adminDb
-        .collection(
-          "gamesSubscriptions",
-        )
-        .doc(
-          subscriptionId,
-        )
-        .get(),
-
-      adminDb
-        .collection(
-          "gamesGamePurchases",
-        )
-        .where(
-          "userId",
-          "==",
-          userId,
-        )
-        .get(),
-    ]);
-
-  const purchasedGameIds =
-    purchasesSnapshot.docs
-      .map(
-        (
-          document,
-        ) =>
-          document.data(),
-      )
-      .filter(
-        (
-          data,
-        ) =>
-          data.gamesSeasonId ===
-            gamesSeasonId &&
-          isActiveSingleGamePurchaseData(
-            data,
-          ),
-      )
-      .map(
-        (
-          data,
-        ) =>
-          typeof data.gameId ===
-          "string"
-            ? data.gameId.trim()
-            : "",
-      )
-      .filter(
-        Boolean,
-      );
+  const candidates = purchasesSnapshot.docs.map(document => document.data()).filter(data =>
+    data.userId === userId && data.gamesSeasonId === gamesSeasonId &&
+    typeof data.gameId === "string" && Boolean(data.gameId.trim()) &&
+    isActiveSingleGamePurchaseData(data));
+  const purchasedGameIds = (await Promise.all(candidates.map(async data => {
+    const game = await adminDb.collection("gamesGames").doc(data.gameId as string).get();
+    return game.exists && isPurchaseValidForEdition(data, game.data() ?? {}) ? data.gameId as string : null;
+  }))).filter((id): id is string => id !== null);
 
   return {
-    hasGamesPass:
-      isActiveGamesPassData(
-        subscriptionSnapshot.data(),
-      ),
+    // Legacy response field retained for older clients; never grants access.
+    hasGamesPass: false,
 
     purchasedGameIds:
       Array.from(
@@ -292,60 +263,13 @@ export async function resolveGameEntitlement({
     };
   }
 
-  const subscriptionId =
-    `${userId}-${gamesSeasonId}`;
-
-  const purchaseId =
-    buildGamesGamePurchaseId({
-      userId,
-      gamesSeasonId,
-      gameId,
-    });
-
-  const [
-    subscriptionSnapshot,
-    purchaseSnapshot,
-  ] =
-    await Promise.all([
-      adminDb
-        .collection(
-          "gamesSubscriptions",
-        )
-        .doc(
-          subscriptionId,
-        )
-        .get(),
-
-      adminDb
-        .collection(
-          "gamesGamePurchases",
-        )
-        .doc(
-          purchaseId,
-        )
-        .get(),
-    ]);
+  const purchaseId = buildGamesGamePurchaseId({ userId, gamesSeasonId, gameId });
+  const purchaseSnapshot = await adminDb.collection("gamesGamePurchases").doc(purchaseId).get();
+  const purchase = purchaseSnapshot.data();
 
   if (
-    isActiveGamesPassData(
-      subscriptionSnapshot.data(),
-    )
-  ) {
-    return {
-      hasAccess:
-        true,
-
-      reason:
-        "games_pass",
-
-      priceCents,
-    };
-  }
-
-  if (
-    isActiveSingleGamePurchaseData(
-      purchaseSnapshot.data(),
-    )
+    purchase?.userId === userId && purchase.gamesSeasonId === gamesSeasonId &&
+    purchase.gameId === gameId && isPurchaseValidForEdition(purchase, gameData)
   ) {
     return {
       hasAccess:

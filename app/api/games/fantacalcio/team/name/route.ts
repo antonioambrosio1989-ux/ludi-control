@@ -1,3 +1,4 @@
+import { resolveGameEntitlement, resolveCurrentGamesSeasonId } from "@/src/server/games/GamesEntitlementServer";
 import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 import {
   NextResponse,
@@ -259,6 +260,19 @@ export async function PATCH(
       );
     }
 
+    const fantasySeasonSnapshot = await adminDb.collection("fantasySeasons").doc(fantasySeasonId).get();
+    const fantasySeason = fantasySeasonSnapshot.data();
+    const gamesSeasonId = typeof team.gamesSeasonId === "string" ? team.gamesSeasonId : "";
+    const gameId = typeof fantasySeason?.gameId === "string" ? fantasySeason.gameId.trim() : "";
+    if (!gamesSeasonId || !gameId || !fantasySeason || fantasySeason.status === "completed" ||
+        fantasySeason.gamesSeasonId !== gamesSeasonId || await resolveCurrentGamesSeasonId() !== gamesSeasonId) {
+      return NextResponse.json({error: "Stagione Fantacalcio non attiva."}, {status: 409});
+    }
+    const entitlement = await resolveGameEntitlement({userId, gamesSeasonId, gameId});
+    if (!entitlement.hasAccess) {
+      return NextResponse.json({error: "Devi sbloccare questo gioco."}, {status: 403});
+    }
+
     const duplicateSnapshot =
       await adminDb
         .collection(
@@ -372,7 +386,7 @@ export async function PATCH(
 
           if (
             latestTeam.fantasySeasonId !==
-              fantasySeasonId
+              fantasySeasonId || latestTeam.gamesSeasonId !== gamesSeasonId
           ) {
             return {
               status:

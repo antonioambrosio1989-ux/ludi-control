@@ -14,12 +14,7 @@ import {
 } from "next/navigation";
 
 import AppShell from "@/components/ui/AppShell";
-const AdminGamesAccessSection = dynamic(() => import("./AdminGamesAccessSection"), {
-  loading: () => <SectionSkeleton label="Caricamento Accessi Games" rows={3} />,
-});
-const AdminGamesPricingSection = dynamic(() => import("./AdminGamesPricingSection"), {
-  loading: () => <SectionSkeleton label="Caricamento Prezzi Games" rows={3} />,
-});
+import AdminFreeGameAccessSection from "./AdminFreeGameAccessSection";
 const AdminGamesCatalogSection = dynamic(() => import("./AdminGamesCatalogSection"), {
   loading: () => <SectionSkeleton label="Caricamento Catalogo Games" rows={3} />,
 });
@@ -33,9 +28,6 @@ import {
   useAuth,
 } from "@/src/hooks/useAuth";
 
-import {
-  useAdminGamesAccess,
-} from "@/src/hooks/useAdminGamesAccess";
 
 import {
   useAdminGamesGames,
@@ -55,7 +47,6 @@ import {
 
 import {
   buildGamesSeasonIdentity,
-  type GamesPassPricePeriodInput,
 } from "@/src/types/GamesSeason";
 
 import type {
@@ -73,7 +64,6 @@ import type {
  * - nome generato automaticamente dalle date;
  * - tutte le competizioni sempre incluse;
  * - catalogo giochi permanente;
- * - Games Pass stagionale;
  * - giochi singoli con prezzo proprio;
  * - prezzo 0 = gioco gratuito;
  * - nessun archivio Games Season in UI.
@@ -109,21 +99,6 @@ export default function AdminGamesScreen() {
   } =
     useAdminGamesGames();
 
-  const {
-    accessCodes,
-    totalSubscribers,
-    paidSubscribers,
-    presidentSubscribers,
-    availableCodes,
-    redeemedCodes,
-    isLoading:
-      accessLoading,
-    error:
-      accessError,
-  } =
-    useAdminGamesAccess(
-      managedGamesSeason?.id,
-    );
 
   /*
    * ==========================================================
@@ -221,68 +196,6 @@ export default function AdminGamesScreen() {
     >(
       null,
     );
-
-  /*
-   * ==========================================================
-   * ACCESS CODES
-   * ==========================================================
-   */
-
-  const [
-    accessCodeLabel,
-    setAccessCodeLabel,
-  ] =
-    useState("");
-
-  const [
-    generatedAccessCode,
-    setGeneratedAccessCode,
-  ] =
-    useState<
-      string | null
-    >(
-      null,
-    );
-
-  const [
-    isGeneratingAccessCode,
-    setIsGeneratingAccessCode,
-  ] =
-    useState(
-      false,
-    );
-
-  const [
-    updatingAccessCodeId,
-    setUpdatingAccessCodeId,
-  ] =
-    useState<
-      string | null
-    >(
-      null,
-    );
-
-  /*
-   * ==========================================================
-   * GAME PASS PRICING
-   * ==========================================================
-   */
-
-  const [
-    isEditingPricing,
-    setIsEditingPricing,
-  ] =
-    useState(
-      false,
-    );
-
-  const [
-    pricingDrafts,
-    setPricingDrafts,
-  ] =
-    useState<
-      GamesPassPricePeriodInput[]
-    >([]);
 
   /*
    * ==========================================================
@@ -446,409 +359,6 @@ export default function AdminGamesScreen() {
     }
   }
 
-  /*
-   * ==========================================================
-   * GAME PASS PRICING
-   * ==========================================================
-   */
-
-  function handleOpenPricingEditor() {
-    if (
-      !managedGamesSeason
-    ) {
-      return;
-    }
-
-    const drafts:
-      GamesPassPricePeriodInput[] = [];
-
-    managedGamesSeason.passPricing.forEach(
-      (
-        period,
-      ) => {
-        const startsAt =
-          toGamesDate(
-            period.startsAt,
-          );
-
-        if (
-          !startsAt
-        ) {
-          return;
-        }
-
-        const endsAt =
-          toGamesDate(
-            period.endsAt,
-          );
-
-        drafts.push({
-          id:
-            period.id,
-
-          name:
-            period.name,
-
-          priceCents:
-            period.priceCents,
-
-          startsAt,
-
-          endsAt,
-        });
-      },
-    );
-
-    setPricingDrafts(
-      drafts,
-    );
-
-    clearMessages();
-
-    setIsEditingPricing(
-      true,
-    );
-  }
-
-  function handleAddPricePeriod() {
-    const nextIndex =
-      pricingDrafts.length +
-      1;
-
-    const defaultStart =
-      toGamesDate(
-        managedGamesSeason
-          ?.startsAt,
-      ) ??
-      new Date();
-
-    setPricingDrafts(
-      (
-        current,
-      ) => [
-        ...current,
-        {
-          id:
-            `price-${nextIndex}`,
-
-          name:
-            "",
-
-          priceCents:
-            0,
-
-          startsAt:
-            defaultStart,
-        },
-      ],
-    );
-  }
-
-  function handleRemovePricePeriod(
-    index:
-      number,
-  ) {
-    setPricingDrafts(
-      (
-        current,
-      ) =>
-        current.filter(
-          (
-            _,
-            currentIndex,
-          ) =>
-            currentIndex !==
-            index,
-        ),
-    );
-  }
-
-  function handleUpdatePricePeriod(
-    index:
-      number,
-
-    changes:
-      Partial<
-        GamesPassPricePeriodInput
-      >,
-  ) {
-    setPricingDrafts(
-      (
-        current,
-      ) =>
-        current.map(
-          (
-            period,
-            currentIndex,
-          ) =>
-            currentIndex ===
-            index
-              ? {
-                  ...period,
-                  ...changes,
-                }
-              : period,
-        ),
-    );
-  }
-
-  async function handleSavePricing() {
-    if (
-      !managedGamesSeason ||
-      isSaving
-    ) {
-      return;
-    }
-
-    setIsSaving(
-      true,
-    );
-
-    clearMessages();
-
-    try {
-      await FirebaseGamesSeasonRepository
-        .update({
-          gamesSeasonId:
-            managedGamesSeason.id,
-
-          passPricing:
-            pricingDrafts,
-        });
-
-      setIsEditingPricing(
-        false,
-      );
-
-      setSuccessMessage(
-        "Prezzi Games Pass aggiornati.",
-      );
-    } catch (
-      currentError
-    ) {
-      console.error(
-        "Errore aggiornamento prezzi Games Pass:",
-        currentError,
-      );
-
-      setActionError(
-        getErrorMessage(
-          currentError,
-          "Impossibile aggiornare i prezzi Games Pass.",
-        ),
-      );
-    } finally {
-      setIsSaving(
-        false,
-      );
-    }
-  }
-
-  /*
-   * ==========================================================
-   * ACCESS CODES
-   * ==========================================================
-   */
-
-  async function handleGenerateAccessCode() {
-    if (
-      !user ||
-      !managedGamesSeason ||
-      !accessCodeLabel.trim() ||
-      isGeneratingAccessCode
-    ) {
-      return;
-    }
-
-    setIsGeneratingAccessCode(
-      true,
-    );
-
-    clearMessages();
-
-    setGeneratedAccessCode(
-      null,
-    );
-
-    try {
-      const idToken =
-        await user.getIdToken();
-
-      const response =
-        await fetch(
-          "/api/admin/games/access-codes",
-          {
-            method:
-              "POST",
-
-            headers: {
-              "Content-Type":
-                "application/json",
-
-              Authorization:
-                `Bearer ${idToken}`,
-            },
-
-            body:
-              JSON.stringify({
-                gamesSeasonId:
-                  managedGamesSeason.id,
-
-                label:
-                  accessCodeLabel.trim(),
-              }),
-          },
-        );
-
-      const data =
-        (
-          await response.json()
-        ) as {
-          code?:
-            string;
-
-          error?:
-            string;
-        };
-
-      if (
-        !response.ok ||
-        !data.code
-      ) {
-        throw new Error(
-          data.error ||
-            "Impossibile generare il pass Presidente.",
-        );
-      }
-
-      setGeneratedAccessCode(
-        data.code,
-      );
-
-      setAccessCodeLabel(
-        "",
-      );
-
-      setSuccessMessage(
-        "Pass Presidente generato correttamente.",
-      );
-    } catch (
-      currentError
-    ) {
-      console.error(
-        "Errore generazione pass Presidente:",
-        currentError,
-      );
-
-      setActionError(
-        getErrorMessage(
-          currentError,
-          "Impossibile generare il pass Presidente.",
-        ),
-      );
-    } finally {
-      setIsGeneratingAccessCode(
-        false,
-      );
-    }
-  }
-
-  async function handleAccessCodeStatusChange(
-    codeId:
-      string,
-
-    status:
-      | "available"
-      | "disabled",
-  ) {
-    if (
-      !user ||
-      updatingAccessCodeId
-    ) {
-      return;
-    }
-
-    setUpdatingAccessCodeId(
-      codeId,
-    );
-
-    clearMessages();
-
-    try {
-      const idToken =
-        await user.getIdToken();
-
-      const response =
-        await fetch(
-          "/api/admin/games/access-codes/status",
-          {
-            method:
-              "POST",
-
-            headers: {
-              "Content-Type":
-                "application/json",
-
-              Authorization:
-                `Bearer ${idToken}`,
-            },
-
-            body:
-              JSON.stringify({
-                codeId,
-                status,
-              }),
-          },
-        );
-
-      const data =
-        (
-          await response.json()
-        ) as {
-          success?:
-            boolean;
-
-          error?:
-            string;
-        };
-
-      if (
-        !response.ok ||
-        !data.success
-      ) {
-        throw new Error(
-          data.error ||
-            "Impossibile modificare il pass Presidente.",
-        );
-      }
-
-      setSuccessMessage(
-        status ===
-          "disabled"
-          ? "Pass Presidente disattivato."
-          : "Pass Presidente riattivato.",
-      );
-    } catch (
-      currentError
-    ) {
-      console.error(
-        "Errore modifica pass Presidente:",
-        currentError,
-      );
-
-      setActionError(
-        getErrorMessage(
-          currentError,
-          "Impossibile modificare il pass Presidente.",
-        ),
-      );
-    } finally {
-      setUpdatingAccessCodeId(
-        null,
-      );
-    }
-  }
-
   const {
     orderedGames,
     isSavingGame,
@@ -939,9 +449,6 @@ export default function AdminGamesScreen() {
       null,
     );
 
-    setGeneratedAccessCode(
-      null,
-    );
   }
 
   /*
@@ -964,7 +471,7 @@ export default function AdminGamesScreen() {
             </h1>
 
             <p className="mt-2 max-w-3xl text-sm font-bold leading-6 text-[#06142E]/45">
-              Gestisci Games Season, accessi, Games Pass e catalogo permanente dei giochi.
+              Gestisci Games Season, accessi individuali e catalogo permanente dei giochi.
             </p>
           </div>
 
@@ -978,44 +485,6 @@ export default function AdminGamesScreen() {
             </span>
           </div>
         </header>
-
-        <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <article className="rounded-[18px] border border-[#06142E]/8 bg-white p-5">
-            <p className="text-[9px] font-black uppercase tracking-[0.16em] text-[#06142E]/35">
-              Iscritti
-            </p>
-            <p className="mt-2 text-3xl font-black text-[#06142E]">
-              {totalSubscribers}
-            </p>
-          </article>
-
-          <article className="rounded-[18px] border border-[#06142E]/8 bg-white p-5">
-            <p className="text-[9px] font-black uppercase tracking-[0.16em] text-[#06142E]/35">
-              Paganti
-            </p>
-            <p className="mt-2 text-3xl font-black text-[#06142E]">
-              {paidSubscribers}
-            </p>
-          </article>
-
-          <article className="rounded-[18px] border border-[#06142E]/8 bg-white p-5">
-            <p className="text-[9px] font-black uppercase tracking-[0.16em] text-[#06142E]/35">
-              Codici disponibili
-            </p>
-            <p className="mt-2 text-3xl font-black text-[#06142E]">
-              {availableCodes}
-            </p>
-          </article>
-
-          <article className="rounded-[18px] border border-[#06142E]/8 bg-white p-5">
-            <p className="text-[9px] font-black uppercase tracking-[0.16em] text-[#06142E]/35">
-              Catalogo
-            </p>
-            <p className="mt-2 text-3xl font-black text-[#06142E]">
-              {games.length}
-            </p>
-          </article>
-        </section>
 
         {seasonsError && (
           <Alert
@@ -1039,13 +508,6 @@ export default function AdminGamesScreen() {
           </Alert>
         )}
 
-        {accessError && (
-          <Alert
-            error
-          >
-            {accessError}
-          </Alert>
-        )}
 
         <AdminGamesSeasonSection
           managedGamesSeason={
@@ -1087,96 +549,7 @@ export default function AdminGamesScreen() {
           }
         />
 
-        <section className="grid min-w-0 items-start gap-6 2xl:grid-cols-2">
-          <DeferredSection label="Accessi Games">
-          <AdminGamesAccessSection
-          hasManagedGamesSeason={
-            Boolean(
-              managedGamesSeason,
-            )
-          }
-          accessLoading={
-            accessLoading
-          }
-          totalSubscribers={
-            totalSubscribers
-          }
-          paidSubscribers={
-            paidSubscribers
-          }
-          presidentSubscribers={
-            presidentSubscribers
-          }
-          availableCodes={
-            availableCodes
-          }
-          redeemedCodes={
-            redeemedCodes
-          }
-          accessCodes={
-            accessCodes
-          }
-          accessCodeLabel={
-            accessCodeLabel
-          }
-          generatedAccessCode={
-            generatedAccessCode
-          }
-          isGeneratingAccessCode={
-            isGeneratingAccessCode
-          }
-          updatingAccessCodeId={
-            updatingAccessCodeId
-          }
-          onAccessCodeLabelChange={
-            setAccessCodeLabel
-          }
-          onGenerateAccessCode={
-            handleGenerateAccessCode
-          }
-          onAccessCodeStatusChange={
-            handleAccessCodeStatusChange
-          }
-        />
-          </DeferredSection>
-
-          <DeferredSection label="Prezzi Games">
-          <AdminGamesPricingSection
-          managedGamesSeason={
-            managedGamesSeason
-          }
-          isEditingPricing={
-            isEditingPricing
-          }
-          pricingDrafts={
-            pricingDrafts
-          }
-          isSaving={
-            isSaving
-          }
-          onOpenPricingEditor={
-            handleOpenPricingEditor
-          }
-          onAddPricePeriod={
-            handleAddPricePeriod
-          }
-          onRemovePricePeriod={
-            handleRemovePricePeriod
-          }
-          onUpdatePricePeriod={
-            handleUpdatePricePeriod
-          }
-          onCancelPricingEditor={() => {
-            setIsEditingPricing(
-              false,
-            );
-          }}
-          onSavePricing={
-            handleSavePricing
-          }
-        />
-          </DeferredSection>
-        </section>
+        <AdminFreeGameAccessSection games={games} seasonId={activeGamesSeason?.id ?? null} seasonEndsAt={toGamesDate(activeGamesSeason?.endsAt)?.toISOString() ?? null} />
 
         <DeferredSection label="Catalogo Games">
           <AdminGamesCatalogSection

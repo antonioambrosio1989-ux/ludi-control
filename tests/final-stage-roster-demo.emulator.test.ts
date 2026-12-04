@@ -2,6 +2,7 @@ import { beforeAll, afterAll, describe, it, expect } from "vitest";
 import { initializeApp, deleteApp, type App } from "firebase-admin/app";
 import { getFirestore, Timestamp, type Firestore } from "firebase-admin/firestore";
 import { writeFinalStageRosterDemo, editFinalStageRosterDemo } from "../src/services/final-stage/finalStageRosterDemo";
+import { prepareShadowIndex, stageShadowIndex, shadowRowId } from "../src/services/player/playerMergeShadowIndex";
 import { canApplyMergeInDemo, DEMO_PROJECT } from "../src/services/player/playerMergeSafety";
 let app: App;
 let db: Firestore;
@@ -132,10 +133,10 @@ describe("R4.4D Final Stage demo transaction", () => {
     }
   });
 
-  it("indexes an atomic replacement and rejects 151 shadow changes without altering data or revision", async () => {
+  it("indexes an atomic replacement and rejects 250 shadow changes without altering data or revision", async () => {
     const shadowSeason = "r44fs-shadow-season";
     const shadowTeam = "r44fs-shadow-team";
-    const rows = Array.from({ length: 150 }, (_, i) => ({
+    const rows = Array.from({ length: 249 }, (_, i) => ({
       seasonId: shadowSeason, teamId: shadowTeam, playerId: `r44fs-shadow-p${i}`, role: "Difensore",
     }));
     const flag = process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
@@ -163,13 +164,30 @@ describe("R4.4D Final Stage demo transaction", () => {
       expect(indexed.size).toBe(1);
       expect(indexed.docs[0].get("authorization")).toBe(false);
       expect((await revision.get()).get("epoch")).toBe(epoch + 1);
+      await writeFinalStageRosterDemo(db, { seasonId: shadowSeason, replaceTeamId: shadowTeam, players: [] });
+      const beforeBulkEpoch = (await revision.get()).get("epoch");
+      expect(await writeFinalStageRosterDemo(db, { seasonId: shadowSeason, players: rows })).toEqual({ created: 249, removed: 0 });
+      const bulk = await query.get();
+      expect(bulk.size).toBe(249);
+      expect((await revision.get()).get("epoch")).toBe(beforeBulkEpoch + 1);
+      const shadowRows = await db.getAll(...bulk.docs.map(d => index.doc(shadowRowId(d.ref.path))));
+      for (let i = 0; i < bulk.size; i++) {
+        expect(shadowRows[i].get("documentPath")).toBe(bulk.docs[i].ref.path);
+        expect(shadowRows[i].get("authorization")).toBe(false);
+        expect(shadowRows[i].updateTime?.isEqual(bulk.docs[i].updateTime!)).toBe(true);
+      }
       const before = (await query.get()).docs.map(d => ({ id: d.id, data: d.data() }));
       const beforeRevision = (await revision.get()).data();
       const beforeIndex = (await index.get()).docs.map(d => ({ id: d.id, data: d.data() }));
-      await expect(writeFinalStageRosterDemo(db, { seasonId: shadowSeason, replaceTeamId: shadowTeam, players: rows })).rejects.toThrow("SHADOW_CHANGE_LIMIT");
+      await expect(writeFinalStageRosterDemo(db, { seasonId: shadowSeason, replaceTeamId: shadowTeam, players: [rows[0]] })).rejects.toThrow("SHADOW_CHANGE_LIMIT");
       expect((await query.get()).docs.map(d => ({ id: d.id, data: d.data() }))).toEqual(before);
       expect((await revision.get()).data()).toEqual(beforeRevision);
       expect((await index.get()).docs.map(d => ({ id: d.id, data: d.data() }))).toEqual(beforeIndex);
+      await expect(db.runTransaction(async tx => {
+        const context = await prepareShadowIndex(db, tx);
+        stageShadowIndex(db, tx, context, rows.slice(0, 151).map((_, i) => ({ path: `finalStagePlayers/r44fs-limit-${i}`, after: null })));
+      })).rejects.toThrow("SHADOW_CHANGE_LIMIT");
+      expect((await revision.get()).data()).toEqual(beforeRevision);
     } finally {
       if (flag === undefined) delete process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
       else process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO = flag;

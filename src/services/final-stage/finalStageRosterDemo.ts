@@ -1,7 +1,7 @@
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
 import { canApplyMergeInDemo, DEMO_PROJECT } from "../player/playerMergeSafety";
 import { assertExistingRosterPlayers, assertPlayerMergeUnlocked } from "../player/playerMergeWriteGuard";
-import { prepareShadowIndex, stageShadowIndex } from "../player/playerMergeShadowIndex";
+import { prepareShadowIndex, stageShadowIndex, stageFinalStageRosterShadowIndex } from "../player/playerMergeShadowIndex";
 
 // Prototype only: no route or client integration. The production season guard
 // must be ported and verified before enabling a real server writer.
@@ -66,8 +66,8 @@ export async function writeFinalStageRosterDemo(db: Firestore, request: Request)
       role: row.role, shirtNumber: row.shirtNumber ?? null,
       createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() }));
     const shadow = await prepareShadowIndex(db, tx);
-    // Existing shadow helper has a tighter limit (150 changes); failure is atomic.
-    stageShadowIndex(db, tx, shadow, [
+    // Dedicated demo budget: 249 source writes + 249 index writes + revision.
+    stageFinalStageRosterShadowIndex(db, tx, shadow, [
       ...removed.map(d => ({ path: d.ref.path, after: null })),
       ...newRefs.map((ref, i) => ({ path: ref.path, after: rows[i] })),
     ]);

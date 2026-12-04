@@ -117,9 +117,21 @@ export async function prepareShadowIndex(db: Firestore, tx: Transaction, expecte
 // All index writes are staged on the SAME Firestore transaction as the real
 // application writes. Do not call this twice in a transaction. No separate commit.
 export function stageShadowIndex(db: Firestore, tx: Transaction, context: ShadowContext | null, changes: readonly ShadowChange[]): void {
+  stageShadowIndexWithLimit(db, tx, context, changes, MAX_CHANGES);
+}
+
+// Dedicated demo path: exactly one source write per change plus one index
+// write and one revision write. The caller must not stage other writes.
+export function stageFinalStageRosterShadowIndex(db: Firestore, tx: Transaction, context: ShadowContext | null, changes: readonly ShadowChange[]): void {
+  if (!context) return;
+  requireShadow(changes.every(change => /^finalStagePlayers\/[A-Za-z0-9_-]{1,180}$/.test(change.path)), "SHADOW_INVALID_PATH");
+  stageShadowIndexWithLimit(db, tx, context, changes, 249);
+}
+
+function stageShadowIndexWithLimit(db: Firestore, tx: Transaction, context: ShadowContext | null, changes: readonly ShadowChange[], limit: number): void {
   if (!context) return;
   requireShadow(shadowIndexEnabled(db), "SHADOW_DISABLED");
-  requireShadow(changes.length > 0 && changes.length <= MAX_CHANGES && new Set(changes.map(c => c.path)).size === changes.length, "SHADOW_CHANGE_LIMIT");
+  requireShadow(changes.length > 0 && changes.length <= limit && new Set(changes.map(c => c.path)).size === changes.length, "SHADOW_CHANGE_LIMIT");
   const epoch = context.epoch + 1;
   const rows = changes.map(change => {
     requireShadow(validPath(change.path), "SHADOW_INVALID_PATH");

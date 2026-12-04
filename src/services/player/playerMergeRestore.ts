@@ -1,8 +1,8 @@
 import { FieldValue, DocumentReference, type Timestamp, type Firestore, type DocumentData } from "firebase-admin/firestore";
-import { discoverPlayerMergeCollections, MergeScanBudget, scanMergePages } from "./playerMergeCollectionInventory";
+import { discoverPlayerMergeCollections, MergeScanBudget, MergeReadMetrics, scanMergePages, mergeRestoreQueries } from "./playerMergeCollectionInventory";
 import { readShadowRevision, prepareShadowIndex, stageShadowIndex, SHADOW_REVISION_PATH } from "./playerMergeShadowIndex";
 import { requirePlayerMergeLock } from "./playerMergeLock";
-import { canApplyMergeInDemo, mergePlanDigest } from "./playerMergeSafety";
+import { canApplyMergeInDemo, mergePlanDigest, isLegacyPrivateNoOp } from "./playerMergeSafety";
 
 const roots = new Set(["players", "playerPrivateProfiles", "seasonPlayers", "seasonPlayerKeys",
   "playerMergeTombstones", "seasonTransfers", "historicalPlayerSeasonStats", "matchReports", "hallOfFame", "hallOfChampions", "disciplinaryRecords"]);
@@ -34,7 +34,7 @@ function newer(a: Timestamp, b: Timestamp) {
 // Demo only. Scan discovered nested collection groups and roots. Later edits
 // mentioning either identity can block restore conservatively. New namespaces
 // created by an unguarded Admin SDK writer after discovery remain uncertified.
-export async function restorePlayerMerge(db: Firestore, uid: string, input: Record<string, unknown>, lockToken?: string) {
+export async function restorePlayerMerge(db: Firestore, uid: string, input: Record<string, unknown>, lockToken?: string, metrics = new MergeReadMetrics()) {
   const projectId = (db as unknown as {projectId?: unknown}).projectId;
   required(typeof projectId === "string" && canApplyMergeInDemo(process.env, projectId), "Ripristino solo demo.");
   required(input.action === "restore-preview" || input.action === "restore-apply", "Azione non valida.");
@@ -43,9 +43,11 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
   if (apply) required(input.confirmation === "RIPRISTINA", "Conferma esplicita RIPRISTINA obbligatoria.");
   if (apply) required(typeof input.restoreDigest === "string" && /^[a-f0-9]{64}$/.test(input.restoreDigest), "Anteprima ripristino obbligatoria.");
   const auditRef = db.collection("playerMergeAudits").doc(input.auditId);
-  const { roots: collections, nestedGroups } = await discoverPlayerMergeCollections(db);
-  required(collections.length <= 100, "Troppe raccolte per il ripristino demo.");
+  const inventory = await discoverPlayerMergeCollections(db, metrics);
+  required(inventory.roots.length <= 100, "Troppe raccolte per il ripristino demo.");
   return db.runTransaction(async tx => {
+    metrics.transactionAttempts++;
+    metrics.checkDeadline();
     if (apply) await requirePlayerMergeLock(db, tx, lockToken, "restore-apply");
     const audit = await tx.get(auditRef);
     const data = audit.data();
@@ -75,14 +77,19 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
     entries.forEach((e,i)=>{
       const now = current[i];
       if (e.operation === "delete") required(!now.exists, "Documento ricreato dopo l'unione: "+e.path);
-      else required(now.exists && now.updateTime?.isEqual(audit.createTime!), "Documento modificato dopo l'unione: "+e.path);
+      else {
+        const sourcePrivate = entries.find(x => x.path === `playerPrivateProfiles/${data.sourcePlayerId}` && x.operation === "delete");
+        const legacyNoOp = e.operation === "set" && e.path === `playerPrivateProfiles/${data.targetPlayerId}` &&
+          !!sourcePrivate && now.exists && isLegacyPrivateNoOp(e.before, sourcePrivate.before, now.data(), now.updateTime, audit.createTime!);
+        required(now.exists && (now.updateTime?.isEqual(audit.createTime!) || legacyNoOp), "Documento modificato dopo l'unione: "+e.path);
+      }
     });
     const marker = current[entries.findIndex(e=>e.path===tombstonePath)];
     required(marker.get("targetPlayerId")===data.targetPlayerId && marker.get("version")==="v3-d2c2", "Registro unione incoerente.");
     const ids = [data.sourcePlayerId as string, data.targetPlayerId as string];
-    const budget = new MergeScanBudget();
+    const budget = new MergeScanBudget(metrics);
     const affected = new Set(paths);
-    const queries = [...collections, ...[...new Set(["versions", "questions", "settings", ...nestedGroups])].map(name => db.collectionGroup(name))];
+    const queries = mergeRestoreQueries(db, inventory.roots, ["versions", "questions", "settings", ...inventory.nestedGroups]);
     for (const query of queries) for await (const page of scanMergePages(query, budget, tx)) for (const doc of page) {
       if (doc.ref.path === auditRef.path || affected.has(doc.ref.path) || !newer(doc.updateTime, audit.createTime!)) continue;
       required(!ids.some(id => doc.ref.path.split("/").some(part => part.includes(id))) && !mentionsIdentity(doc.data(), ids),
@@ -98,12 +105,13 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
     if (!apply) return {...result,preview:true};
     required(input.restoreDigest === restoreDigest, "Anteprima ripristino non valida o obsoleta.");
     const shadow = await prepareShadowIndex(db, tx, shadowRevision, ids);
+    metrics.checkDeadline();
     // All reads above; all writes below. No partial restoration.
     stageShadowIndex(db, tx, shadow, entries.map(e => ({path: e.path, after: e.operation === "create" ? null : e.before!})));
     entries.forEach((e,i)=>{
       if (e.operation === "create") tx.delete(refs[i]);
       else if (e.operation === "delete") tx.create(refs[i],e.before!);
-      else tx.set(refs[i],e.before!);
+      else if (!isLegacyPrivateNoOp(e.before, entries.find(x => x.path === `playerPrivateProfiles/${data.sourcePlayerId}` && x.operation === "delete")?.before, current[i].data(), current[i].updateTime, audit.createTime!) || e.path !== `playerPrivateProfiles/${data.targetPlayerId}`) tx.set(refs[i],e.before!);
     });
     tx.update(auditRef,{status:"restored",restoredAt:FieldValue.serverTimestamp(),restoredBy:uid,restoreDigest});
     return {...result,restored:true};

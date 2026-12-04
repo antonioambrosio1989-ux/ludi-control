@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { Timestamp, GeoPoint } from "firebase-admin/firestore";
 
@@ -29,4 +30,19 @@ export function mergePlanDigest(uid: string,target: string,source: string,
   documents: {path:string;operation:string;before:unknown}[]): string {
   const sorted = [...documents].sort((a,b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
   return createHash("sha256").update(JSON.stringify(canonical({version:"v3-a",uid,target,source,documents:sorted}))).digest("hex");
+}
+
+// A legacy private-profile set may have been a no-op on Cloud Firestore.
+// Never accept a newer timestamp, even if the data is identical.
+export function isLegacyPrivateNoOp(before: unknown, sourceBefore: unknown, current: unknown,
+  updated: Pick<Timestamp, "seconds" | "nanoseconds"> | undefined,
+  commit: Pick<Timestamp, "seconds" | "nanoseconds">): boolean {
+  if (!updated || !(updated.seconds < commit.seconds ||
+    (updated.seconds === commit.seconds && updated.nanoseconds < commit.nanoseconds))) return false;
+  const plain = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && Object.getPrototypeOf(v) === Object.prototype;
+  if (!plain(before) || !plain(sourceBefore) || !plain(current)) return false;
+  if (before.birthYear != null && sourceBefore.birthYear != null && Number(before.birthYear) !== Number(sourceBefore.birthYear)) return false;
+  const expected = {...sourceBefore, ...before};
+  if (before.birthYear == null && sourceBefore.birthYear != null) expected.birthYear = sourceBefore.birthYear;
+  return isDeepStrictEqual(expected, before) && isDeepStrictEqual(current, before);
 }

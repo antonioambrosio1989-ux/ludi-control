@@ -3,12 +3,12 @@ import { NextRequest } from "next/server";
 import { canApplyMergeInDemo, mergePlanDigest } from "@/src/services/player/playerMergeSafety";
 import { acquirePlayerMergeLock, requirePlayerMergeLock, releasePlayerMergeLock } from "@/src/services/player/playerMergeLock";
 import { inspectPlayerMergeOperations, recoverPlayerMergeLock } from "@/src/services/player/PlayerMergeOperations";
-import { discoverPlayerMergeCollections, MergeScanBudget, readMergePages } from "@/src/services/player/playerMergeCollectionInventory";
+import { discoverPlayerMergeCollections, MergeScanBudget, MergeReadMetrics, isMergeQuotaError, mergeRootAndGroupReader, isRestoredMergeBackup } from "@/src/services/player/playerMergeCollectionInventory";
 import { readShadowRevision, prepareShadowIndex, stageShadowIndex, SHADOW_REVISION_PATH } from "@/src/services/player/playerMergeShadowIndex";
 import { restorePlayerMerge } from "@/src/services/player/playerMergeRestore";
 import { validateMergeTransfers } from "@/src/services/player/playerMergeTransfers";
 import { isDeepStrictEqual } from "node:util";
-import { FieldValue, DocumentReference, type DocumentData, type Query } from "firebase-admin/firestore";
+import { FieldValue, DocumentReference, type DocumentData, type QueryDocumentSnapshot } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
 
@@ -80,15 +80,22 @@ function combineProfile(target: DocumentData, source: DocumentData): DocumentDat
 }
 
 export async function POST(request: NextRequest) {
+  const metrics = new MergeReadMetrics();
+  let action = "auth";
   let uid: string;
   let lockToken: string | undefined;
   try { ({ uid } = await requireAdminApi(request)); }
-  catch { return respond({error: "Autenticazione amministratore richiesta."}, 403); }
+  catch (error) {
+    console.error("R3D ADMIN AUTH:", error instanceof Error ? error.message : "UNKNOWN");
+    if (isMergeQuotaError(error)) return respond({error: "Quota Firestore esaurita. Riprovare dopo il rinnovo della quota."}, 503);
+    return respond({error: "Autenticazione amministratore richiesta."}, 403);
+  }
   try {
     if (Number(request.headers.get("content-length") || 0) > 4096) return respond({error:"Richiesta troppo grande."},413);
     const raw: unknown = await request.json();
     required(raw && typeof raw === "object" && !Array.isArray(raw), "Richiesta non valida.");
     const input = raw as Record<string, unknown>;
+    if (typeof input.action === "string" && ["history", "recover-merge-lock", "preview", "apply", "restore-preview", "restore-apply"].includes(input.action)) action = input.action;
     // V3-A: nessuna esecuzione reale prima della certificazione della concorrenza.
     const runtimeProjectId = (adminDb as unknown as { projectId?: unknown }).projectId;
     const applyAllowed = process.env.NODE_ENV === "test" &&
@@ -102,7 +109,7 @@ export async function POST(request: NextRequest) {
     if (input.action === "restore-preview" || input.action === "restore-apply") {
       if (!applyAllowed) return respond({error:"Ripristino consentito solo nel progetto demo."},403);
       if (input.action === "restore-apply") lockToken = await acquirePlayerMergeLock(adminDb, "restore-apply");
-      return respond(await restorePlayerMerge(adminDb, uid, input, lockToken));
+      return respond(await restorePlayerMerge(adminDb, uid, input, lockToken, metrics));
     }
     required(input.action === "preview" || input.action === "apply", "Azione non valida.");
     required(typeof input.targetPlayerId === "string" && idPattern.test(input.targetPlayerId), "ID principale non valido.");
@@ -135,30 +142,40 @@ export async function POST(request: NextRequest) {
       throw new Error("Anni di nascita differenti: correggere l'identità prima dell'unione.");
 
     // Audit completo delle raccolte radice. Variazioni ignote = BLOCCO, mai eliminazione cieca.
-    const inventory = applyAllowed ? await discoverPlayerMergeCollections(adminDb) : null;
+    const inventory = applyAllowed ? await discoverPlayerMergeCollections(adminDb, metrics) : null;
+    if (!inventory) metrics.collectionDiscoveryCalls++;
     const cols = inventory?.roots ?? await adminDb.listCollections();
-    const scanBudget = new MergeScanBudget();
-    const read = (query: Query) => readMergePages(query, scanBudget);
+    const scanBudget = new MergeScanBudget(metrics);
+    const reader = mergeRootAndGroupReader(adminDb, scanBudget, ["versions", "questions", "settings", ...(inventory?.nestedGroups ?? [])]);
+    const snapshots: {name: string; snap: Awaited<ReturnType<typeof reader.root>>}[] = [];
+    for (const col of cols) snapshots.push({name:col.id, snap:await reader.root(col)});
+    const restoredAuditGuards = new Map<string, QueryDocumentSnapshot>();
+    const audits = new Map((snapshots.find(x => x.name === "playerMergeAudits")?.snap.docs ?? []).map(doc => [doc.ref.path, doc]));
     if (inventory) {
       const unknownGroups = inventory.nestedGroups.filter(name => !["versions", "questions", "settings"].includes(name));
       for (const name of unknownGroups) {
-        const snapshot = await read(adminDb.collectionGroup(name));
-        const hit = snapshot.docs.find(doc => doc.ref.path.split("/").length > 2 &&
-          (mentions(doc.data(), sourceId) || doc.ref.path.split("/").some(part => part.includes(sourceId))));
-        required(!hit, "Unione bloccata: riferimento in sottocollezione non migrata: " + hit?.ref.path);
+        const snapshot = await reader.group(name);
+        for (const doc of snapshot.docs) {
+          if (doc.ref.path.split("/").length <= 2 || !(mentions(doc.data(), sourceId) || doc.ref.path.split("/").some(part => part.includes(sourceId)))) continue;
+          const parent = audits.get(doc.ref.path.split("/").slice(0,2).join("/"));
+          if (parent && isRestoredMergeBackup(doc, parent)) {
+            restoredAuditGuards.set(parent.ref.path, parent);
+            restoredAuditGuards.set(doc.ref.path, doc);
+            continue;
+          }
+          throw new Error("Unione bloccata: riferimento in sottocollezione non migrata: " + doc.ref.path);
+        }
       }
     }
-    const snapshots: {name: string; snap: Awaited<ReturnType<typeof read>>}[] = [];
-    for (const col of cols) snapshots.push({name:col.id, snap:await read(col)});
     // La scansione di produzione ha individuato tre famiglie di sottocollezioni
     // che possono contenere playerId: versioni tabellini, snapshot quiz e preferenze.
     // Le versioni e gli snapshot sono archivi: non vengono riscritti o eliminati.
     // Se citano il profilo sorgente, impediamo l'eliminazione per non lasciare
     // riferimenti pendenti in un eventuale ripristino/visualizzazione storica.
     // Le preferenze utente, invece, sono dati attivi e vengono aggiornate.
-    const versionSnapshots = await read(adminDb.collectionGroup("versions"));
-    const quizSnapshots = await read(adminDb.collectionGroup("questions"));
-    const settingsSnapshots = await read(adminDb.collectionGroup("settings"));
+    const versionSnapshots = await reader.group("versions");
+    const quizSnapshots = await reader.group("questions");
+    const settingsSnapshots = await reader.group("settings");
     const archivalHit = [...versionSnapshots.docs, ...quizSnapshots.docs].find(doc =>
       mentions(doc.data(), sourceId) || doc.id === sourceId || doc.id.includes(sourceId)
     );
@@ -264,11 +281,13 @@ export async function POST(request: NextRequest) {
     plan(targetRef,target,combineProfile(target,source));
     plan(sourceRef,source,undefined,true);
     planned.push({ref:sourceTombstone,before:{__create:true},after:{targetPlayerId:targetId,version:"v3-d2c2"}});
+    let unchangedTargetPrivate = false;
     if(sourcePrivateSnap.exists){
       if(targetPrivateSnap.exists){
         const merged={...sourcePrivateSnap.data(),...targetPrivateSnap.data()};
         if (yearA == null && yearB != null) merged.birthYear = yearB;
-        plan(targetPrivateRef,targetPrivateSnap.data()!,merged);
+        unchangedTargetPrivate = isDeepStrictEqual(targetPrivateSnap.data(), merged);
+        if (!unchangedTargetPrivate) plan(targetPrivateRef,targetPrivateSnap.data()!,merged);
       } else planned.push({ref:targetPrivateRef,before:{__create:true},after:sourcePrivateSnap.data()!});
       plan(sourcePrivateRef,sourcePrivateSnap.data()!,undefined,true);
     }
@@ -286,12 +305,13 @@ export async function POST(request: NextRequest) {
       otherReferences:extraRefs.filter(x=>x.collection!=="historicalPlayerSeasonStats").length,
       userPreferences:settingsWithSource.length, transfers:approvedTransfers.size};
     const guards = [
+      ...Array.from(restoredAuditGuards.values(), doc => ({ref:doc.ref,before:doc.data()})),
       {ref:targetTombstone,before:null},
       ...rosterTarget.map(x => ({ref:x.ref,before:x.before})),
       ...targetKeys.map(x => ({ref:x.doc.ref,before:x.doc.data()})),
       ...(!sourcePrivateSnap.exists ? [{ref:sourcePrivateRef,before:null}] : []),
       ...(!targetPrivateSnap.exists && !sourcePrivateSnap.exists ? [{ref:targetPrivateRef,before:null}] : []),
-      ...(targetPrivateSnap.exists && !sourcePrivateSnap.exists ? [{ref:targetPrivateRef,before:targetPrivateSnap.data()!}] : []),
+      ...(targetPrivateSnap.exists && (!sourcePrivateSnap.exists || unchangedTargetPrivate) ? [{ref:targetPrivateRef,before:targetPrivateSnap.data()!}] : []),
     ];
     const shadowRevision = await readShadowRevision(adminDb);
     const planDigest = mergePlanDigest(uid,targetId,sourceId,[
@@ -304,6 +324,8 @@ export async function POST(request: NextRequest) {
     // Rilettura atomica dei documenti interessati, con controllo anti-variazione.
     const auditRef=adminDb.collection("playerMergeAudits").doc();
     await adminDb.runTransaction(async tx=>{
+      metrics.transactionAttempts++;
+      metrics.checkDeadline();
       await requirePlayerMergeLock(adminDb, tx, lockToken, "apply");
       const reads=await Promise.all(planned.map(x=>tx.get(x.ref)));
       const guardReads=await Promise.all(guards.map(x=>tx.get(x.ref)));
@@ -316,6 +338,7 @@ export async function POST(request: NextRequest) {
           "Dati modificati durante l'anteprima: "+x.ref.path);
       });
       const shadow = await prepareShadowIndex(adminDb, tx, shadowRevision, [sourceId, targetId]);
+      metrics.checkDeadline();
       stageShadowIndex(adminDb, tx, shadow, planned.map(x => ({path: x.ref.path, after: x.remove ? null : x.after!})));
       for(const [index,x] of planned.entries()) {
         // Backup atomico server-only. Se eccede i limiti Firestore, fallisce tutta la transazione.
@@ -333,13 +356,16 @@ export async function POST(request: NextRequest) {
     },{maxAttempts:3});
     return respond({...result,completed:true,auditId:auditRef.id});
   }catch(e){
+    if (isMergeQuotaError(e)) return respond({error:"Quota Firestore esaurita. Verificare lo stato prima di ripetere l’operazione."},503);
     const message=e instanceof Error?e.message:"Unione non riuscita.";
     console.error("LUDI PLAYER MERGE:",message);
     return respond({error:message},409);
   } finally {
+    let lockRelease = "not-acquired";
     if (lockToken) {
-      try { await releasePlayerMergeLock(adminDb, lockToken); }
-      catch (error) { console.error("LUDI PLAYER MERGE: rilascio blocco fallito; verifica manuale necessaria", error); }
+      try { await releasePlayerMergeLock(adminDb, lockToken); lockRelease = "released"; }
+      catch (error) { lockRelease = "failed"; console.error("LUDI PLAYER MERGE: rilascio blocco fallito; verifica manuale necessaria", error); }
     }
+    console.info("LUDI MERGE METRICS", JSON.stringify({action, ...metrics.summary(), lockRelease}));
   }
 }

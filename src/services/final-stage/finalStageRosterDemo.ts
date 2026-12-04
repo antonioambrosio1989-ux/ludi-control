@@ -3,11 +3,13 @@ import { canApplyMergeInDemo, DEMO_PROJECT } from "../player/playerMergeSafety";
 import { assertExistingRosterPlayers, assertPlayerMergeUnlocked } from "../player/playerMergeWriteGuard";
 import { prepareShadowIndex, stageShadowIndex, stageFinalStageRosterShadowIndex } from "../player/playerMergeShadowIndex";
 
-// Prototype only: no route or client integration. The production season guard
-// must be ported and verified before enabling a real server writer.
+// Server candidate remains emulator-only. The legacy demo entry points retain
+// their synthetic-ID contract; the candidate exercises ordinary ID shapes.
 type Row = { seasonId: string; teamId: string; playerId: string; role: string; shirtNumber?: number | null };
 type Request = { seasonId: string; replaceTeamId?: string; players: Row[] };
 const syntheticId = (id: unknown): id is string => typeof id === "string" && /^r44fs-[A-Za-z0-9_-]{1,160}$/.test(id);
+const documentId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,180}$/.test(id);
+type IdValidator = (id: unknown) => id is string;
 const roles = new Set(["Portiere", "Difensore", "Attaccante"]);
 
 function assertDemoEnvironment(db: Firestore) {
@@ -18,14 +20,22 @@ function assertDemoEnvironment(db: Firestore) {
 }
 
 export async function writeFinalStageRosterDemo(db: Firestore, request: Request) {
+  return writeFinalStageRoster(db, request, syntheticId);
+}
+
+export async function writeFinalStageRosterServerCandidate(db: Firestore, request: Request) {
+  return writeFinalStageRoster(db, request, documentId);
+}
+
+async function writeFinalStageRoster(db: Firestore, request: Request, validId: IdValidator) {
   assertDemoEnvironment(db);
   const { seasonId, replaceTeamId, players } = request;
-  if (!syntheticId(seasonId) || (replaceTeamId !== undefined && !syntheticId(replaceTeamId)) ||
+  if (!validId(seasonId) || (replaceTeamId !== undefined && !validId(replaceTeamId)) ||
       !Array.isArray(players) || players.length > 500 || (!players.length && replaceTeamId === undefined))
     throw new Error("FINAL_STAGE_INVALID_REQUEST");
   const seen = new Set<string>();
   for (const row of players) {
-    if (!row || row.seasonId !== seasonId || !syntheticId(row.teamId) || !syntheticId(row.playerId) ||
+    if (!row || row.seasonId !== seasonId || !validId(row.teamId) || !validId(row.playerId) ||
         (replaceTeamId !== undefined && row.teamId !== replaceTeamId) || !roles.has(row.role) ||
         (row.shirtNumber != null && (!Number.isSafeInteger(row.shirtNumber) || row.shirtNumber < 0)))
       throw new Error("FINAL_STAGE_INVALID_ROW");
@@ -46,11 +56,16 @@ export async function writeFinalStageRosterDemo(db: Firestore, request: Request)
         season.get("finalStageClosed") === true)
       throw new Error("FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE");
     const teamIds = [...new Set([...players.map(row => row.teamId), ...(replaceTeamId ? [replaceTeamId] : [])])];
-    const teams = teamIds.length ? await tx.getAll(...teamIds.map(id => seasonRef.collection("teamEntries").doc(id))) : [];
-    if (teams.some((team, i) => !team.exists || (typeof team.get("teamId") === "string" ? team.get("teamId") : team.id) !== teamIds[i] ||
-        ["withdrawn", "completed"].includes(team.get("status")))) throw new Error("FINAL_STAGE_TEAM_NOT_REGISTERED");
+    if (teamIds.length) {
+      const teams = await tx.get(seasonRef.collection("teamEntries"));
+      for (const id of teamIds) {
+        const matches = teams.docs.filter(team => (typeof team.get("teamId") === "string" ? team.get("teamId") : team.id) === id);
+        if (matches.length !== 1 || ["withdrawn", "completed"].includes(matches[0].get("status")))
+          throw new Error("FINAL_STAGE_TEAM_NOT_REGISTERED");
+      }
+    }
     const roster = await tx.get(db.collection("seasonPlayers").where("seasonId", "==", seasonId));
-    const eligible = new Set(roster.docs.filter(d => d.get("status") !== "withdrawn" && d.get("createdAt") != null)
+    const eligible = new Set(roster.docs.filter(d => d.get("status") !== "withdrawn" && d.get("createdAt") !== undefined)
       .map(d => JSON.stringify([d.get("teamId"), d.get("playerId")])));
     if (players.some(row => !eligible.has(JSON.stringify([row.teamId, row.playerId]))))
       throw new Error("FINAL_STAGE_INELIGIBLE");
@@ -87,12 +102,20 @@ type EditRequest = {
      { action: "remove" });
 
 export async function editFinalStageRosterDemo(db: Firestore, request: EditRequest) {
+  return editFinalStageRoster(db, request, syntheticId);
+}
+
+export async function editFinalStageRosterServerCandidate(db: Firestore, request: EditRequest) {
+  return editFinalStageRoster(db, request, documentId);
+}
+
+async function editFinalStageRoster(db: Firestore, request: EditRequest, validId: IdValidator) {
   assertDemoEnvironment(db);
-  if (!syntheticId(request.seasonId) || !syntheticId(request.expectedPlayerId) || typeof request.finalStagePlayerId !== "string" ||
+  if (!validId(request.seasonId) || !validId(request.expectedPlayerId) || typeof request.finalStagePlayerId !== "string" ||
       !/^[A-Za-z0-9_-]{1,180}$/.test(request.finalStagePlayerId) ||
       (request.action !== "update" && request.action !== "remove"))
     throw new Error("FINAL_STAGE_INVALID_REQUEST");
-  if (request.action === "update" && (!syntheticId(request.teamId) || !roles.has(request.role) ||
+  if (request.action === "update" && (!validId(request.teamId) || !roles.has(request.role) ||
       (request.shirtNumber != null && (!Number.isSafeInteger(request.shirtNumber) || request.shirtNumber < 0))))
     throw new Error("FINAL_STAGE_INVALID_ROW");
   const ref = db.collection("finalStagePlayers").doc(request.finalStagePlayerId);
@@ -100,7 +123,7 @@ export async function editFinalStageRosterDemo(db: Firestore, request: EditReque
     await assertPlayerMergeUnlocked(db, tx);
     const existing = await tx.get(ref);
     const playerId: unknown = existing.get("playerId");
-    if (!existing.exists || existing.get("seasonId") !== request.seasonId || !syntheticId(playerId))
+    if (!existing.exists || existing.get("seasonId") !== request.seasonId || !validId(playerId))
       throw new Error("FINAL_STAGE_DEMO_REGISTRATION_NOT_FOUND");
     if (playerId !== request.expectedPlayerId) throw new Error("FINAL_STAGE_STALE_IDENTITY");
     const seasonRef = db.doc(`seasons/${request.seasonId}`);
@@ -116,14 +139,13 @@ export async function editFinalStageRosterDemo(db: Firestore, request: EditReque
       return { updated: 0, removed: 1 };
     }
     await assertExistingRosterPlayers(db, tx, [playerId]);
-    const team = await tx.get(seasonRef.collection("teamEntries").doc(request.teamId));
-    const storedTeamId: unknown = team.get("teamId");
-    if (!team.exists || (typeof storedTeamId === "string" ? storedTeamId : team.id) !== request.teamId ||
-        ["withdrawn", "completed"].includes(team.get("status")))
+    const teams = await tx.get(seasonRef.collection("teamEntries"));
+    const matches = teams.docs.filter(team => (typeof team.get("teamId") === "string" ? team.get("teamId") : team.id) === request.teamId);
+    if (matches.length !== 1 || ["withdrawn", "completed"].includes(matches[0].get("status")))
       throw new Error("FINAL_STAGE_TEAM_NOT_REGISTERED");
     const roster = await tx.get(db.collection("seasonPlayers").where("seasonId", "==", request.seasonId));
     if (!roster.docs.some(d => d.get("teamId") === request.teamId && d.get("playerId") === playerId &&
-        d.get("status") !== "withdrawn" && d.get("createdAt") != null))
+        d.get("status") !== "withdrawn" && d.get("createdAt") !== undefined))
       throw new Error("FINAL_STAGE_INELIGIBLE");
     const registrations = await tx.get(db.collection("finalStagePlayers").where("seasonId", "==", request.seasonId));
     if (registrations.docs.some(d => d.id !== ref.id && d.get("playerId") === playerId))

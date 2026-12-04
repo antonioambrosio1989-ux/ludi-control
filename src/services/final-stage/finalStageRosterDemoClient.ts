@@ -11,6 +11,15 @@ type Dependencies = {
 
 // Explicit test adapter. Do not select this in the live repository.
 export function createFinalStageRosterDemoClient(deps: Dependencies) {
+  return createClient(deps, syntheticId);
+}
+
+// Candidate uses ordinary ID shapes but remains restricted to the demo project.
+export function createFinalStageRosterServerCandidateClient(deps: Dependencies) {
+  return createClient(deps, id => typeof id === "string" && /^[A-Za-z0-9_-]{1,180}$/.test(id));
+}
+
+function createClient(deps: Dependencies, validId: (id: string) => boolean) {
   async function send(action: string, payload: object): Promise<void> {
     if (deps.projectId !== DEMO_PROJECT) throw new Error("DEMO_ONLY");
     const token = await deps.getIdToken();
@@ -31,12 +40,12 @@ export function createFinalStageRosterDemoClient(deps: Dependencies) {
     if (!body || typeof body !== "object" || !("result" in body)) throw new Error("FINAL_STAGE_INVALID_RESPONSE");
   }
   function identity(snapshot: Identity) {
-    if (!syntheticId(snapshot.seasonId) || !syntheticId(snapshot.playerId) || !/^[A-Za-z0-9_-]{1,180}$/.test(snapshot.id))
+    if (!validId(snapshot.seasonId) || !validId(snapshot.playerId) || !/^[A-Za-z0-9_-]{1,180}$/.test(snapshot.id))
       throw new Error("FINAL_STAGE_INVALID_REQUEST");
     return { seasonId: snapshot.seasonId, finalStagePlayerId: snapshot.id, expectedPlayerId: snapshot.playerId };
   }
   function rows(seasonId: string, players: CreateFinalStagePlayerInput[]) {
-    if (!syntheticId(seasonId) || players.some(row => row.seasonId !== seasonId || !syntheticId(row.playerId) || !syntheticId(row.teamId)))
+    if (!validId(seasonId) || players.some(row => row.seasonId !== seasonId || !validId(row.playerId) || !validId(row.teamId)))
       throw new Error("FINAL_STAGE_INVALID_REQUEST");
     return players.map(({ seasonId, playerId, teamId, role, shirtNumber }) => ({ seasonId, playerId, teamId, role, shirtNumber }));
   }
@@ -47,11 +56,11 @@ export function createFinalStageRosterDemoClient(deps: Dependencies) {
       await send("import", { seasonId, players: rows(seasonId, players) });
     },
     async replaceTeamPlayers({ seasonId, teamId, players }: { seasonId: string; teamId: string; players: CreateFinalStagePlayerInput[] }) {
-      if (!syntheticId(teamId) || players.some(row => row.teamId !== teamId)) throw new Error("FINAL_STAGE_INVALID_REQUEST");
+      if (!validId(teamId) || players.some(row => row.teamId !== teamId)) throw new Error("FINAL_STAGE_INVALID_REQUEST");
       await send("replace", { seasonId, replaceTeamId: teamId, players: rows(seasonId, players) });
     },
     async update(snapshot: Identity, input: UpdateFinalStagePlayerInput) {
-      if (snapshot.id !== input.finalStagePlayerId || !syntheticId(input.teamId)) throw new Error("FINAL_STAGE_INVALID_REQUEST");
+      if (snapshot.id !== input.finalStagePlayerId || !validId(input.teamId)) throw new Error("FINAL_STAGE_INVALID_REQUEST");
       await send("update", { ...identity(snapshot), teamId: input.teamId, role: input.role, shirtNumber: input.shirtNumber });
     },
     async remove(snapshot: Identity) {

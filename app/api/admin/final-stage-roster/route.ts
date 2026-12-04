@@ -12,13 +12,13 @@ export async function POST(request: NextRequest) {
   try {
     const { adminDb } = await import("@/src/lib/firebaseAdmin");
     const { requireAdminApi } = await import("@/src/lib/requireAdminApi");
-    const { writeFinalStageRosterDemo, editFinalStageRosterDemo } = await import("@/src/services/final-stage/finalStageRosterDemo");
+    const { writeFinalStageRosterServerCandidate, editFinalStageRosterServerCandidate } = await import("@/src/services/final-stage/finalStageRosterDemo");
     if (Reflect.get(adminDb, "projectId") !== process.env.FIREBASE_ADMIN_PROJECT_ID)
       return Response.json({ error: "DEMO_ONLY" }, { status: 404, headers: { "Cache-Control": "no-store" } });
     return await handleFinalStageDemoApi(request, process.env, {
       authorize: requireAdminApi,
-      write: input => writeFinalStageRosterDemo(adminDb, input),
-      edit: input => editFinalStageRosterDemo(adminDb, input),
+      write: input => writeFinalStageRosterServerCandidate(adminDb, input),
+      edit: input => editFinalStageRosterServerCandidate(adminDb, input),
     });
   } catch {
     return Response.json({ error: "FINAL_STAGE_OPERATION_FAILED" }, { status: 503, headers: { "Cache-Control": "no-store" } });

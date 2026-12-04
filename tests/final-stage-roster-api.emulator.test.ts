@@ -1,6 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
-import { createFinalStageRosterDemoClient } from "../src/services/final-stage/finalStageRosterDemoClient";
+import { createFinalStageRosterDemoClient, createFinalStageRosterServerCandidateClient } from "../src/services/final-stage/finalStageRosterDemoClient";
 import { NextRequest } from "next/server";
 import { getApps, deleteApp } from "firebase-admin/app";
 import type { Firestore } from "firebase-admin/firestore";
@@ -141,5 +141,90 @@ describe("R4.4D Final Stage real emulator API", () => {
     await client.remove(snapshot);
     expect((await roster()).size).toBe(0);
     expect((await db.doc(`players/${playerId}`).get()).exists).toBe(true);
+  });
+  it("round trips ordinary ID shapes and legacy team aliases through the demo-only candidate", async () => {
+    const season = "candidate-season-2026";
+    const team = "candidate-team";
+    const player = "candidate-player";
+    const entry = { seasonId: season, teamId: team, playerId: player, role: "Attaccante" as const, shirtNumber: 9 };
+    const batch = db.batch();
+    batch.set(db.doc(`seasons/${season}`), { synthetic: true, status: "active", regularSeasonClosed: true });
+    batch.set(db.doc(`seasons/${season}/teamEntries/legacy-entry`), { teamId: team, status: "active" });
+    batch.set(db.doc(`players/${player}`), { synthetic: true });
+    batch.set(db.doc("seasonPlayers/candidate-membership"), { ...entry, status: "active", createdAt: null });
+    await batch.commit();
+    const query = db.collection("finalStagePlayers").where("seasonId", "==", season);
+    const index = db.collection("playerMergeShadowIndexRows");
+    const client = createFinalStageRosterServerCandidateClient({ projectId: DEMO_PROJECT,
+      getIdToken: async () => token, transport: (path, init) => post(new NextRequest(`http://localhost${path}`, {
+        method: init.method, headers: init.headers, body: init.body as string,
+      })) });
+    const previousShadow = process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
+    vi.stubEnv("LUDI_PLAYER_MERGE_V3_I5_DEMO", "true");
+    try {
+      await client.createMany([entry]);
+      expect((await query.get()).size).toBe(1);
+      await client.replaceTeamPlayers({ seasonId: season, teamId: team, players: [entry] });
+      const registered = (await query.get()).docs[0];
+      const identity = { id: registered.id, seasonId: season, playerId: player };
+      await client.update(identity, { finalStagePlayerId: registered.id, teamId: team, role: "Difensore", shirtNumber: 10 });
+      expect((await registered.ref.get()).data()).toMatchObject({ playerId: player, role: "Difensore", shirtNumber: 10 });
+      const indexed = await index.where("documentPath", "==", registered.ref.path).get();
+      expect(indexed.size).toBe(1);
+      expect(indexed.docs[0].get("authorization")).toBe(false);
+      await client.remove(identity);
+      expect((await query.get()).empty).toBe(true);
+      expect((await index.where("documentPath", "==", registered.ref.path).get()).empty).toBe(true);
+      expect((await db.doc(`players/${player}`).get()).exists).toBe(true);
+    } finally { vi.stubEnv("LUDI_PLAYER_MERGE_V3_I5_DEMO", previousShadow); }
+  });
+  it("rejects missing membership timestamps and ambiguous legacy team aliases", async () => {
+    const season = "candidate-invalid-season";
+    const team = "candidate-invalid-team";
+    const player = "candidate-invalid-player";
+    const entry = { seasonId: season, teamId: team, playerId: player, role: "Attaccante" };
+    const seasonRef = db.doc(`seasons/${season}`);
+    const membership = db.doc("seasonPlayers/candidate-invalid-membership");
+    const batch = db.batch();
+    batch.set(seasonRef, { synthetic: true, status: "active" });
+    batch.set(seasonRef.collection("teamEntries").doc(team), { teamId: team });
+    batch.set(db.doc(`players/${player}`), { synthetic: true });
+    batch.set(membership, { ...entry, status: "active" });
+    await batch.commit();
+    const query = db.collection("finalStagePlayers").where("seasonId", "==", season);
+    const body = { seasonId: season, players: [entry] };
+    let response = await call("import", body, token);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "FINAL_STAGE_INELIGIBLE" });
+    await membership.update({ createdAt: new Date() });
+    await seasonRef.collection("teamEntries").doc("candidate-duplicate-alias").set({ teamId: team });
+    response = await call("import", body, token);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "FINAL_STAGE_TEAM_NOT_REGISTERED" });
+    expect((await query.get()).empty).toBe(true);
+  });
+  it("keeps ordinary IDs confined to synthetic seasons and rejects mixed seasons or path segments", async () => {
+    const season = "candidate-unmarked-season";
+    const player = "candidate-unmarked-player";
+    const entry = { seasonId: season, teamId: "candidate-team", playerId: player, role: "Attaccante" };
+    const batch = db.batch();
+    batch.set(db.doc(`seasons/${season}`), { status: "active" });
+    batch.set(db.doc(`players/${player}`), { synthetic: true });
+    await batch.commit();
+    const body = { seasonId: season, players: [entry] };
+    let response = await call("import", body, token);
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: "FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE" });
+    for (const invalid of [{ ...entry, seasonId: "other-season" }, { ...entry, playerId: "nested/player" }]) {
+      response = await call("import", { seasonId: season, players: [invalid] }, token);
+      expect(response.status).toBe(400);
+    }
+    expect((await db.collection("finalStagePlayers").where("seasonId", "==", season).get()).empty).toBe(true);
+    const getIdToken = vi.fn(async () => token);
+    const transport = vi.fn(async () => { throw new Error("UNEXPECTED_TRANSPORT"); });
+    const nonDemoClient = createFinalStageRosterServerCandidateClient({ projectId: "ludi-os", getIdToken, transport });
+    await expect(nonDemoClient.createMany([{ ...entry, role: "Attaccante" }])).rejects.toThrow("DEMO_ONLY");
+    expect(getIdToken).not.toHaveBeenCalled();
+    expect(transport).not.toHaveBeenCalled();
   });
 });

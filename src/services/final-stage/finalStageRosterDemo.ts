@@ -35,8 +35,10 @@ export async function writeFinalStageRosterDemo(db: Firestore, request: Request)
     await assertExistingRosterPlayers(db, tx, [...seen]);
     const seasonRef = db.doc(`seasons/${seasonId}`);
     const season = await tx.get(seasonRef);
-    // Deliberately narrower than an operational season guard.
-    if (!season.exists || season.get("synthetic") !== true || season.get("status") !== "draft" ||
+    // Match explicit writable lifecycle states, while retaining stricter demo checks.
+    const status = season.get("status");
+    if (!season.exists || season.get("synthetic") !== true ||
+        (status !== "draft" && status !== "active") ||
         season.get("regularSeasonClosed") === true || season.get("finalStageClosed") === true)
       throw new Error("FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE");
     const teamIds = [...new Set([...players.map(row => row.teamId), ...(replaceTeamId ? [replaceTeamId] : [])])];

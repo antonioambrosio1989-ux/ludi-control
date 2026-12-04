@@ -73,4 +73,31 @@ describe("R4.4D Final Stage demo transaction", () => {
     await expect(writeFinalStageRosterDemo(db, { seasonId: "real", players: [row(34)] })).rejects.toThrow("FINAL_STAGE_INVALID_REQUEST");
     await expect(writeFinalStageRosterDemo(db, { seasonId, players: Array.from({ length: 501 }, (_, i) => row(i)) })).rejects.toThrow("FINAL_STAGE_INVALID_REQUEST");
   });
+  it("allows explicit active seasons", async () => {
+    const season = db.doc(`seasons/${seasonId}`);
+    await season.update({ status: "active" });
+    try {
+      expect(await writeFinalStageRosterDemo(db, { seasonId, players: [row(34)] })).toEqual({ created: 1, removed: 0 });
+      expect((await roster()).docs.filter(d => d.get("playerId") === row(34).playerId)).toHaveLength(1);
+    } finally { await season.update({ status: "draft" }); }
+  });
+  it.each(["completed", "unknown"])("rejects %s seasons without modifying the roster", async status => {
+    const season = db.doc(`seasons/${seasonId}`);
+    const before = (await roster()).docs.map(d => ({ id: d.id, data: d.data() }));
+    await season.update({ status });
+    try {
+      await expect(writeFinalStageRosterDemo(db, { seasonId, replaceTeamId: teamId, players: [] })).rejects.toThrow("FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE");
+      expect((await roster()).docs.map(d => ({ id: d.id, data: d.data() }))).toEqual(before);
+    } finally { await season.update({ status: "draft" }); }
+  });
+  it.each(["regularSeasonClosed", "finalStageClosed"])("preserves the demo restriction for %s", async flag => {
+    const season = db.doc(`seasons/${seasonId}`);
+    const before = (await roster()).docs.map(d => ({ id: d.id, data: d.data() }));
+    await season.update({ [flag]: true });
+    try {
+      await expect(writeFinalStageRosterDemo(db, { seasonId, replaceTeamId: teamId, players: [] })).rejects.toThrow("FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE");
+      expect((await roster()).docs.map(d => ({ id: d.id, data: d.data() }))).toEqual(before);
+    } finally { await season.update({ [flag]: false }); }
+  });
+
 });

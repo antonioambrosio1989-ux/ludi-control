@@ -1,0 +1,61 @@
+import type { CreateFinalStagePlayerInput, FinalStagePlayer, UpdateFinalStagePlayerInput } from "@/src/types/FinalStagePlayer";
+
+const DEMO_PROJECT = "demo-ludi-player-merge-v3";
+const syntheticId = (id: string) => /^r44fs-[A-Za-z0-9_-]{1,160}$/.test(id);
+type Identity = Pick<FinalStagePlayer, "id" | "seasonId" | "playerId">;
+type Dependencies = {
+  projectId: string;
+  getIdToken: () => Promise<string | null>;
+  transport: (path: string, init: RequestInit) => Promise<Response>;
+};
+
+// Explicit test adapter. Do not select this in the live repository.
+export function createFinalStageRosterDemoClient(deps: Dependencies) {
+  async function send(action: string, payload: object): Promise<void> {
+    if (deps.projectId !== DEMO_PROJECT) throw new Error("DEMO_ONLY");
+    const token = await deps.getIdToken();
+    if (!token) throw new Error("ADMIN_AUTH_REQUIRED");
+    const response = await deps.transport("/api/admin/final-stage-roster", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ action, payload }),
+      redirect: "error",
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      const body: unknown = await response.json().catch(() => null);
+      const code = body && typeof body === "object" && "error" in body ? body.error : null;
+      throw new Error(typeof code === "string" && /^[A-Z_]+$/.test(code) ? code : "FINAL_STAGE_OPERATION_FAILED");
+    }
+    const body: unknown = await response.json();
+    if (!body || typeof body !== "object" || !("result" in body)) throw new Error("FINAL_STAGE_INVALID_RESPONSE");
+  }
+  function identity(snapshot: Identity) {
+    if (!syntheticId(snapshot.seasonId) || !syntheticId(snapshot.playerId) || !/^[A-Za-z0-9_-]{1,180}$/.test(snapshot.id))
+      throw new Error("FINAL_STAGE_INVALID_REQUEST");
+    return { seasonId: snapshot.seasonId, finalStagePlayerId: snapshot.id, expectedPlayerId: snapshot.playerId };
+  }
+  function rows(seasonId: string, players: CreateFinalStagePlayerInput[]) {
+    if (!syntheticId(seasonId) || players.some(row => row.seasonId !== seasonId || !syntheticId(row.playerId) || !syntheticId(row.teamId)))
+      throw new Error("FINAL_STAGE_INVALID_REQUEST");
+    return players.map(({ seasonId, playerId, teamId, role, shirtNumber }) => ({ seasonId, playerId, teamId, role, shirtNumber }));
+  }
+  return {
+    async createMany(players: CreateFinalStagePlayerInput[]) {
+      const seasonId = players[0]?.seasonId;
+      if (!seasonId) throw new Error("FINAL_STAGE_INVALID_REQUEST");
+      await send("import", { seasonId, players: rows(seasonId, players) });
+    },
+    async replaceTeamPlayers({ seasonId, teamId, players }: { seasonId: string; teamId: string; players: CreateFinalStagePlayerInput[] }) {
+      if (!syntheticId(teamId) || players.some(row => row.teamId !== teamId)) throw new Error("FINAL_STAGE_INVALID_REQUEST");
+      await send("replace", { seasonId, replaceTeamId: teamId, players: rows(seasonId, players) });
+    },
+    async update(snapshot: Identity, input: UpdateFinalStagePlayerInput) {
+      if (snapshot.id !== input.finalStagePlayerId || !syntheticId(input.teamId)) throw new Error("FINAL_STAGE_INVALID_REQUEST");
+      await send("update", { ...identity(snapshot), teamId: input.teamId, role: input.role, shirtNumber: input.shirtNumber });
+    },
+    async remove(snapshot: Identity) {
+      await send("remove", identity(snapshot));
+    },
+  };
+}

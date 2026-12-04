@@ -10,11 +10,15 @@ type Request = { seasonId: string; replaceTeamId?: string; players: Row[] };
 const syntheticId = (id: unknown): id is string => typeof id === "string" && /^r44fs-[A-Za-z0-9_-]{1,160}$/.test(id);
 const roles = new Set(["Portiere", "Difensore", "Attaccante"]);
 
-export async function writeFinalStageRosterDemo(db: Firestore, request: Request) {
+function assertDemoEnvironment(db: Firestore) {
   if (Reflect.get(db, "projectId") !== DEMO_PROJECT || process.env.GCLOUD_PROJECT !== DEMO_PROJECT ||
       !canApplyMergeInDemo(process.env, DEMO_PROJECT) ||
       !/^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIREBASE_AUTH_EMULATOR_HOST || ""))
     throw new Error("SOLO EMULATORI DEMO");
+}
+
+export async function writeFinalStageRosterDemo(db: Firestore, request: Request) {
+  assertDemoEnvironment(db);
   const { seasonId, replaceTeamId, players } = request;
   if (!syntheticId(seasonId) || (replaceTeamId !== undefined && !syntheticId(replaceTeamId)) ||
       !Array.isArray(players) || players.length > 500 || (!players.length && replaceTeamId === undefined))
@@ -70,5 +74,63 @@ export async function writeFinalStageRosterDemo(db: Firestore, request: Request)
     for (const d of removed) tx.delete(d.ref);
     for (let i = 0; i < rows.length; i++) tx.create(newRefs[i], rows[i]);
     return { created: rows.length, removed: removed.length };
+  });
+}
+
+// Only registration documents are removed, never the player registry or profile.
+// This entry point remains deliberately unavailable to the live application.
+type EditRequest = {
+  seasonId: string;
+  finalStagePlayerId: string;
+} & ({ action: "update"; teamId: string; role: string; shirtNumber?: number | null } |
+     { action: "remove" });
+
+export async function editFinalStageRosterDemo(db: Firestore, request: EditRequest) {
+  assertDemoEnvironment(db);
+  if (!syntheticId(request.seasonId) || typeof request.finalStagePlayerId !== "string" ||
+      !/^[A-Za-z0-9_-]{1,180}$/.test(request.finalStagePlayerId) ||
+      (request.action !== "update" && request.action !== "remove"))
+    throw new Error("FINAL_STAGE_INVALID_REQUEST");
+  if (request.action === "update" && (!syntheticId(request.teamId) || !roles.has(request.role) ||
+      (request.shirtNumber != null && (!Number.isSafeInteger(request.shirtNumber) || request.shirtNumber < 0))))
+    throw new Error("FINAL_STAGE_INVALID_ROW");
+  const ref = db.collection("finalStagePlayers").doc(request.finalStagePlayerId);
+  return db.runTransaction(async tx => {
+    await assertPlayerMergeUnlocked(db, tx);
+    const existing = await tx.get(ref);
+    const playerId: unknown = existing.get("playerId");
+    if (!existing.exists || existing.get("seasonId") !== request.seasonId || !syntheticId(playerId))
+      throw new Error("FINAL_STAGE_DEMO_REGISTRATION_NOT_FOUND");
+    const seasonRef = db.doc(`seasons/${request.seasonId}`);
+    const season = await tx.get(seasonRef);
+    if (!season.exists || season.get("synthetic") !== true ||
+        !["draft", "active"].includes(season.get("status")) ||
+        season.get("regularSeasonClosed") === true || season.get("finalStageClosed") === true)
+      throw new Error("FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE");
+    if (request.action === "remove") {
+      const shadow = await prepareShadowIndex(db, tx);
+      stageShadowIndex(db, tx, shadow, [{ path: ref.path, after: null }]);
+      tx.delete(ref);
+      return { updated: 0, removed: 1 };
+    }
+    await assertExistingRosterPlayers(db, tx, [playerId]);
+    const team = await tx.get(seasonRef.collection("teamEntries").doc(request.teamId));
+    const storedTeamId: unknown = team.get("teamId");
+    if (!team.exists || (typeof storedTeamId === "string" ? storedTeamId : team.id) !== request.teamId ||
+        ["withdrawn", "completed"].includes(team.get("status")))
+      throw new Error("FINAL_STAGE_TEAM_NOT_REGISTERED");
+    const roster = await tx.get(db.collection("seasonPlayers").where("seasonId", "==", request.seasonId));
+    if (!roster.docs.some(d => d.get("teamId") === request.teamId && d.get("playerId") === playerId &&
+        d.get("status") !== "withdrawn" && d.get("createdAt") != null))
+      throw new Error("FINAL_STAGE_INELIGIBLE");
+    const registrations = await tx.get(db.collection("finalStagePlayers").where("seasonId", "==", request.seasonId));
+    if (registrations.docs.some(d => d.id !== ref.id && d.get("playerId") === playerId))
+      throw new Error("FINAL_STAGE_DUPLICATE");
+    const update = { teamId: request.teamId, role: request.role, shirtNumber: request.shirtNumber ?? null,
+      updatedAt: FieldValue.serverTimestamp() };
+    const shadow = await prepareShadowIndex(db, tx);
+    stageShadowIndex(db, tx, shadow, [{ path: ref.path, after: { ...existing.data(), ...update } }]);
+    tx.update(ref, update);
+    return { updated: 1, removed: 0 };
   });
 }

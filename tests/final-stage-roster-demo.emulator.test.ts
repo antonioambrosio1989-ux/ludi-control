@@ -1,7 +1,7 @@
 import { beforeAll, afterAll, describe, it, expect } from "vitest";
 import { initializeApp, deleteApp, type App } from "firebase-admin/app";
 import { getFirestore, Timestamp, type Firestore } from "firebase-admin/firestore";
-import { writeFinalStageRosterDemo } from "../src/services/final-stage/finalStageRosterDemo";
+import { writeFinalStageRosterDemo, editFinalStageRosterDemo } from "../src/services/final-stage/finalStageRosterDemo";
 import { canApplyMergeInDemo, DEMO_PROJECT } from "../src/services/player/playerMergeSafety";
 let app: App;
 let db: Firestore;
@@ -169,6 +169,63 @@ describe("R4.4D Final Stage demo transaction", () => {
       expect((await query.get()).docs.map(d => ({ id: d.id, data: d.data() }))).toEqual(before);
       expect((await revision.get()).data()).toEqual(beforeRevision);
       expect((await index.get()).docs.map(d => ({ id: d.id, data: d.data() }))).toEqual(beforeIndex);
+    } finally {
+      if (flag === undefined) delete process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
+      else process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO = flag;
+    }
+  });
+
+  it("edits an existing registration without changing its identity or creation date", async () => {
+    const original = (await roster()).docs.find(d => d.get("playerId") === row(31).playerId)!;
+    const before = original.data();
+    expect(await editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id,
+      teamId, role: "Difensore", shirtNumber: 99 })).toEqual({ updated: 1, removed: 0 });
+    const after = (await original.ref.get()).data()!;
+    expect(after).toMatchObject({ playerId: before.playerId, seasonId, teamId, role: "Difensore", shirtNumber: 99,
+      createdAt: before.createdAt });
+  });
+  it("rejects an ineligible team move and preserves the registration", async () => {
+    const original = (await roster()).docs.find(d => d.get("playerId") === row(31).playerId)!;
+    const otherTeam = "r44fs-other-team";
+    await db.doc(`seasons/${seasonId}/teamEntries/${otherTeam}`).set({ status: "active" });
+    await expect(editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id,
+      teamId: otherTeam, role: "Difensore" })).rejects.toThrow("FINAL_STAGE_INELIGIBLE");
+    expect((await original.ref.get()).data()).toEqual(original.data());
+  });
+  it("rejects editing a tombstoned identity", async () => {
+    const original = (await roster()).docs.find(d => d.get("playerId") === row(31).playerId)!;
+    const tombstone = db.doc(`playerMergeTombstones/${row(31).playerId}`);
+    await tombstone.set({ synthetic: true });
+    try {
+      await expect(editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id,
+        teamId, role: "Portiere" })).rejects.toThrow("PLAYER_MERGE_MISSING");
+      expect((await original.ref.get()).data()).toEqual(original.data());
+    } finally { await tombstone.delete(); }
+  });
+  it("blocks registration removal under the global mutex", async () => {
+    const original = (await roster()).docs.find(d => d.get("playerId") === row(31).playerId)!;
+    const lock = db.doc("playerMergeLocks/global");
+    await lock.set({ synthetic: true });
+    try {
+      await expect(editFinalStageRosterDemo(db, { action: "remove", seasonId, finalStagePlayerId: original.id }))
+        .rejects.toThrow("PLAYER_MERGE_BUSY");
+      expect((await original.ref.get()).data()).toEqual(original.data());
+    } finally { await lock.delete(); }
+  });
+  it("removes a synthetic registration and its shadow row atomically without deleting the profile", async () => {
+    const original = (await roster()).docs.find(d => d.get("playerId") === row(31).playerId)!;
+    const flag = process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
+    process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO = "true";
+    try {
+      const index = db.collection("playerMergeShadowIndexRows").where("documentPath", "==", original.ref.path);
+      await editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id,
+        teamId, role: "Difensore" });
+      expect((await index.get()).size).toBe(1);
+      expect(await editFinalStageRosterDemo(db, { action: "remove", seasonId, finalStagePlayerId: original.id }))
+        .toEqual({ updated: 0, removed: 1 });
+      expect((await original.ref.get()).exists).toBe(false);
+      expect((await index.get()).empty).toBe(true);
+      expect((await db.doc(`players/${row(31).playerId}`).get()).exists).toBe(true);
     } finally {
       if (flag === undefined) delete process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
       else process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO = flag;

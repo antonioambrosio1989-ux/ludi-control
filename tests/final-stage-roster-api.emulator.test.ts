@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from "node:crypto";
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
+import { createFinalStageRosterDemoClient } from "../src/services/final-stage/finalStageRosterDemoClient";
 import { NextRequest } from "next/server";
 import { getApps, deleteApp } from "firebase-admin/app";
 import type { Firestore } from "firebase-admin/firestore";
@@ -17,7 +18,7 @@ let ordinaryUid: string;
 const seasonId = "r44fs-api-season";
 const teamId = "r44fs-api-team";
 const playerId = "r44fs-api-player";
-const row = { seasonId, teamId, playerId, role: "Attaccante", shirtNumber: 8 };
+const row = { seasonId, teamId, playerId, role: "Attaccante" as const, shirtNumber: 8 };
 const roster = () => db.collection("finalStagePlayers").where("seasonId", "==", seasonId).get();
 const payload = { seasonId, players: [row] };
 async function call(action: string, data: object, bearer?: string) {
@@ -102,6 +103,42 @@ describe("R4.4D Final Stage real emulator API", () => {
     expect((await call("update", edit, token)).status).toBe(200);
     expect((await ref.get()).data()).toMatchObject({ playerId, role: "Difensore", shirtNumber: 9 });
     expect((await call("remove", edit, token)).status).toBe(200);
+    expect((await roster()).size).toBe(0);
+    expect((await db.doc(`players/${playerId}`).get()).exists).toBe(true);
+  });
+  it("round trips the client adapter through authenticated POST and real emulator writes", async () => {
+    expect((await roster()).size).toBe(0);
+    const transport = vi.fn(async (path: string, init: RequestInit) => {
+      expect(path).toBe("/api/admin/final-stage-roster");
+      return post(new NextRequest(`http://localhost${path}`, {
+        method: init.method, headers: init.headers, body: init.body as string,
+      }));
+    });
+    const client = createFinalStageRosterDemoClient({ projectId: DEMO_PROJECT,
+      getIdToken: async () => token, transport });
+    await client.createMany([row]);
+    const original = (await roster()).docs[0];
+    expect(original.data()).toMatchObject(row);
+    await expect(client.createMany([row])).rejects.toThrow();
+    expect((await roster()).size).toBe(1);
+    await client.replaceTeamPlayers({ seasonId, teamId, players: [row] });
+    const registered = (await roster()).docs[0];
+    const snapshot = { id: registered.id, seasonId, playerId };
+    await client.update(snapshot, { finalStagePlayerId: registered.id, teamId, role: "Difensore", shirtNumber: 11 });
+    const updated = (await registered.ref.get()).data();
+    expect(updated).toMatchObject({ playerId, role: "Difensore", shirtNumber: 11 });
+    const stale = { ...snapshot, playerId: "r44fs-stale" };
+    const calls = transport.mock.calls.length;
+    await expect(client.remove(stale)).rejects.toThrow();
+    expect(transport).toHaveBeenCalledTimes(calls + 1);
+    expect((await registered.ref.get()).data()).toEqual(updated);
+    const unauthorized = createFinalStageRosterDemoClient({ projectId: DEMO_PROJECT,
+      getIdToken: async () => ordinaryToken, transport });
+    await expect(unauthorized.remove(snapshot)).rejects.toThrow("ADMIN_AUTH_REQUIRED");
+    const deniedResponse = await transport.mock.results[transport.mock.results.length - 1].value;
+    expect(deniedResponse.status).toBe(403);
+    expect((await registered.ref.get()).data()).toEqual(updated);
+    await client.remove(snapshot);
     expect((await roster()).size).toBe(0);
     expect((await db.doc(`players/${playerId}`).get()).exists).toBe(true);
   });

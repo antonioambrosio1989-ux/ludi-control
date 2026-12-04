@@ -100,4 +100,79 @@ describe("R4.4D Final Stage demo transaction", () => {
     } finally { await season.update({ [flag]: false }); }
   });
 
+  it("imports 500 rows atomically with shadow disabled and rejects a 501-write replacement", async () => {
+    const scaleSeason = "r44fs-scale-season";
+    const scaleTeam = "r44fs-scale-team";
+    const rows = Array.from({ length: 500 }, (_, i) => ({
+      seasonId: scaleSeason, teamId: scaleTeam, playerId: `r44fs-scale-p${i}`, role: "Attaccante",
+    }));
+    const flag = process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
+    delete process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
+    try {
+      await db.doc(`seasons/${scaleSeason}`).set({ synthetic: true, status: "active" });
+      await db.doc(`seasons/${scaleSeason}/teamEntries/${scaleTeam}`).set({ teamId: scaleTeam, status: "active" });
+      for (let offset = 0; offset < rows.length; offset += 200) {
+        const batch = db.batch();
+        for (const entry of rows.slice(offset, offset + 200)) {
+          batch.set(db.doc(`players/${entry.playerId}`), { synthetic: true });
+          batch.set(db.doc(`seasonPlayers/${entry.playerId}`), { ...entry, status: "active", createdAt: Timestamp.now() });
+        }
+        await batch.commit();
+      }
+      const query = db.collection("finalStagePlayers").where("seasonId", "==", scaleSeason);
+      expect(await writeFinalStageRosterDemo(db, { seasonId: scaleSeason, players: rows })).toEqual({ created: 500, removed: 0 });
+      const before = (await query.get()).docs.map(d => ({ id: d.id, data: d.data() }));
+      expect(before).toHaveLength(500);
+      await expect(writeFinalStageRosterDemo(db, { seasonId: scaleSeason, replaceTeamId: scaleTeam, players: [rows[0]] })).rejects.toThrow("FINAL_STAGE_ATOMIC_LIMIT");
+      expect((await query.get()).docs.map(d => ({ id: d.id, data: d.data() }))).toEqual(before);
+    } finally {
+      if (flag === undefined) delete process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
+      else process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO = flag;
+    }
+  });
+
+  it("indexes an atomic replacement and rejects 151 shadow changes without altering data or revision", async () => {
+    const shadowSeason = "r44fs-shadow-season";
+    const shadowTeam = "r44fs-shadow-team";
+    const rows = Array.from({ length: 150 }, (_, i) => ({
+      seasonId: shadowSeason, teamId: shadowTeam, playerId: `r44fs-shadow-p${i}`, role: "Difensore",
+    }));
+    const flag = process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
+    process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO = "true";
+    try {
+      const seed = db.batch();
+      seed.set(db.doc(`seasons/${shadowSeason}`), { synthetic: true, status: "active" });
+      seed.set(db.doc(`seasons/${shadowSeason}/teamEntries/${shadowTeam}`), { teamId: shadowTeam, status: "active" });
+      for (const entry of rows) {
+        seed.set(db.doc(`players/${entry.playerId}`), { synthetic: true });
+        seed.set(db.doc(`seasonPlayers/${entry.playerId}`), { ...entry, status: "active", createdAt: Timestamp.now() });
+      }
+      await seed.commit();
+      const query = db.collection("finalStagePlayers").where("seasonId", "==", shadowSeason);
+      const revision = db.doc("playerMergeShadowIndexState/global");
+      const index = db.collection("playerMergeShadowIndexRows");
+      expect(await writeFinalStageRosterDemo(db, { seasonId: shadowSeason, players: [rows[0]] })).toEqual({ created: 1, removed: 0 });
+      const old = (await query.get()).docs[0];
+      expect((await index.where("documentPath", "==", old.ref.path).get()).size).toBe(1);
+      const epoch = (await revision.get()).get("epoch");
+      expect(await writeFinalStageRosterDemo(db, { seasonId: shadowSeason, replaceTeamId: shadowTeam, players: [rows[1]] })).toEqual({ created: 1, removed: 1 });
+      const current = (await query.get()).docs[0];
+      expect((await index.where("documentPath", "==", old.ref.path).get()).empty).toBe(true);
+      const indexed = await index.where("documentPath", "==", current.ref.path).get();
+      expect(indexed.size).toBe(1);
+      expect(indexed.docs[0].get("authorization")).toBe(false);
+      expect((await revision.get()).get("epoch")).toBe(epoch + 1);
+      const before = (await query.get()).docs.map(d => ({ id: d.id, data: d.data() }));
+      const beforeRevision = (await revision.get()).data();
+      const beforeIndex = (await index.get()).docs.map(d => ({ id: d.id, data: d.data() }));
+      await expect(writeFinalStageRosterDemo(db, { seasonId: shadowSeason, replaceTeamId: shadowTeam, players: rows })).rejects.toThrow("SHADOW_CHANGE_LIMIT");
+      expect((await query.get()).docs.map(d => ({ id: d.id, data: d.data() }))).toEqual(before);
+      expect((await revision.get()).data()).toEqual(beforeRevision);
+      expect((await index.get()).docs.map(d => ({ id: d.id, data: d.data() }))).toEqual(beforeIndex);
+    } finally {
+      if (flag === undefined) delete process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
+      else process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO = flag;
+    }
+  });
+
 });

@@ -43,11 +43,11 @@ export async function writeFinalStageRosterDemo(db: Firestore, request: Request)
     const status = season.get("status");
     if (!season.exists || season.get("synthetic") !== true ||
         (status !== "draft" && status !== "active") ||
-        season.get("regularSeasonClosed") === true || season.get("finalStageClosed") === true)
+        season.get("finalStageClosed") === true)
       throw new Error("FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE");
     const teamIds = [...new Set([...players.map(row => row.teamId), ...(replaceTeamId ? [replaceTeamId] : [])])];
     const teams = teamIds.length ? await tx.getAll(...teamIds.map(id => seasonRef.collection("teamEntries").doc(id))) : [];
-    if (teams.some((team, i) => !team.exists || team.get("teamId") !== teamIds[i] ||
+    if (teams.some((team, i) => !team.exists || (typeof team.get("teamId") === "string" ? team.get("teamId") : team.id) !== teamIds[i] ||
         ["withdrawn", "completed"].includes(team.get("status")))) throw new Error("FINAL_STAGE_TEAM_NOT_REGISTERED");
     const roster = await tx.get(db.collection("seasonPlayers").where("seasonId", "==", seasonId));
     const eligible = new Set(roster.docs.filter(d => d.get("status") !== "withdrawn" && d.get("createdAt") != null)
@@ -107,7 +107,7 @@ export async function editFinalStageRosterDemo(db: Firestore, request: EditReque
     const season = await tx.get(seasonRef);
     if (!season.exists || season.get("synthetic") !== true ||
         !["draft", "active"].includes(season.get("status")) ||
-        season.get("regularSeasonClosed") === true || season.get("finalStageClosed") === true)
+        season.get("finalStageClosed") === true)
       throw new Error("FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE");
     if (request.action === "remove") {
       const shadow = await prepareShadowIndex(db, tx);

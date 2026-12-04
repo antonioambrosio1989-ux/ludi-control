@@ -90,7 +90,8 @@ describe("R4.4D Final Stage demo transaction", () => {
       expect((await roster()).docs.map(d => ({ id: d.id, data: d.data() }))).toEqual(before);
     } finally { await season.update({ status: "draft" }); }
   });
-  it.each(["regularSeasonClosed", "finalStageClosed"])("preserves the demo restriction for %s", async flag => {
+  it("preserves the demo restriction for finalStageClosed", async () => {
+    const flag = "finalStageClosed";
     const season = db.doc(`seasons/${seasonId}`);
     const before = (await roster()).docs.map(d => ({ id: d.id, data: d.data() }));
     await season.update({ [flag]: true });
@@ -252,6 +253,43 @@ describe("R4.4D Final Stage demo transaction", () => {
       if (flag === undefined) delete process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
       else process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO = flag;
     }
+  });
+
+  it("allows all four roster operations after regular season closure, but not final stage closure", async () => {
+    const closedSeason = "r44fs-regular-closed";
+    const closedTeam = "r44fs-closed-team";
+    const entry = { ...row(1), seasonId: closedSeason, teamId: closedTeam };
+    const season = db.doc(`seasons/${closedSeason}`);
+    await season.set({ synthetic: true, status: "active", regularSeasonClosed: true, finalStageClosed: false });
+    await season.collection("teamEntries").doc(closedTeam).set({ teamId: closedTeam, status: "active" });
+    await db.doc("seasonPlayers/r44fs-closed-membership").set({ ...entry, status: "active", createdAt: Timestamp.now() });
+    const query = db.collection("finalStagePlayers").where("seasonId", "==", closedSeason);
+    await writeFinalStageRosterDemo(db, { seasonId: closedSeason, players: [entry] });
+    expect((await query.get()).size).toBe(1);
+    await writeFinalStageRosterDemo(db, { seasonId: closedSeason, replaceTeamId: closedTeam, players: [entry] });
+    const registration = (await query.get()).docs[0];
+    const identity = { seasonId: closedSeason, finalStagePlayerId: registration.id, expectedPlayerId: entry.playerId };
+    await editFinalStageRosterDemo(db, { ...identity, action: "update", teamId: closedTeam, role: "Difensore" });
+    expect((await registration.ref.get()).get("role")).toBe("Difensore");
+    await season.update({ finalStageClosed: true });
+    await expect(editFinalStageRosterDemo(db, { ...identity, action: "remove" })).rejects.toThrow("FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE");
+    await expect(editFinalStageRosterDemo(db, { ...identity, action: "update", teamId: closedTeam, role: "Portiere" })).rejects.toThrow("FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE");
+    expect((await registration.ref.get()).get("role")).toBe("Difensore");
+    await season.update({ finalStageClosed: false });
+    await editFinalStageRosterDemo(db, { ...identity, action: "remove" });
+    expect((await query.get()).empty).toBe(true);
+  });
+
+  it("accepts legacy team documents whose ID supplies the missing teamId", async () => {
+    const legacySeason = "r44fs-legacy-team-season";
+    const legacyTeam = "r44fs-legacy-team";
+    const entry = { ...row(1), seasonId: legacySeason, teamId: legacyTeam };
+    const season = db.doc(`seasons/${legacySeason}`);
+    await season.set({ synthetic: true, status: "active" });
+    await season.collection("teamEntries").doc(legacyTeam).set({ status: "active" });
+    await db.doc("seasonPlayers/r44fs-legacy-team-membership").set({ ...entry, status: "active", createdAt: Timestamp.now() });
+    expect(await writeFinalStageRosterDemo(db, { seasonId: legacySeason, players: [entry] })).toEqual({ created: 1, removed: 0 });
+    expect(await writeFinalStageRosterDemo(db, { seasonId: legacySeason, replaceTeamId: legacyTeam, players: [entry] })).toEqual({ created: 1, removed: 1 });
   });
 
 });

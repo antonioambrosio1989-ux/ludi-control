@@ -82,12 +82,13 @@ export async function writeFinalStageRosterDemo(db: Firestore, request: Request)
 type EditRequest = {
   seasonId: string;
   finalStagePlayerId: string;
+  expectedPlayerId: string;
 } & ({ action: "update"; teamId: string; role: string; shirtNumber?: number | null } |
      { action: "remove" });
 
 export async function editFinalStageRosterDemo(db: Firestore, request: EditRequest) {
   assertDemoEnvironment(db);
-  if (!syntheticId(request.seasonId) || typeof request.finalStagePlayerId !== "string" ||
+  if (!syntheticId(request.seasonId) || !syntheticId(request.expectedPlayerId) || typeof request.finalStagePlayerId !== "string" ||
       !/^[A-Za-z0-9_-]{1,180}$/.test(request.finalStagePlayerId) ||
       (request.action !== "update" && request.action !== "remove"))
     throw new Error("FINAL_STAGE_INVALID_REQUEST");
@@ -101,6 +102,7 @@ export async function editFinalStageRosterDemo(db: Firestore, request: EditReque
     const playerId: unknown = existing.get("playerId");
     if (!existing.exists || existing.get("seasonId") !== request.seasonId || !syntheticId(playerId))
       throw new Error("FINAL_STAGE_DEMO_REGISTRATION_NOT_FOUND");
+    if (playerId !== request.expectedPlayerId) throw new Error("FINAL_STAGE_STALE_IDENTITY");
     const seasonRef = db.doc(`seasons/${request.seasonId}`);
     const season = await tx.get(seasonRef);
     if (!season.exists || season.get("synthetic") !== true ||

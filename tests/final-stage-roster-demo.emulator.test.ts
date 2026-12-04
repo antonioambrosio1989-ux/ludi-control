@@ -178,7 +178,7 @@ describe("R4.4D Final Stage demo transaction", () => {
   it("edits an existing registration without changing its identity or creation date", async () => {
     const original = (await roster()).docs.find(d => d.get("playerId") === row(31).playerId)!;
     const before = original.data();
-    expect(await editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id,
+    expect(await editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id, expectedPlayerId: row(31).playerId,
       teamId, role: "Difensore", shirtNumber: 99 })).toEqual({ updated: 1, removed: 0 });
     const after = (await original.ref.get()).data()!;
     expect(after).toMatchObject({ playerId: before.playerId, seasonId, teamId, role: "Difensore", shirtNumber: 99,
@@ -188,7 +188,7 @@ describe("R4.4D Final Stage demo transaction", () => {
     const original = (await roster()).docs.find(d => d.get("playerId") === row(31).playerId)!;
     const otherTeam = "r44fs-other-team";
     await db.doc(`seasons/${seasonId}/teamEntries/${otherTeam}`).set({ status: "active" });
-    await expect(editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id,
+    await expect(editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id, expectedPlayerId: row(31).playerId,
       teamId: otherTeam, role: "Difensore" })).rejects.toThrow("FINAL_STAGE_INELIGIBLE");
     expect((await original.ref.get()).data()).toEqual(original.data());
   });
@@ -197,7 +197,7 @@ describe("R4.4D Final Stage demo transaction", () => {
     const tombstone = db.doc(`playerMergeTombstones/${row(31).playerId}`);
     await tombstone.set({ synthetic: true });
     try {
-      await expect(editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id,
+      await expect(editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id, expectedPlayerId: row(31).playerId,
         teamId, role: "Portiere" })).rejects.toThrow("PLAYER_MERGE_MISSING");
       expect((await original.ref.get()).data()).toEqual(original.data());
     } finally { await tombstone.delete(); }
@@ -207,21 +207,43 @@ describe("R4.4D Final Stage demo transaction", () => {
     const lock = db.doc("playerMergeLocks/global");
     await lock.set({ synthetic: true });
     try {
-      await expect(editFinalStageRosterDemo(db, { action: "remove", seasonId, finalStagePlayerId: original.id }))
+      await expect(editFinalStageRosterDemo(db, { action: "remove", seasonId, finalStagePlayerId: original.id, expectedPlayerId: row(31).playerId }))
         .rejects.toThrow("PLAYER_MERGE_BUSY");
       expect((await original.ref.get()).data()).toEqual(original.data());
     } finally { await lock.delete(); }
   });
+  it.each(["update", "remove"] as const)("rejects stale identity on %s and preserves data and shadow revision", async action => {
+    const original = (await roster()).docs.find(d => d.get("playerId") === row(31).playerId)!;
+    const flag = process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
+    process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO = "true";
+    try {
+      const revision = db.doc("playerMergeShadowIndexState/global");
+      const index = db.collection("playerMergeShadowIndexRows");
+      const beforeRevision = (await revision.get()).data();
+      const beforeIndex = (await index.get()).docs.map(d => ({ id: d.id, data: d.data() }));
+      const base = { seasonId, finalStagePlayerId: original.id, expectedPlayerId: row(32).playerId };
+      await expect(editFinalStageRosterDemo(db, action === "update"
+        ? { ...base, action, teamId, role: "Portiere" }
+        : { ...base, action })).rejects.toThrow("FINAL_STAGE_STALE_IDENTITY");
+      expect((await original.ref.get()).data()).toEqual(original.data());
+      expect((await revision.get()).data()).toEqual(beforeRevision);
+      expect((await index.get()).docs.map(d => ({ id: d.id, data: d.data() }))).toEqual(beforeIndex);
+    } finally {
+      if (flag === undefined) delete process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
+      else process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO = flag;
+    }
+  });
+
   it("removes a synthetic registration and its shadow row atomically without deleting the profile", async () => {
     const original = (await roster()).docs.find(d => d.get("playerId") === row(31).playerId)!;
     const flag = process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO;
     process.env.LUDI_PLAYER_MERGE_V3_I5_DEMO = "true";
     try {
       const index = db.collection("playerMergeShadowIndexRows").where("documentPath", "==", original.ref.path);
-      await editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id,
+      await editFinalStageRosterDemo(db, { action: "update", seasonId, finalStagePlayerId: original.id, expectedPlayerId: row(31).playerId,
         teamId, role: "Difensore" });
       expect((await index.get()).size).toBe(1);
-      expect(await editFinalStageRosterDemo(db, { action: "remove", seasonId, finalStagePlayerId: original.id }))
+      expect(await editFinalStageRosterDemo(db, { action: "remove", seasonId, finalStagePlayerId: original.id, expectedPlayerId: row(31).playerId }))
         .toEqual({ updated: 0, removed: 1 });
       expect((await original.ref.get()).exists).toBe(false);
       expect((await index.get()).empty).toBe(true);

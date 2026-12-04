@@ -1061,7 +1061,7 @@ async function handleCreateMatch() {
     }
 
     if (
-      !editDate
+      editStatus !== "postponed" && !editDate
     ) {
       setActionError(
         "Inserisci la data della partita.",
@@ -1071,7 +1071,7 @@ async function handleCreateMatch() {
     }
 
     if (
-      !editTime
+      editStatus !== "postponed" && !editTime
     ) {
       setActionError(
         "Inserisci lâ€™orario della partita.",
@@ -1128,10 +1128,10 @@ async function handleCreateMatch() {
             `mw${normalizedMatchweek}`,
 
           date:
-            editDate,
+            editStatus === "postponed" ? editingMatch.date : editDate,
 
           time:
-            editTime,
+            editStatus === "postponed" ? editingMatch.time : editTime,
 
           venue:
             editVenue.trim() ||
@@ -1698,6 +1698,7 @@ async function handleCreateMatch() {
 
               <input
                 type="date"
+                disabled={editStatus === "postponed"}
                 value={
                   editDate
                 }
@@ -1719,6 +1720,7 @@ async function handleCreateMatch() {
               </span>
 
               <select
+                disabled={editStatus === "postponed"}
                 value={
                   editTime
                 }

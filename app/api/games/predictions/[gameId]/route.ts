@@ -1,3 +1,4 @@
+import { getFreePredictionBalance } from "@/src/server/games/FreePredictionCarnetServer";
 import { NextRequest, NextResponse } from "next/server";
 import { requireGamesApiAccess } from "@/src/lib/requireGamesApiAccess";
 import { getPredictionTicket, savePredictionTicket } from "@/src/server/games/prediction/GamesPredictionServer";
@@ -10,7 +11,8 @@ export async function GET(request: NextRequest, context: { params: Promise<{ gam
   if (!access.ok) return access.response;
   try {
     const { gameId } = await context.params;
-    return NextResponse.json({ ticket: await getPredictionTicket(gameId, access.decodedToken.uid) }, { headers: { "Cache-Control": "no-store" } });
+    const carnet = await getFreePredictionBalance(gameId, access.decodedToken.uid);
+    return NextResponse.json({ ticket: await getPredictionTicket(gameId, access.decodedToken.uid), carnet }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) { return predictionError(error); }
 }
 
@@ -28,6 +30,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ga
 function predictionError(error: unknown) {
   const code = error instanceof Error ? error.message : "UNKNOWN_ERROR";
   const messages: Record<string, string> = {
+    CARNET_UNAVAILABLE: "Pronostici gratuiti non ancora configurati.",
+    NO_PREDICTION_CREDITS: "Giocate residue esaurite. Riscatta un codice gratuito.",
     PREDICTION_NOT_CONFIGURED: "Il gioco non è ancora configurato.",
     ACTIVE_SEASON_REQUIRED: "Non esiste una stagione attiva per questa competizione.",
     NO_MATCHWEEK_AVAILABLE: "Nessuna Matchweek disponibile.",

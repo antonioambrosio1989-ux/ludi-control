@@ -80,7 +80,6 @@ export function generateCurrentCandidates(
           metric.family,
           metric.label,
           competitionName,
-          leader.seasonName,
         ),
         answers: answers.answers,
         correctAnswerIndex: answers.correctAnswerIndex,
@@ -115,12 +114,11 @@ export function currentLeaderPrompt(
   family: WeeklyQuizQuestionFamily,
   label: string,
   competitionName: string,
-  seasonName: string,
 ): string {
   if (family === "goals") {
-    return `Chi è il capocannoniere della ${competitionName} ${seasonName} in questo momento?`;
+    return `Chi è il capocannoniere della ${competitionName} in questo momento?`;
   }
-  return `Chi è in testa per ${label} nella ${competitionName} ${seasonName} in questo momento?`;
+  return `Chi è in testa per ${label} nella ${competitionName} in questo momento?`;
 }
 
 export function getSignificantCurrentGroupKeys(

@@ -354,7 +354,7 @@ async function enforceRequestedGameEntitlement({
       NextResponse.json(
         {
           error:
-            "Per partecipare a questo gioco devi acquistarlo singolarmente oppure attivare il Games Pass.",
+            "Per partecipare devi sbloccare questo gioco.",
 
           code:
             "GAME_PURCHASE_REQUIRED",

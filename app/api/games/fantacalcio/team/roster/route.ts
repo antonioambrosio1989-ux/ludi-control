@@ -19,11 +19,11 @@ import {
 
 import {
   resolveGameEntitlement,
+  resolveCurrentGamesSeasonId,
 } from "@/src/server/games/GamesEntitlementServer";
 
 import {
   DEFAULT_FANTASY_ROSTER_RULES,
-  DEFAULT_FANTASY_VISIBILITY_RULES,
 } from "@/src/types/FantasySeason";
 
 import type {
@@ -592,11 +592,6 @@ export async function PUT(
         {}),
     };
 
-    const visibilityRules = {
-      ...DEFAULT_FANTASY_VISIBILITY_RULES,
-      ...(fantasySeason.visibilityRules ??
-        {}),
-    };
 
     /*
      * ========================================================
@@ -670,9 +665,10 @@ export async function PUT(
       );
     }
 
-    if (
-      visibilityRules.requiresGamesPass
-    ) {
+    if (await resolveCurrentGamesSeasonId() !== gamesSeasonId) {
+      return NextResponse.json({error: "La stagione Games non è attiva."}, {status: 409});
+    }
+    {
       const entitlement =
         await resolveGameEntitlement({
           userId,
@@ -689,7 +685,7 @@ export async function PUT(
         return NextResponse.json(
           {
             error:
-              "Per accedere al Fantacalcio serve il Games Pass oppure l’acquisto del singolo gioco.",
+              "Per accedere al Fantacalcio devi sbloccare questo gioco.",
           },
           {
             status:

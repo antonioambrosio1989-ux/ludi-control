@@ -23,14 +23,13 @@ import {
 
 import {
   buildGamesGamePurchaseId,
-  isActiveGamesPassData,
   isActiveSingleGamePurchaseData,
   resolveGameEntitlement,
+  resolveCurrentGamesSeasonId,
 } from "@/src/server/games/GamesEntitlementServer";
 
 import {
   DEFAULT_FANTASY_ROSTER_RULES,
-  DEFAULT_FANTASY_VISIBILITY_RULES,
 } from "@/src/types/FantasySeason";
 
 /*
@@ -434,11 +433,6 @@ export async function POST(
      * ========================================================
      */
 
-    const visibilityRules = {
-      ...DEFAULT_FANTASY_VISIBILITY_RULES,
-      ...(fantasySeason.visibilityRules ??
-        {}),
-    };
 
     /*
      * ========================================================
@@ -467,9 +461,10 @@ export async function POST(
       );
     }
 
-    if (
-      visibilityRules.requiresGamesPass
-    ) {
+    if (await resolveCurrentGamesSeasonId() !== gamesSeasonId) {
+      return NextResponse.json({error: "La stagione Games non è attiva."}, {status: 409});
+    }
+    {
       const entitlement =
         await resolveGameEntitlement({
           userId,
@@ -486,7 +481,7 @@ export async function POST(
         return NextResponse.json(
           {
             error:
-              "Per accedere al Fantacalcio serve il Games Pass oppure l’acquisto del singolo gioco.",
+              "Per accedere al Fantacalcio devi sbloccare questo gioco.",
           },
           {
             status:
@@ -755,18 +750,7 @@ export async function POST(
            * ==================================================
            */
 
-          const latestVisibilityRules = {
-            ...DEFAULT_FANTASY_VISIBILITY_RULES,
-
-            ...(latestFantasySeason
-              .visibilityRules ??
-              {}),
-          };
-
-          if (
-            latestVisibilityRules
-              .requiresGamesPass
-          ) {
+          {
             const gameRef =
               adminDb
                 .collection(
@@ -807,15 +791,6 @@ export async function POST(
               latestGamePriceCents >
               0
             ) {
-              const subscriptionRef =
-                adminDb
-                  .collection(
-                    "gamesSubscriptions",
-                  )
-                  .doc(
-                    `${userId}-${latestGamesSeasonId}`,
-                  );
-
               const purchaseRef =
                 adminDb
                   .collection(
@@ -833,28 +808,17 @@ export async function POST(
                     }),
                   );
 
-              const latestSubscriptionSnapshot =
-                await transaction.get(
-                  subscriptionRef,
-                );
-
               const latestPurchaseSnapshot =
                 await transaction.get(
                   purchaseRef,
                 );
 
-              const hasGamesPass =
-                isActiveGamesPassData(
-                  latestSubscriptionSnapshot.data(),
-                );
-
-              const hasSingleGamePurchase =
-                isActiveSingleGamePurchaseData(
-                  latestPurchaseSnapshot.data(),
-                );
+              const purchase = latestPurchaseSnapshot.data();
+              const hasSingleGamePurchase = purchase?.userId === userId &&
+                purchase.gamesSeasonId === latestGamesSeasonId && purchase.gameId === latestFantasyGameId &&
+                isActiveSingleGamePurchaseData(purchase);
 
               if (
-                !hasGamesPass &&
                 !hasSingleGamePurchase
               ) {
                 return {
@@ -1264,7 +1228,7 @@ export async function POST(
       return NextResponse.json(
         {
           error:
-            "Per accedere al Fantacalcio serve il Games Pass oppure l’acquisto del singolo gioco.",
+            "Per accedere al Fantacalcio devi sbloccare questo gioco.",
         },
         {
           status:

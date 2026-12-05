@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
+import { finalStageLocalUiEnabled } from "../src/services/final-stage/finalStageRosterEnvironment";
 import { handleFinalStageDemoApi } from "../src/services/final-stage/finalStageRosterDemoApi";
 const env: NodeJS.ProcessEnv = {
   NODE_ENV: "test", GCLOUD_PROJECT: "demo-ludi-player-merge-v3",
@@ -54,6 +55,33 @@ describe("Final Stage demo API boundary", () => {
   });
   it("rejects oversized body before dispatch", async () => {
     const d = deps(); expect((await handleFinalStageDemoApi(request({ action: "import", payload, padding: "x".repeat(270000) }), env, d)).status).toBe(413);
+    expect(d.write).not.toHaveBeenCalled();
+  });
+});
+
+const localEnv: NodeJS.ProcessEnv = { ...env, NODE_ENV: "development",
+  GOOGLE_CLOUD_PROJECT: "demo-ludi-player-merge-v3",
+  NEXT_PUBLIC_FIREBASE_PROJECT_ID: "demo-ludi-player-merge-v3",
+  NEXT_PUBLIC_USE_FIREBASE_EMULATORS: "true", LUDI_FINAL_STAGE_LOCAL_UI: "true" };
+
+describe("Final Stage local UI runtime boundary", () => {
+  it("permits the explicitly configured local development UI", async () => {
+    const d = deps();
+    expect(finalStageLocalUiEnabled(localEnv)).toBe(true);
+    expect((await handleFinalStageDemoApi(request({ action: "import", payload }), localEnv, d)).status).toBe(200);
+  });
+  const invalidOverrides: Partial<NodeJS.ProcessEnv>[] = [
+    { NODE_ENV: "production" }, { LUDI_FINAL_STAGE_LOCAL_UI: "false" },
+    { NEXT_PUBLIC_USE_FIREBASE_EMULATORS: "false" }, { FIREBASE_ADMIN_PROJECT_ID: "ludi-os" },
+    { NEXT_PUBLIC_FIREBASE_PROJECT_ID: "ludi-os" }, { GOOGLE_CLOUD_PROJECT: "ludi-os" },
+    { FIRESTORE_EMULATOR_HOST: "example.invalid:8080" }, { FIREBASE_AUTH_EMULATOR_HOST: "example.invalid:9099" },
+    { LUDI_PLAYER_MERGE_V3_I5_DEMO: "true" },
+  ];
+  it.each(invalidOverrides)("fails closed for %j", async overrides => {
+    const d = deps();
+    expect(finalStageLocalUiEnabled({ ...localEnv, ...overrides })).toBe(false);
+    expect((await handleFinalStageDemoApi(request({ action: "import", payload }), { ...localEnv, ...overrides }, d)).status).toBe(404);
+    expect(d.authorize).not.toHaveBeenCalled();
     expect(d.write).not.toHaveBeenCalled();
   });
 });

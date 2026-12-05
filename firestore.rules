@@ -541,11 +541,8 @@ service cloud.firestore {
       allow read:
         if true;
 
-      allow create, delete: if playerMergeClientWritesUnlocked() && isAdmin();
-      // R4.4D.5E: ordinary edits must not replace the registered identity.
-      // Bulk creation requires a separate guarded server path.
-      allow update: if playerMergeClientWritesUnlocked() && isAdmin()
-        && request.resource.data.playerId == resource.data.playerId;
+      // R4.4D Final Stage cutover candidate: guarded Admin SDK API only.
+      allow create, update, delete: if false;
     }
 
     /*

@@ -165,6 +165,8 @@ const currentSeasonId =
       FinalStagePlayer[]
     >([]);
 
+  const [loadedRosterKey, setLoadedRosterKey] = useState<string | null>(null);
+
   const [
     rosterLoading,
     setRosterLoading,
@@ -374,6 +376,7 @@ const sortedTeams =
         return;
       }
 
+      setLoadedRosterKey(null);
       if (
         !currentSeason?.id ||
         !selectedTeamId
@@ -428,6 +431,7 @@ const sortedTeams =
         setSavedFinalStagePlayers(
           roster,
         );
+        setLoadedRosterKey(JSON.stringify([currentSeason.id, selectedTeamId]));
 
         setSelectedPlayerIds(
           new Set(
@@ -501,6 +505,7 @@ const sortedTeams =
     teamId:
       string,
   ) {
+    setLoadedRosterKey(null);
     setSelectedTeamId(
       teamId,
     );
@@ -674,6 +679,11 @@ const sortedTeams =
       return;
     }
 
+    if (loadedRosterKey !== JSON.stringify([currentSeason.id, selectedTeamId])) {
+      setRosterError("Carica la rosa salvata prima di modificarla.");
+      return;
+    }
+
     const selectedPlayers =
       buildSelectedPlayers();
 
@@ -713,6 +723,7 @@ const sortedTeams =
 
         players:
           selectedPlayers,
+        expectedRoster: savedFinalStagePlayers,
       });
 
       const saved =
@@ -752,12 +763,14 @@ const sortedTeams =
         error,
       );
 
-      setRosterError(
-        error instanceof
-          Error
-          ? error.message
-          : "Impossibile salvare la lista degli ammessi.",
-      );
+      if (error instanceof Error && error.message === "FINAL_STAGE_STALE_ROSTER") {
+        setLoadedRosterKey(null);
+        setRosterError("La rosa è stata modificata. Ricarica la pagina prima di salvare nuovamente.");
+      } else {
+        setRosterError(
+          error instanceof Error ? error.message : "Impossibile salvare la lista degli ammessi.",
+        );
+      }
     } finally {
       setIsSaving(
         false,
@@ -1177,6 +1190,7 @@ const sortedTeams =
                   disabled={
                     isSaving ||
                     rosterLoading ||
+                    loadedRosterKey !== JSON.stringify([currentSeason?.id, selectedTeamId]) ||
                     !hasUnsavedChanges
                   }
                   onClick={() => {

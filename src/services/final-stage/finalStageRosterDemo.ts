@@ -1,22 +1,30 @@
-import { FieldValue, type Firestore } from "firebase-admin/firestore";
-import { canApplyMergeInDemo, DEMO_PROJECT } from "../player/playerMergeSafety";
+import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
+import { DEMO_PROJECT } from "../player/playerMergeSafety";
+import { finalStageDemoApiEnabled, finalStageLocalUiEnabled } from "./finalStageRosterEnvironment";
 import { assertExistingRosterPlayers, assertPlayerMergeUnlocked } from "../player/playerMergeWriteGuard";
-import { prepareShadowIndex, stageShadowIndex, stageFinalStageRosterShadowIndex } from "../player/playerMergeShadowIndex";
+import { prepareShadowIndex, stageShadowIndex, stageFinalStageRosterShadowIndex, SHADOW_REVISION_PATH, SHADOW_ROWS } from "../player/playerMergeShadowIndex";
 
 // Server candidate remains emulator-only. The legacy demo entry points retain
 // their synthetic-ID contract; the candidate exercises ordinary ID shapes.
 type Row = { seasonId: string; teamId: string; playerId: string; role: string; shirtNumber?: number | null };
-type Request = { seasonId: string; replaceTeamId?: string; players: Row[] };
+type ExpectedRow = { id: string; playerId: string; role: string; shirtNumber: number | null };
+type Request = { seasonId: string; replaceTeamId?: string; players: Row[]; expectedRoster?: ExpectedRow[] };
 const syntheticId = (id: unknown): id is string => typeof id === "string" && /^r44fs-[A-Za-z0-9_-]{1,160}$/.test(id);
 const documentId = (id: unknown): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,180}$/.test(id);
 type IdValidator = (id: unknown) => id is string;
 const roles = new Set(["Portiere", "Difensore", "Attaccante"]);
 
 function assertDemoEnvironment(db: Firestore) {
-  if (Reflect.get(db, "projectId") !== DEMO_PROJECT || process.env.GCLOUD_PROJECT !== DEMO_PROJECT ||
-      !canApplyMergeInDemo(process.env, DEMO_PROJECT) ||
-      !/^(127\.0\.0\.1|localhost):\d+$/.test(process.env.FIREBASE_AUTH_EMULATOR_HOST || ""))
+  if (Reflect.get(db, "projectId") !== DEMO_PROJECT || !finalStageDemoApiEnabled(process.env))
     throw new Error("SOLO EMULATORI DEMO");
+}
+
+// Development UI mode never writes over an initialized Shadow Index. The test
+// mode retains its explicit Shadow Index instrumentation and existing coverage.
+async function assertLocalUiShadowAbsent(db: Firestore, tx: Transaction) {
+  if (!finalStageLocalUiEnabled(process.env)) return;
+  if ((await tx.get(db.doc(SHADOW_REVISION_PATH))).exists || !(await tx.get(db.collection(SHADOW_ROWS).limit(1))).empty)
+    throw new Error("FINAL_STAGE_SHADOW_STATE_PRESENT");
 }
 
 export async function writeFinalStageRosterDemo(db: Firestore, request: Request) {
@@ -29,10 +37,19 @@ export async function writeFinalStageRosterServerCandidate(db: Firestore, reques
 
 async function writeFinalStageRoster(db: Firestore, request: Request, validId: IdValidator) {
   assertDemoEnvironment(db);
-  const { seasonId, replaceTeamId, players } = request;
+  const { seasonId, replaceTeamId, players, expectedRoster } = request;
   if (!validId(seasonId) || (replaceTeamId !== undefined && !validId(replaceTeamId)) ||
       !Array.isArray(players) || players.length > 500 || (!players.length && replaceTeamId === undefined))
     throw new Error("FINAL_STAGE_INVALID_REQUEST");
+  if (replaceTeamId !== undefined && finalStageLocalUiEnabled(process.env) && expectedRoster === undefined)
+    throw new Error("FINAL_STAGE_INVALID_REQUEST");
+  if (expectedRoster !== undefined) {
+    if (replaceTeamId === undefined || !Array.isArray(expectedRoster) || expectedRoster.length > 500 ||
+        expectedRoster.some(row => !row || !documentId(row.id) || !documentId(row.playerId) || !roles.has(row.role) ||
+          (row.shirtNumber !== null && (typeof row.shirtNumber !== "number" || !Number.isFinite(row.shirtNumber)))) ||
+        new Set(expectedRoster.map(row => row.id)).size !== expectedRoster.length)
+      throw new Error("FINAL_STAGE_INVALID_REQUEST");
+  }
   const seen = new Set<string>();
   for (const row of players) {
     if (!row || row.seasonId !== seasonId || !validId(row.teamId) || !validId(row.playerId) ||
@@ -46,6 +63,7 @@ async function writeFinalStageRoster(db: Firestore, request: Request, validId: I
   const newRefs = players.map(() => collection.doc());
   return db.runTransaction(async tx => {
     await assertPlayerMergeUnlocked(db, tx);
+    await assertLocalUiShadowAbsent(db, tx);
     await assertExistingRosterPlayers(db, tx, [...seen]);
     const seasonRef = db.doc(`seasons/${seasonId}`);
     const season = await tx.get(seasonRef);
@@ -71,6 +89,15 @@ async function writeFinalStageRoster(db: Firestore, request: Request, validId: I
       throw new Error("FINAL_STAGE_INELIGIBLE");
     const existing = await tx.get(collection.where("seasonId", "==", seasonId));
     const removed = existing.docs.filter(d => replaceTeamId !== undefined && d.get("teamId") === replaceTeamId);
+    if (expectedRoster !== undefined) {
+      const expected = new Map(expectedRoster.map(row => [row.id, row]));
+      if (removed.length !== expected.size || removed.some(d => {
+        const row = expected.get(d.id);
+        const number = d.get("shirtNumber");
+        return !row || d.get("playerId") !== row.playerId || d.get("role") !== row.role ||
+          (typeof number === "number" && Number.isFinite(number) ? number : null) !== row.shirtNumber;
+      })) throw new Error("FINAL_STAGE_STALE_ROSTER");
+    }
     const removedIds = new Set(removed.map(d => d.id));
     if (existing.docs.some(d => !removedIds.has(d.id) && seen.has(d.get("playerId"))))
       throw new Error("FINAL_STAGE_DUPLICATE");
@@ -121,6 +148,7 @@ async function editFinalStageRoster(db: Firestore, request: EditRequest, validId
   const ref = db.collection("finalStagePlayers").doc(request.finalStagePlayerId);
   return db.runTransaction(async tx => {
     await assertPlayerMergeUnlocked(db, tx);
+    await assertLocalUiShadowAbsent(db, tx);
     const existing = await tx.get(ref);
     const playerId: unknown = existing.get("playerId");
     if (!existing.exists || existing.get("seasonId") !== request.seasonId || !validId(playerId))

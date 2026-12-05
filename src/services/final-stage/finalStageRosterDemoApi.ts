@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
-import { canApplyMergeInDemo, DEMO_PROJECT } from "../player/playerMergeSafety";
+import { finalStageDemoApiEnabled } from "./finalStageRosterEnvironment";
 import type { writeFinalStageRosterDemo, editFinalStageRosterDemo } from "./finalStageRosterDemo";
+export { finalStageDemoApiEnabled } from "./finalStageRosterEnvironment";
 
 type WriteRequest = Parameters<typeof writeFinalStageRosterDemo>[1];
 type EditRequest = Parameters<typeof editFinalStageRosterDemo>[1];
@@ -13,11 +14,6 @@ const MAX_BYTES = 256 * 1024;
 const respond = (status: number, body: object) => Response.json(body, {
   status, headers: { "Cache-Control": "no-store" },
 });
-export function finalStageDemoApiEnabled(env: NodeJS.ProcessEnv): boolean {
-  return env.GCLOUD_PROJECT === DEMO_PROJECT && env.FIREBASE_ADMIN_PROJECT_ID === DEMO_PROJECT &&
-    canApplyMergeInDemo(env, DEMO_PROJECT) &&
-    /^(127\.0\.0\.1|localhost):\d+$/.test(env.FIREBASE_AUTH_EMULATOR_HOST ?? "");
-}
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }

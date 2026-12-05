@@ -195,8 +195,8 @@ describe("R4.4D.5E - Final stage identity immutability", () => {
     await assertFails(adminDb().doc(entry).update({ playerId: "demo-other" }));
   });
 
-  it("allows ordinary role and shirt number updates", async () => {
-    await assertSucceeds(adminDb().doc(entry).update({ role: "Attaccante", shirtNumber: 9 }));
+  it("rejects direct role and shirt number updates after cutover", async () => {
+    await assertFails(adminDb().doc(entry).update({ role: "Attaccante", shirtNumber: 9 }));
   });
 
   it("rejects removing the registered identity by replacement", async () => {

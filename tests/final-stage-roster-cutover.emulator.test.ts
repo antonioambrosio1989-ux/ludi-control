@@ -169,4 +169,37 @@ describe("R4.4D Final Stage restrictive rules cutover (emulator only)", () => {
     expect((await f.roster()).empty).toBe(true);
     expect((await db.doc(`players/${f.playerId}`).get()).exists).toBe(true);
   });
+  it("routes the actual Control repository used by the roster screen through the authenticated API", async () => {
+    const f = await fixture("screen");
+    const transport = vi.fn(async (path: string, init: RequestInit) => post(new NextRequest(`http://localhost${path}`, {
+      method: init.method, headers: init.headers, body: init.body as string,
+    })));
+    vi.doMock("@/src/lib/firebase", () => ({ app: adminClient.app, db: adminClient.clientDb, auth: adminClient.auth }));
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) =>
+      input === "/api/admin/final-stage-roster" && init ? transport(input, init) : originalFetch(input, init));
+    try {
+      const { FirebaseFinalStagePlayerRepository: repository } = await import("../src/services/final-stage/FirebaseFinalStagePlayerRepository");
+      await repository.replaceTeamPlayers({ seasonId: f.seasonId, teamId: f.teamId, players: [f.row], expectedRoster: [] });
+      const saved = await repository.getByTeam({ seasonId: f.seasonId, teamId: f.teamId });
+      expect(saved).toHaveLength(1);
+      expect(saved[0]).toMatchObject(f.row);
+      expect(transport).toHaveBeenCalledTimes(1);
+      await repository.update(saved[0], { finalStagePlayerId: saved[0].id, teamId: f.teamId, role: "Difensore", shirtNumber: 12 });
+      expect((await repository.getById(saved[0].id))?.shirtNumber).toBe(12);
+      const revision = db.doc(SHADOW_REVISION_PATH);
+      const before = (await revision.get()).data();
+      await expect(repository.replaceTeamPlayers({ seasonId: f.seasonId, teamId: f.teamId, players: [f.row], expectedRoster: saved })).rejects.toThrow("FINAL_STAGE_STALE_ROSTER");
+      expect((await repository.getById(saved[0].id))?.shirtNumber).toBe(12);
+      expect((await revision.get()).data()).toEqual(before);
+      await repository.remove(saved[0]);
+      expect((await f.roster()).empty).toBe(true);
+      expect((await db.doc(`players/${f.playerId}`).get()).exists).toBe(true);
+      expect(transport).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.doUnmock("@/src/lib/firebase");
+    }
+  });
+
 });

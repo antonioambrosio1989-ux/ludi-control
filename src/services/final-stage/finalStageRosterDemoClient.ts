@@ -55,9 +55,14 @@ function createClient(deps: Dependencies, validId: (id: string) => boolean) {
       if (!seasonId) throw new Error("FINAL_STAGE_INVALID_REQUEST");
       await send("import", { seasonId, players: rows(seasonId, players) });
     },
-    async replaceTeamPlayers({ seasonId, teamId, players }: { seasonId: string; teamId: string; players: CreateFinalStagePlayerInput[] }) {
-      if (!validId(teamId) || players.some(row => row.teamId !== teamId)) throw new Error("FINAL_STAGE_INVALID_REQUEST");
-      await send("replace", { seasonId, replaceTeamId: teamId, players: rows(seasonId, players) });
+    async replaceTeamPlayers({ seasonId, teamId, players, expectedRoster }: {
+      seasonId: string; teamId: string; players: CreateFinalStagePlayerInput[]; expectedRoster?: FinalStagePlayer[];
+    }) {
+      if (!validId(teamId) || players.some(row => row.teamId !== teamId) ||
+          (expectedRoster !== undefined && (!Array.isArray(expectedRoster) || expectedRoster.some(row => row.seasonId !== seasonId || row.teamId !== teamId))))
+        throw new Error("FINAL_STAGE_INVALID_REQUEST");
+      const expected = expectedRoster?.map(({ id, playerId, role, shirtNumber }) => ({ id, playerId, role, shirtNumber: shirtNumber ?? null }));
+      await send("replace", { seasonId, replaceTeamId: teamId, players: rows(seasonId, players), ...(expected !== undefined ? { expectedRoster: expected } : {}) });
     },
     async update(snapshot: Identity, input: UpdateFinalStagePlayerInput) {
       if (snapshot.id !== input.finalStagePlayerId || !validId(input.teamId)) throw new Error("FINAL_STAGE_INVALID_REQUEST");

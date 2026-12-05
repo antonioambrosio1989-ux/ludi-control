@@ -70,6 +70,51 @@ afterAll(async () => {
   }
 });
 describe("R4.4D Final Stage real emulator API", () => {
+  it("permits the local UI runtime only on the demo project and never overwrites existing Shadow state", async () => {
+    const season = "local-ui-season", team = "local-ui-team", player = "local-ui-player";
+    const entry = { seasonId: season, teamId: team, playerId: player, role: "Attaccante" };
+    const batch = db.batch();
+    batch.set(db.doc(`seasons/${season}`), { synthetic: true, status: "active" });
+    batch.set(db.doc(`seasons/${season}/teamEntries/${team}`), { teamId: team });
+    batch.set(db.doc(`players/${player}`), { synthetic: true });
+    batch.set(db.doc(`seasonPlayers/${player}-membership`), { ...entry, status: "active", createdAt: new Date() });
+    await batch.commit();
+    const shadow = db.doc("playerMergeShadowIndexState/global");
+    const orphan = db.doc("playerMergeShadowIndexRows/local-ui-orphan");
+    expect((await shadow.get()).exists).toBe(false);
+    expect((await db.collection("playerMergeShadowIndexRows").limit(1).get()).empty).toBe(true);
+    const overrides = { NODE_ENV: "development", NEXT_PUBLIC_FIREBASE_PROJECT_ID: DEMO_PROJECT,
+      NEXT_PUBLIC_USE_FIREBASE_EMULATORS: "true", LUDI_FINAL_STAGE_LOCAL_UI: "true", LUDI_PLAYER_MERGE_V3_I5_DEMO: "false" };
+    const previous = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
+    const query = db.collection("finalStagePlayers").where("seasonId", "==", season);
+    try {
+      for (const [key, value] of Object.entries(overrides)) vi.stubEnv(key, value);
+      await shadow.set({ synthetic: true });
+      const rejected = await call("import", { seasonId: season, players: [entry] }, token);
+      expect(rejected.status).toBe(409);
+      expect(await rejected.json()).toEqual({ error: "FINAL_STAGE_SHADOW_STATE_PRESENT" });
+      expect((await query.get()).empty).toBe(true);
+      await shadow.delete();
+      await orphan.set({ synthetic: true });
+      expect((await call("import", { seasonId: season, players: [entry] }, token)).status).toBe(409);
+      await orphan.delete();
+      expect((await call("replace", { seasonId: season, replaceTeamId: team, players: [entry] }, token)).status).toBe(400);
+      const allowed = await call("import", { seasonId: season, players: [entry] }, token);
+      expect(allowed.status).toBe(200);
+      const current = (await query.get()).docs[0];
+      expect(current).toBeDefined();
+      const expectedRoster = [{ id: current.id, playerId: player, role: "Attaccante", shirtNumber: null }];
+      expect((await call("replace", { seasonId: season, replaceTeamId: team, players: [entry], expectedRoster }, token)).status).toBe(200);
+      expect((await query.get()).size).toBe(1);
+      expect((await call("replace", { seasonId: season, replaceTeamId: team, players: [], expectedRoster }, token)).status).toBe(409);
+      expect((await query.get()).size).toBe(1);
+      expect((await shadow.get()).exists).toBe(false);
+    } finally {
+      for (const [key, value] of Object.entries(previous)) vi.stubEnv(key, value);
+      await orphan.delete();
+      await shadow.delete();
+    }
+  });
   it("rejects missing and invalid tokens without writes", async () => {
     expect((await call("import", payload)).status).toBe(401);
     expect((await call("import", payload, "invalid-token")).status).toBe(401);
@@ -309,4 +354,5 @@ describe("R4.4D Final Stage real emulator API", () => {
       await deleteClientApp(app);
     }
   });
+
 });

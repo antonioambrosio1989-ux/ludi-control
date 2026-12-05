@@ -1,6 +1,9 @@
 import { generateKeyPairSync } from "node:crypto";
 import { beforeAll, afterAll, describe, expect, it, vi } from "vitest";
 import { createFinalStageRosterDemoClient, createFinalStageRosterServerCandidateClient } from "../src/services/final-stage/finalStageRosterDemoClient";
+import { initializeApp as initializeClientApp, deleteApp as deleteClientApp } from "firebase/app";
+import { getFirestore as getClientFirestore, terminate as terminateClientFirestore } from "firebase/firestore";
+import { createFirebaseFinalStagePlayerApiRepository } from "../src/services/final-stage/finalStageRosterApiRepository";
 import { NextRequest } from "next/server";
 import { getApps, deleteApp } from "firebase-admin/app";
 import type { Firestore } from "firebase-admin/firestore";
@@ -226,5 +229,84 @@ describe("R4.4D Final Stage real emulator API", () => {
     await expect(nonDemoClient.createMany([{ ...entry, role: "Attaccante" }])).rejects.toThrow("DEMO_ONLY");
     expect(getIdToken).not.toHaveBeenCalled();
     expect(transport).not.toHaveBeenCalled();
+  });
+  it("uses the shared Firestore reads and API-only writes in the explicit demo repository", async () => {
+    const season = "repository-season";
+    const team = "repository-team";
+    const player = "repository-player";
+    const successor = "repository-successor";
+    const entry = { seasonId: season, teamId: team, playerId: player, role: "Attaccante" as const };
+    const batch = db.batch();
+    batch.set(db.doc(`seasons/${season}`), { synthetic: true, status: "active", regularSeasonClosed: true });
+    batch.set(db.doc(`seasons/${season}/teamEntries/${team}`), { teamId: team, status: "active" });
+    for (const id of [player, successor]) {
+      batch.set(db.doc(`players/${id}`), { synthetic: true });
+      batch.set(db.doc(`seasonPlayers/${id}-membership`), { ...entry, playerId: id, status: "active", createdAt: new Date() });
+    }
+    await batch.commit();
+    const app = initializeClientApp({ projectId: DEMO_PROJECT, apiKey: "demo-key" }, "r44-final-stage-repository");
+    const transport = vi.fn(async (path: string, init: RequestInit) => post(new NextRequest(`http://localhost${path}`, {
+      method: init.method, headers: init.headers, body: init.body as string,
+    })));
+    try {
+      const repo = createFirebaseFinalStagePlayerApiRepository({ app, getIdToken: async () => token, transport });
+      expect(await repo.getBySeason(season)).toEqual([]);
+      await repo.createMany([entry]);
+      const imported = await repo.getByTeam({ seasonId: season, teamId: team });
+      expect(imported).toHaveLength(1);
+      expect(imported[0]).toMatchObject(entry);
+      expect(imported[0].shirtNumber).toBeUndefined();
+      const subscribed = await new Promise<string[]>((resolve, reject) => {
+        const timer = setTimeout(() => { stop?.(); reject(new Error("Subscription timed out")); }, 15000);
+        const stop = repo.subscribeBySeason(season, rows => {
+          if (rows.length === 1) { clearTimeout(timer); stop?.(); resolve(rows.map(row => row.playerId)); }
+        }, error => { clearTimeout(timer); stop?.(); reject(error); });
+      });
+      expect(subscribed).toEqual([player]);
+      await repo.replaceTeamPlayers({ seasonId: season, teamId: team, players: [entry] });
+      const displayed = (await repo.getBySeason(season))[0];
+      expect(await repo.getById(displayed.id)).toEqual(displayed);
+      const edit = { finalStagePlayerId: displayed.id, teamId: team, role: "Difensore" as const, shirtNumber: 11 };
+      await repo.update(displayed, edit);
+      expect(await repo.getById(displayed.id)).toMatchObject({ playerId: player, role: "Difensore", shirtNumber: 11 });
+      // Synthetic admin fixture models a registration whose identity changed after display.
+      const ref = db.doc(`finalStagePlayers/${displayed.id}`);
+      await ref.update({ playerId: successor });
+      const changed = (await ref.get()).data();
+      const calls = transport.mock.calls.length;
+      await expect(repo.update(displayed, edit)).rejects.toThrow("FINAL_STAGE_STALE_IDENTITY");
+      await expect(repo.remove(displayed)).rejects.toThrow("FINAL_STAGE_STALE_IDENTITY");
+      expect(transport).toHaveBeenCalledTimes(calls + 2);
+      expect((await ref.get()).data()).toEqual(changed);
+      const refreshed = await repo.getById(displayed.id);
+      expect(refreshed).toMatchObject({ playerId: successor });
+      if (!refreshed) throw new Error("Missing synthetic registration");
+      await repo.remove(refreshed);
+      expect(await repo.getByTeam({ seasonId: season, teamId: team })).toEqual([]);
+      expect(await repo.getById(displayed.id)).toBeUndefined();
+      expect((await db.doc(`players/${player}`).get()).exists).toBe(true);
+      expect((await db.doc(`players/${successor}`).get()).exists).toBe(true);
+    } finally {
+      await terminateClientFirestore(getClientFirestore(app, "default"));
+      await deleteClientApp(app);
+    }
+  });
+  it("refuses repository creation for another project or a non-loopback emulator host", async () => {
+    const otherApp = initializeClientApp({ projectId: "demo-r44-other", apiKey: "demo-key" }, "r44-other-repository");
+    const app = initializeClientApp({ projectId: DEMO_PROJECT, apiKey: "demo-key" }, "r44-host-repository");
+    const getIdToken = vi.fn(async () => token);
+    const transport = vi.fn(async () => { throw new Error("UNEXPECTED_TRANSPORT"); });
+    const host = process.env.FIRESTORE_EMULATOR_HOST;
+    try {
+      expect(() => createFirebaseFinalStagePlayerApiRepository({ app: otherApp, getIdToken, transport })).toThrow("DEMO_ONLY");
+      vi.stubEnv("FIRESTORE_EMULATOR_HOST", "example.invalid:8080");
+      expect(() => createFirebaseFinalStagePlayerApiRepository({ app, getIdToken, transport })).toThrow("DEMO_ONLY");
+      expect(getIdToken).not.toHaveBeenCalled();
+      expect(transport).not.toHaveBeenCalled();
+    } finally {
+      vi.stubEnv("FIRESTORE_EMULATOR_HOST", host);
+      await deleteClientApp(otherApp);
+      await deleteClientApp(app);
+    }
   });
 });

@@ -1,5 +1,7 @@
 import "server-only";
 
+import { assertGameWriteUnlocked, withGameOperationWrite } from "@/src/server/games/PlayerMergeGameWriteGuard";
+
 import {
   FieldValue,
   type DocumentData,
@@ -771,7 +773,16 @@ async function resolveParticipationAccess({
  * ============================================================
  */
 
-export async function createWeeklyAttempt({
+// Acquire the merge-visible lease before loading the live week/questions.
+// A preloaded context could otherwise straddle a completed merge.
+export async function createWeeklyAttempt(input: Parameters<typeof loadWeeklyQuizContext>[0]) {
+  return withGameOperationWrite(quizAdminDb, "quiz-attempt", async () => {
+    const context = await loadWeeklyQuizContext(input);
+    return createWeeklyAttemptFromContext({ context, user: input.user });
+  });
+}
+
+async function createWeeklyAttemptFromContext({
   context,
   user,
 }: {
@@ -1305,6 +1316,7 @@ export async function saveWeeklyAnswer({
     async (
       transaction,
     ) => {
+      await assertGameWriteUnlocked(quizAdminDb, transaction);
       const snapshot =
         await transaction.get(
           attemptRef,
@@ -1462,7 +1474,15 @@ export async function saveWeeklyAnswer({
  * ============================================================
  */
 
-export async function finalizeWeeklyAttempt({
+// Cover the initial attempt read, preview update, result transaction and
+// leaderboard response. Recovery/rollover callers use this same entry point.
+export async function finalizeWeeklyAttempt(
+  input: Parameters<typeof finalizeWeeklyAttemptUnlocked>[0],
+): Promise<FinalizedAttemptResult> {
+  return withGameOperationWrite(quizAdminDb, "quiz-attempt", () => finalizeWeeklyAttemptUnlocked(input));
+}
+
+async function finalizeWeeklyAttemptUnlocked({
   attemptId,
   gameId,
   user,
@@ -3513,6 +3533,9 @@ export function getQuizErrorResponse(
   error:
     unknown,
 ) {
+  if (error instanceof Error && error.message === "PLAYER_MERGE_BUSY") {
+    return { status: 409, message: "Operazione temporaneamente sospesa per manutenzione giocatori. Riprova tra poco." };
+  }
   if (
     error instanceof
     QuizHttpError

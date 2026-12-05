@@ -60,6 +60,22 @@ describe("V3-F3 game write guards (isolated transaction double)", () => {
     expect(work).not.toHaveBeenCalled();
     expect(docs.size).toBe(1);
   });
+  it.each(["quiz-attempt", "games-reset"] as const)("protects %s and releases its lease on errors", async (kind) => {
+    const { db, docs } = fake();
+    const work = vi.fn(async () => {
+      const [path] = [...docs.keys()];
+      expect(path).toMatch(/^playerMergeAutomationLocks\//);
+      expect(docs.get(path)?.kind).toBe(kind);
+      throw new Error("WORK_FAILED");
+    });
+    docs.set("playerMergeLocks/global", {});
+    await expect(withGameOperationWrite(db, kind, work)).rejects.toThrow("PLAYER_MERGE_BUSY");
+    expect(work).not.toHaveBeenCalled();
+    docs.clear();
+    await expect(withGameOperationWrite(db, kind, work)).rejects.toThrow("WORK_FAILED");
+    expect(work).toHaveBeenCalledOnce();
+    expect(docs.size).toBe(0);
+  });
   it("does not run protected work under a merge lock", async () => {
     const { db, docs } = fake();
     docs.set("playerMergeLocks/global", {});

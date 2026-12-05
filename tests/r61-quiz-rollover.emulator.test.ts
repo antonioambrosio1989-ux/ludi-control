@@ -113,6 +113,22 @@ describe("R6.1A.4 automatic Weekly Quiz rollover", () => {
     expect(mocks.generate).not.toHaveBeenCalled();
     await assertReleased();
   });
+  it("reports a failed finalization without suppressing new-week generation, then retries it", async () => {
+    mocks.finalize.mockRejectedValueOnce(new Error("TEST_FINALIZATION_FAILURE"));
+    const first = await call();
+    expect(first.status).toBe(500);
+    expect(await first.json()).toMatchObject({ error: "WEEKLY_QUIZ_FINALIZATION_INCOMPLETE" });
+    expect(mocks.generate).toHaveBeenCalledOnce();
+    expect((await db.doc("gamesQuizAttempts/unfinished").get()).get("status")).toBe("in_progress");
+    await assertReleased();
+    const retry = await call();
+    expect(retry.status).toBe(200);
+    expect(await retry.json()).toMatchObject({ closedWeekIds: ["expired"], finalizedAttempts: 1 });
+    expect(mocks.finalize).toHaveBeenCalledTimes(2);
+    expect(mocks.generate).toHaveBeenCalledTimes(2);
+    expect((await db.doc("gamesQuizAttempts/unfinished").get()).get("status")).toBe("abandoned");
+    await assertReleased();
+  });
   it("returns a failure, releases the lease and permits retry without finalizing twice", async () => {
     mocks.generate.mockRejectedValueOnce(new Error("TEST_GENERATION_FAILURE"));
     expect((await call()).status).toBe(500);

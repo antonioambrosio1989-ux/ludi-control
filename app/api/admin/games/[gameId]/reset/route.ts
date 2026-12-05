@@ -25,6 +25,7 @@ export async function POST(
     const messages: Record<string, string> = {
       GAME_ID_REQUIRED: "Gioco non valido.",
       GAME_NOT_FOUND: "Gioco non trovato.",
+      PLAYER_MERGE_BUSY: "Operazione temporaneamente sospesa per manutenzione giocatori. Riprova tra poco.",
       RESET_NOT_SUPPORTED: "Il reset non è disponibile per questo gioco.",
     };
 
@@ -36,7 +37,7 @@ export async function POST(
             ? "Operazione non autorizzata."
             : "Impossibile azzerare il gioco."),
       },
-      { status: unauthorized ? 403 : code === "GAME_NOT_FOUND" ? 404 : 400 },
+      { status: unauthorized ? 403 : code === "PLAYER_MERGE_BUSY" ? 409 : code === "GAME_NOT_FOUND" ? 404 : 400 },
     );
   }
 }

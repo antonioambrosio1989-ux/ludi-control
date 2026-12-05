@@ -10,7 +10,7 @@ export async function assertGameWriteUnlocked(db: Firestore, tx: Transaction): P
 // candidate snapshots, and through all awaited writes (including recursive deletes).
 // The V3 merge mutex checks this same collection transactionally. No TTL.
 export async function withGameOperationWrite<T>(
-  db: Firestore, kind: "voting-admin" | "quiz-rollover", work: () => Promise<T>,
+  db: Firestore, kind: "voting-admin" | "quiz-rollover" | "quiz-attempt" | "games-reset", work: () => Promise<T>,
 ): Promise<T> {
   const token = randomUUID();
   const ref = db.collection("playerMergeAutomationLocks").doc(token);

@@ -10,7 +10,6 @@ import {
   authenticateQuizUser,
   createWeeklyAttempt,
   getQuizErrorResponse,
-  loadWeeklyQuizContext,
   QuizHttpError,
 } from "@/src/server/games/quiz/GamesQuizServer";
 
@@ -72,18 +71,10 @@ export async function POST(
       body.gamesSeasonId?.trim() ??
       "";
 
-    const quizContext =
-      await loadWeeklyQuizContext({
-        gameId,
-        gamesSeasonId,
-        user,
-      });
-
     const response =
       await createWeeklyAttempt({
-        context:
-          quizContext,
-
+        gameId,
+        gamesSeasonId,
         user,
       });
 

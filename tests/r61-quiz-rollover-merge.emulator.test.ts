@@ -38,6 +38,20 @@ describe("R6.1A.4 actual merge mutex and quiz rollover exclusion", () => {
       expect((await db.collection("playerMergeAutomationLocks").get()).empty).toBe(true);
     } finally { await releasePlayerMergeLock(db, token); }
   });
+  it.each(["quiz-attempt", "games-reset"] as const)("refuses merge/restore under %s leases", async (kind) => {
+    await withGameOperationWrite(db, kind, async () => {
+      for (const action of ["apply", "restore-apply"] as const) {
+        await expect(acquirePlayerMergeLock(db, action)).rejects.toThrow("Automatismi in corso");
+      }
+    });
+    const token = await acquirePlayerMergeLock(db, "apply");
+    try {
+      const work = vi.fn(async () => true);
+      await expect(withGameOperationWrite(db, kind, work)).rejects.toThrow("PLAYER_MERGE_BUSY");
+      expect(work).not.toHaveBeenCalled();
+    } finally { await releasePlayerMergeLock(db, token); }
+    expect((await db.collection("playerMergeAutomationLocks").get()).empty).toBe(true);
+  });
   it("allows only one acquisition in a simultaneous merge/rollover race", async () => {
     let release!: () => void;
     let entered!: () => void;

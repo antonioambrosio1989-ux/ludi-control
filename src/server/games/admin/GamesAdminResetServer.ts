@@ -7,6 +7,7 @@ import type {
 } from "firebase-admin/firestore";
 
 import { adminDb } from "@/src/lib/firebaseAdmin";
+import { withGameOperationWrite } from "@/src/server/games/PlayerMergeGameWriteGuard";
 
 export type GamesAdminResetResult = {
   gameId: string;
@@ -44,6 +45,12 @@ const FANTASY_LINKED_COLLECTIONS = [
 export async function resetGamesGame(
   gameId: string,
 ): Promise<GamesAdminResetResult> {
+  // The actual reset spans reads and recursive deletes. Never let a merge
+  // apply or restore start while any of these writes is still in progress.
+  return withGameOperationWrite(adminDb, "games-reset", () => resetGamesGameUnlocked(gameId));
+}
+
+async function resetGamesGameUnlocked(gameId: string): Promise<GamesAdminResetResult> {
   const normalizedGameId = gameId.trim();
   if (!normalizedGameId) throw new Error("GAME_ID_REQUIRED");
 

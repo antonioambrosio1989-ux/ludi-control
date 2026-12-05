@@ -192,7 +192,7 @@ async function runRollover(targetDate: Date) {
       targetDate,
     });
 
-  const finalizedAttempts =
+  const finalization =
     await finalizeExpiredAttempts(
       closed,
     );
@@ -207,6 +207,14 @@ async function runRollover(targetDate: Date) {
       publishImmediately:
         true,
     });
+
+  // Keep the new week available even when an old attempt fails, but do not
+  // acknowledge a partially completed rollover as successful. The Scheduler
+  // retries the same scheduledAt; closed weeks are revisited and generation is
+  // already idempotent. Completed attempts are skipped on retry.
+  if (finalization.failed > 0) {
+    throw new Error("WEEKLY_QUIZ_FINALIZATION_INCOMPLETE");
+  }
 
   return NextResponse.json({
     ok:
@@ -238,7 +246,7 @@ async function runRollover(targetDate: Date) {
         ) =>
           week.id,
       ),
-    finalizedAttempts,
+    finalizedAttempts: finalization.finalized,
   });
 }
 
@@ -475,6 +483,7 @@ async function finalizeExpiredAttempts(
 ) {
   let finalized =
     0;
+  let failed = 0;
 
   for (
     const week of
@@ -543,6 +552,7 @@ async function finalizeExpiredAttempts(
       } catch (
         error
       ) {
+        failed += 1;
         console.error(
           `Impossibile finalizzare il tentativo ${document.id} durante il rollover:`,
           error,
@@ -551,7 +561,7 @@ async function finalizeExpiredAttempts(
     }
   }
 
-  return finalized;
+  return { finalized, failed };
 }
 
 function hasValidAutomationSecret(

@@ -1,6 +1,7 @@
 import "server-only";
 import type { NextRequest } from "next/server";
-import { communicationDemoApiEnabled } from "@/src/services/discipline/communicationDemoEnvironment";
+import { communicationOperationalApiEnabled } from "@/src/services/discipline/communicationDemoEnvironment";
+import { productionOperationalApiEnabled } from "@/src/services/operations/productionOperationalEnvironment";
 import { communicationBodyLimit, parseCommunicationCommand } from "@/src/services/discipline/communicationDemoContract";
 
 export const runtime = "nodejs";
@@ -31,22 +32,24 @@ async function readJson(request: NextRequest): Promise<unknown> {
 }
 
 export async function POST(request: NextRequest) {
-  // No Admin SDK initialization or authentication outside the synthetic demo.
-  if (!communicationDemoApiEnabled(process.env)) return json({ error: "COMM_DEMO_ONLY" }, 404);
+  // Do not initialize Firebase outside the approved operational runtime.
+  if (!communicationOperationalApiEnabled(process.env)) return json({ error: "COMM_DEMO_ONLY" }, 404);
   let committed = false;
   try {
     const { adminDb } = await import("@/src/lib/firebaseAdmin");
-    const { assertCommunicationDemo } = await import("@/src/services/discipline/communicationDemoEnvironment");
-    assertCommunicationDemo(adminDb);
+    const { assertCommunicationOperational } = await import("@/src/services/discipline/communicationDemoEnvironment");
+    assertCommunicationOperational(adminDb);
     const { requireAdminApi } = await import("@/src/lib/requireAdminApi");
-    const actor = await requireAdminApi(request);
+    const actor = await requireAdminApi(request, productionOperationalApiEnabled(process.env));
+    if (request.headers.get("content-type")?.split(";")[0].trim().toLowerCase() !== "application/json")
+      return json({ error: "COMM_INVALID" }, 415);
     const command = parseCommunicationCommand(await readJson(request));
-    const { readCommunicationDemo, writeCommunicationDemo } = await import("@/src/services/discipline/communicationWriteDemo");
+    const { readCommunicationOperational, writeCommunicationOperational } = await import("@/src/services/discipline/communicationWriteDemo");
     if (command.action !== "read") {
-      await writeCommunicationDemo(adminDb, command, actor.uid);
+      await writeCommunicationOperational(adminDb, command, actor.uid);
       committed = true;
     }
-    const snapshot = await readCommunicationDemo(adminDb, command, actor.uid);
+    const snapshot = await readCommunicationOperational(adminDb, command, actor.uid);
     return json({ snapshot }, 200);
   } catch (error) {
     // The mutation may have succeeded before a subsequent refresh failed.
@@ -55,7 +58,8 @@ export async function POST(request: NextRequest) {
     const message = error instanceof Error ? error.message : "";
     if (message === "UNAUTHORIZED") return json({ error: "UNAUTHORIZED" }, 401);
     if (message === "FORBIDDEN") return json({ error: "FORBIDDEN" }, 403);
-    if (message === "COMM_DEMO_ONLY") return json({ error: message }, 404);
+    if (message === "COMM_DEMO_ONLY" || message === "OPERATIONAL_API_DISABLED") return json({ error: "COMM_DEMO_ONLY" }, 404);
+    if (message === "OPERATIONAL_COMPETITION_REQUIRED") return json({ error: message }, 409);
     if (message === "COMM_BODY_LIMIT") return json({ error: message }, 413);
     if (message === "COMM_INVALID") return json({ error: message }, 400);
     if (/^(COMM|SHADOW)_[A-Z_]+$/.test(message)) return json({ error: message }, 409);

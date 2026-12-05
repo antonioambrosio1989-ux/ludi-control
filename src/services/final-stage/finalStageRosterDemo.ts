@@ -1,12 +1,13 @@
 import { eligibleFinalStageMembership } from "./finalStageRosterEligibility";
+import { assertProductionOperationalDb, operationalSeasonIdentityAllowed, productionOperationalApiEnabled, productionPlayerCompetitionMatches, productionSeasonCompetitionId, type OperationalMode } from "../operations/productionOperationalEnvironment";
 import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
 import { DEMO_PROJECT } from "../player/playerMergeSafety";
 import { finalStageDemoApiEnabled, finalStageLocalUiEnabled } from "./finalStageRosterEnvironment";
 import { assertExistingRosterPlayers, assertPlayerMergeUnlocked } from "../player/playerMergeWriteGuard";
 import { prepareShadowIndex, stageShadowIndex, stageFinalStageRosterShadowIndex, SHADOW_REVISION_PATH, SHADOW_ROWS } from "../player/playerMergeShadowIndex";
 
-// Server candidate remains emulator-only. The legacy demo entry points retain
-// their synthetic-ID contract; the candidate exercises ordinary ID shapes.
+// Legacy demo entry points remain strictly synthetic. The authenticated server
+// path supports ordinary data only behind the independent production gate.
 type Row = { seasonId: string; teamId: string; playerId: string; role: string; shirtNumber?: number | null };
 type ExpectedRow = { id: string; playerId: string; role: string; shirtNumber: number | null };
 type Request = { seasonId: string; replaceTeamId?: string; players: Row[]; expectedRoster?: ExpectedRow[] };
@@ -20,30 +21,46 @@ function assertDemoEnvironment(db: Firestore) {
     throw new Error("SOLO EMULATORI DEMO");
 }
 
-// Development UI mode never writes over an initialized Shadow Index. The test
-// mode retains its explicit Shadow Index instrumentation and existing coverage.
-async function assertLocalUiShadowAbsent(db: Firestore, tx: Transaction) {
-  if (!finalStageLocalUiEnabled(process.env)) return;
+function serverMode(db: Firestore): OperationalMode {
+  if (productionOperationalApiEnabled(process.env)) {
+    assertProductionOperationalDb(db, process.env);
+    return "production";
+  }
+  assertDemoEnvironment(db);
+  return "demo";
+}
+
+// Production never starts or writes over the demo-only Shadow Index.
+async function assertLocalUiShadowAbsent(db: Firestore, tx: Transaction, mode: OperationalMode) {
+  if (mode !== "production" && !finalStageLocalUiEnabled(process.env)) return;
   if ((await tx.get(db.doc(SHADOW_REVISION_PATH))).exists || !(await tx.get(db.collection(SHADOW_ROWS).limit(1))).empty)
     throw new Error("FINAL_STAGE_SHADOW_STATE_PRESENT");
 }
 
+async function assertProductionRosterCompetition(db: Firestore, tx: Transaction, rawCompetition: unknown, ids: string[]) {
+  const competitionId = productionSeasonCompetitionId(rawCompetition);
+  if (ids.length === 0) return;
+  const profiles = await tx.getAll(...ids.map(id => db.doc(`players/${id}`)));
+  if (profiles.some(profile => !profile.exists || !productionPlayerCompetitionMatches(profile.get("competitionId"), competitionId)))
+    throw new Error("FINAL_STAGE_PLAYER_COMPETITION_MISMATCH");
+}
+
 export async function writeFinalStageRosterDemo(db: Firestore, request: Request) {
-  return writeFinalStageRoster(db, request, syntheticId);
+  assertDemoEnvironment(db);
+  return writeFinalStageRoster(db, request, syntheticId, "demo");
 }
 
 export async function writeFinalStageRosterServerCandidate(db: Firestore, request: Request, actorUid: string) {
   if (!documentId(actorUid)) throw new Error("FORBIDDEN");
-  return writeFinalStageRoster(db, request, documentId, actorUid);
+  return writeFinalStageRoster(db, request, documentId, serverMode(db), actorUid);
 }
 
-async function writeFinalStageRoster(db: Firestore, request: Request, validId: IdValidator, actorUid?: string) {
-  assertDemoEnvironment(db);
+async function writeFinalStageRoster(db: Firestore, request: Request, validId: IdValidator, mode: OperationalMode, actorUid?: string) {
   const { seasonId, replaceTeamId, players, expectedRoster } = request;
   if (!validId(seasonId) || (replaceTeamId !== undefined && !validId(replaceTeamId)) ||
       !Array.isArray(players) || players.length > 500 || (!players.length && replaceTeamId === undefined))
     throw new Error("FINAL_STAGE_INVALID_REQUEST");
-  if (replaceTeamId !== undefined && finalStageLocalUiEnabled(process.env) && expectedRoster === undefined)
+  if (replaceTeamId !== undefined && (mode === "production" || finalStageLocalUiEnabled(process.env)) && expectedRoster === undefined)
     throw new Error("FINAL_STAGE_INVALID_REQUEST");
   if (expectedRoster !== undefined) {
     if (replaceTeamId === undefined || !Array.isArray(expectedRoster) || expectedRoster.length > 500 ||
@@ -68,16 +85,17 @@ async function writeFinalStageRoster(db: Firestore, request: Request, validId: I
     if (actorUid !== undefined && (await tx.get(db.collection("admins").doc(actorUid))).get("active") !== true)
       throw new Error("FORBIDDEN");
     await assertPlayerMergeUnlocked(db, tx);
-    await assertLocalUiShadowAbsent(db, tx);
+    await assertLocalUiShadowAbsent(db, tx, mode);
     await assertExistingRosterPlayers(db, tx, [...seen]);
     const seasonRef = db.doc(`seasons/${seasonId}`);
     const season = await tx.get(seasonRef);
     // Match explicit writable lifecycle states, while retaining stricter demo checks.
     const status = season.get("status");
-    if (!season.exists || season.get("synthetic") !== true ||
+    if (!season.exists || !operationalSeasonIdentityAllowed(mode, season.get("synthetic")) ||
         (status !== "draft" && status !== "active") ||
         season.get("finalStageClosed") === true)
       throw new Error("FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE");
+    if (mode === "production") await assertProductionRosterCompetition(db, tx, season.get("competitionId"), [...seen]);
     const teamIds = [...new Set([...players.map(row => row.teamId), ...(replaceTeamId ? [replaceTeamId] : [])])];
     if (teamIds.length) {
       const teams = await tx.get(seasonRef.collection("teamEntries"));
@@ -124,7 +142,7 @@ async function writeFinalStageRoster(db: Firestore, request: Request, validId: I
 }
 
 // Only registration documents are removed, never the player registry or profile.
-// This entry point remains deliberately unavailable to the live application.
+// Production removal is limited to the exact registration shown to the admin.
 type EditRequest = {
   seasonId: string;
   finalStagePlayerId: string;
@@ -133,16 +151,16 @@ type EditRequest = {
      { action: "remove" });
 
 export async function editFinalStageRosterDemo(db: Firestore, request: EditRequest) {
-  return editFinalStageRoster(db, request, syntheticId);
+  assertDemoEnvironment(db);
+  return editFinalStageRoster(db, request, syntheticId, "demo");
 }
 
 export async function editFinalStageRosterServerCandidate(db: Firestore, request: EditRequest, actorUid: string) {
   if (!documentId(actorUid)) throw new Error("FORBIDDEN");
-  return editFinalStageRoster(db, request, documentId, actorUid);
+  return editFinalStageRoster(db, request, documentId, serverMode(db), actorUid);
 }
 
-async function editFinalStageRoster(db: Firestore, request: EditRequest, validId: IdValidator, actorUid?: string) {
-  assertDemoEnvironment(db);
+async function editFinalStageRoster(db: Firestore, request: EditRequest, validId: IdValidator, mode: OperationalMode, actorUid?: string) {
   if (!validId(request.seasonId) || !validId(request.expectedPlayerId) || typeof request.finalStagePlayerId !== "string" ||
       !/^[A-Za-z0-9_-]{1,180}$/.test(request.finalStagePlayerId) ||
       (request.action !== "update" && request.action !== "remove"))
@@ -156,7 +174,7 @@ async function editFinalStageRoster(db: Firestore, request: EditRequest, validId
     if (actorUid !== undefined && (await tx.get(db.collection("admins").doc(actorUid))).get("active") !== true)
       throw new Error("FORBIDDEN");
     await assertPlayerMergeUnlocked(db, tx);
-    await assertLocalUiShadowAbsent(db, tx);
+    await assertLocalUiShadowAbsent(db, tx, mode);
     const existing = await tx.get(ref);
     const playerId: unknown = existing.get("playerId");
     if (!existing.exists || existing.get("seasonId") !== request.seasonId || !validId(playerId))
@@ -164,10 +182,14 @@ async function editFinalStageRoster(db: Firestore, request: EditRequest, validId
     if (playerId !== request.expectedPlayerId) throw new Error("FINAL_STAGE_STALE_IDENTITY");
     const seasonRef = db.doc(`seasons/${request.seasonId}`);
     const season = await tx.get(seasonRef);
-    if (!season.exists || season.get("synthetic") !== true ||
+    if (!season.exists || !operationalSeasonIdentityAllowed(mode, season.get("synthetic")) ||
         !["draft", "active"].includes(season.get("status")) ||
         season.get("finalStageClosed") === true)
       throw new Error("FINAL_STAGE_DEMO_SEASON_NOT_WRITABLE");
+    if (mode === "production") {
+      await assertExistingRosterPlayers(db, tx, [playerId]);
+      await assertProductionRosterCompetition(db, tx, season.get("competitionId"), [playerId]);
+    }
     if (request.action === "remove") {
       const shadow = await prepareShadowIndex(db, tx);
       stageShadowIndex(db, tx, shadow, [{ path: ref.path, after: null }]);

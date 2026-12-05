@@ -1,4 +1,5 @@
 import type { CreateFinalStagePlayerInput, FinalStagePlayer, UpdateFinalStagePlayerInput } from "@/src/types/FinalStagePlayer";
+import { OPERATIONAL_PROJECT } from "../operations/productionOperationalEnvironment";
 
 const DEMO_PROJECT = "demo-ludi-player-merge-v3";
 const syntheticId = (id: string) => /^r44fs-[A-Za-z0-9_-]{1,160}$/.test(id);
@@ -14,14 +15,20 @@ export function createFinalStageRosterDemoClient(deps: Dependencies) {
   return createClient(deps, syntheticId);
 }
 
-// Candidate uses ordinary ID shapes but remains restricted to the demo project.
+// Preserve the existing demo-only adapter contract.
 export function createFinalStageRosterServerCandidateClient(deps: Dependencies) {
   return createClient(deps, id => typeof id === "string" && /^[A-Za-z0-9_-]{1,180}$/.test(id));
 }
 
-function createClient(deps: Dependencies, validId: (id: string) => boolean) {
+// Only the actual live repository can opt into this client. Server authorization
+// remains mandatory even if a caller manufactures its own request.
+export function createFinalStageRosterOperationalClient(deps: Dependencies, productionEnabled: boolean) {
+  return createClient(deps, id => typeof id === "string" && /^[A-Za-z0-9_-]{1,180}$/.test(id), productionEnabled);
+}
+
+function createClient(deps: Dependencies, validId: (id: string) => boolean, productionEnabled = false) {
   async function send(action: string, payload: object): Promise<void> {
-    if (deps.projectId !== DEMO_PROJECT) throw new Error("DEMO_ONLY");
+    if (deps.projectId !== DEMO_PROJECT && !(productionEnabled && deps.projectId === OPERATIONAL_PROJECT)) throw new Error("DEMO_ONLY");
     const token = await deps.getIdToken();
     if (!token) throw new Error("ADMIN_AUTH_REQUIRED");
     const response = await deps.transport("/api/admin/final-stage-roster", {

@@ -1,17 +1,17 @@
 import { app, auth, db } from "@/src/lib/firebase";
 import type { CreateFinalStagePlayerInput, FinalStagePlayer } from "@/src/types/FinalStagePlayer";
 import { createFinalStageRosterReadRepository } from "./finalStageRosterReadRepository";
-import { createFinalStageRosterServerCandidateClient } from "./finalStageRosterDemoClient";
+import { createFinalStageRosterOperationalClient } from "./finalStageRosterDemoClient";
+import { productionOperationalClientEnabled } from "../operations/productionOperationalEnvironment";
 
 export { createFirebaseFinalStagePlayerApiRepository } from "./finalStageRosterApiRepository";
 
-// Local integration candidate: all writes use the guarded API, without a direct
-// Firestore fallback. The adapter rejects non-demo project IDs before sending.
-const writes = createFinalStageRosterServerCandidateClient({
+// All writes use the guarded API, without a direct Firestore fallback.
+const writes = createFinalStageRosterOperationalClient({
   projectId: app.options.projectId ?? "",
   getIdToken: async () => auth.currentUser ? auth.currentUser.getIdToken() : null,
   transport: (path, init) => fetch(path, init),
-});
+}, productionOperationalClientEnabled(process.env.NODE_ENV, app.options.projectId, process.env.NEXT_PUBLIC_USE_FIREBASE_EMULATORS));
 
 export const FirebaseFinalStagePlayerRepository = {
   ...createFinalStageRosterReadRepository(db),

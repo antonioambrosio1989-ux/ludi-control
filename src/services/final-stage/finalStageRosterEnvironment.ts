@@ -1,7 +1,7 @@
 import { canApplyMergeInDemo, DEMO_PROJECT } from "../player/playerMergeSafety";
+import { productionOperationalApiEnabled } from "../operations/productionOperationalEnvironment";
 
-// Release is deliberately not enabled here. The real application repository
-// can be exercised in a local Next.js development session with synthetic data.
+// The local UI and demo boundaries remain strictly isolated.
 export function finalStageLocalUiEnabled(env: NodeJS.ProcessEnv): boolean {
   return env.NODE_ENV === "development" && env.LUDI_FINAL_STAGE_LOCAL_UI === "true" &&
     env.GCLOUD_PROJECT === DEMO_PROJECT && env.GOOGLE_CLOUD_PROJECT === DEMO_PROJECT &&
@@ -21,4 +21,9 @@ export function finalStageDemoApiEnabled(env: NodeJS.ProcessEnv): boolean {
     canApplyMergeInDemo(env, DEMO_PROJECT) &&
     /^(127\.0\.0\.1|localhost):\d+$/.test(env.FIREBASE_AUTH_EMULATOR_HOST ?? "")
   );
+}
+
+// The production opt-in is separate from the demo-only merge guard.
+export function finalStageOperationalApiEnabled(env: NodeJS.ProcessEnv): boolean {
+  return finalStageDemoApiEnabled(env) || productionOperationalApiEnabled(env);
 }

@@ -7,7 +7,8 @@ export type CommunicationEditorSnapshot<T> = { version: string | null; communica
 type EditorCommunication = OfficialCommunication | FinalStageOfficialCommunication;
 function errorMessage(code: string): string {
   switch (code) {
-    case "COMM_DEMO_ONLY": return "Servizio comunicati disponibile soltanto negli emulatori demo.";
+    case "COMM_DEMO_ONLY": return "Servizio comunicati non abilitato in questo ambiente.";
+    case "OPERATIONAL_COMPETITION_REQUIRED": case "COMM_PLAYER_COMPETITION_MISMATCH": return "Competizione non verificabile o giocatore appartenente a un’altra competizione.";
     case "COMM_STALE": return "Il comunicato è stato modificato. Ricarica la pagina prima di proseguire.";
     case "COMM_BUSY": return "Unione anagrafica in corso: operazione bloccata.";
     case "COMM_PLAYER_UNAVAILABLE": return "Uno o più riferimenti ai giocatori non sono più disponibili.";

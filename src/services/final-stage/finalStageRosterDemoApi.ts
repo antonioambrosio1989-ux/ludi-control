@@ -1,5 +1,5 @@
 import type { NextRequest } from "next/server";
-import { finalStageDemoApiEnabled } from "./finalStageRosterEnvironment";
+import { finalStageOperationalApiEnabled } from "./finalStageRosterEnvironment";
 import type { writeFinalStageRosterDemo, editFinalStageRosterDemo } from "./finalStageRosterDemo";
 export { finalStageDemoApiEnabled } from "./finalStageRosterEnvironment";
 
@@ -37,9 +37,9 @@ async function readBody(request: NextRequest): Promise<unknown> {
     return JSON.parse(body + decoder.decode()) as unknown;
   } finally { reader.releaseLock(); }
 }
-// Deliberately demo-only. The transactional service validates all row fields.
+// The transactional service independently validates runtime, actor and all row fields.
 export async function handleFinalStageDemoApi(request: NextRequest, env: NodeJS.ProcessEnv, deps: Dependencies) {
-  if (!finalStageDemoApiEnabled(env)) return respond(404, { error: "DEMO_ONLY" });
+  if (!finalStageOperationalApiEnabled(env)) return respond(404, { error: "DEMO_ONLY" });
   let actor: { uid: string };
   try { actor = await deps.authorize(request); }
   catch (error) {
@@ -70,6 +70,8 @@ export async function handleFinalStageDemoApi(request: NextRequest, env: NodeJS.
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
     if (code === "FORBIDDEN") return respond(403, { error: "ADMIN_AUTH_REQUIRED" });
+    if (code === "OPERATIONAL_API_DISABLED") return respond(404, { error: "DEMO_ONLY" });
+    if (code === "OPERATIONAL_COMPETITION_REQUIRED") return respond(409, { error: code });
     if (code === "FINAL_STAGE_INVALID_REQUEST" || code === "FINAL_STAGE_INVALID_ROW") return respond(400, { error: code });
     if (/^FINAL_STAGE_[A-Z_]+$/.test(code) || code === "PLAYER_MERGE_BUSY" || code === "PLAYER_MERGE_MISSING")
       return respond(409, { error: code });

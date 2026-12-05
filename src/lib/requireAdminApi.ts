@@ -37,6 +37,7 @@ export type AdminApiAuthorization = {
 
 export async function requireAdminApi(
   request: NextRequest,
+  checkRevoked = false,
 ): Promise<AdminApiAuthorization> {
   const authorizationHeader =
     request.headers.get(
@@ -80,6 +81,7 @@ export async function requireAdminApi(
     decodedToken =
       await adminAuth.verifyIdToken(
         token,
+        checkRevoked,
       );
   } catch {
     throw new Error(

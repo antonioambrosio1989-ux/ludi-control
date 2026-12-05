@@ -1,5 +1,7 @@
 import { FieldValue, type Firestore, type DocumentData, type Timestamp, type Transaction } from "firebase-admin/firestore";
-import { canApplyMergeInDemo, DEMO_PROJECT } from "../player/playerMergeSafety";
+import { assertCommunicationDemo, assertCommunicationLocalUiShadowAbsent } from "./communicationDemoEnvironment";
+import { communicationSyntheticId as syntheticId, parseCommunicationTarget, type CommunicationSnapshot, type CommunicationTarget } from "./communicationDemoContract";
+import { planFinalStageCommunication } from "./finalStageCommunicationPlan";
 import { prepareShadowIndex, stageShadowIndex } from "../player/playerMergeShadowIndex";
 
 import { createDisciplinaryPublicationSyncService } from "./disciplinaryPublicationSyncCore";
@@ -7,30 +9,63 @@ import { mapDisciplinarySuspension } from "./DisciplinaryFirestoreCodec";
 import type { OfficialCommunication } from "../../types/OfficialCommunication";
 
 const fields = ["judgeSanctions", "directRedSanctions", "accumulationSanctions", "warnings"] as const;
-const syntheticId = /^r44comm-[A-Za-z0-9_-]{1,120}$/;
-type Request = { seasonId: string; week: number; phase: "regular" | "finalStage";
-  action: "draft" | "unpublish" | "publish"; expectedVersion: string | null; content?: DocumentData };
+type Request = CommunicationTarget & { action: "draft" | "unpublish" | "publish" | "generate"; expectedVersion: string | null; content?: DocumentData };
 export function communicationVersion(value: Timestamp | undefined): string | null {
   return value ? `${value.seconds}:${value.nanoseconds}` : null;
 }
 
-// Emulator-only candidate. Publication uses a version-matched stored draft.
-// No route or UI caller; no production authorization.
-export async function writeCommunicationDemo(db: Firestore, request: Request): Promise<string> {
-  if (!canApplyMergeInDemo(process.env, String(Reflect.get(db, "projectId"))) ||
-      process.env.GCLOUD_PROJECT !== DEMO_PROJECT || process.env.FIREBASE_ADMIN_PROJECT_ID !== DEMO_PROJECT ||
-      !/^127\.0\.0\.1:\d+$/.test(process.env.FIREBASE_AUTH_EMULATOR_HOST ?? "")) throw new Error("COMM_DEMO_ONLY");
+function communicationRef(db: Firestore, target: CommunicationTarget) {
+  const { seasonId, week, phase } = parseCommunicationTarget(target);
+  return db.collection(phase === "regular" ? "officialCommunications" : "finalStageOfficialCommunications")
+    .doc(`${seasonId}-${phase === "regular" ? "mw" : "fs"}${week}`);
+}
+function assertSyntheticSeason(season: DocumentData | undefined, phase: CommunicationTarget["phase"], write: boolean) {
+  if (!season || season.synthetic !== true || (write && (!["draft", "active"].includes(season.status) ||
+      (phase === "regular" ? season.regularSeasonClosed === true : season.finalStageClosed === true)))) throw new Error("COMM_SEASON");
+}
+function dateValue(value: unknown): string | undefined {
+  if (typeof value === "string") return value;
+  if (value && typeof value === "object" && "toDate" in value && typeof value.toDate === "function") return (value.toDate() as Date).toISOString();
+  return undefined;
+}
+// Document contents and the full Firestore updateTime come from the same snapshot.
+export async function readCommunicationDemo(db: Firestore, target: CommunicationTarget, actorUid?: string): Promise<CommunicationSnapshot> {
+  assertCommunicationDemo(db);
+  const ref = communicationRef(db, target);
+  return db.runTransaction(async tx => {
+    const [season, existing] = await Promise.all([tx.get(db.doc(`seasons/${target.seasonId}`)), tx.get(ref)]);
+    if (actorUid !== undefined && (await tx.get(db.collection("admins").doc(actorUid))).get("active") !== true) throw new Error("FORBIDDEN");
+    assertSyntheticSeason(season.data(), target.phase, false);
+    const data = existing.data();
+    if (!data) return { version: null, communication: null };
+    if (data.seasonId !== target.seasonId || (target.phase === "regular" ? data.matchweek !== target.week : data.finalStageWeek !== target.week)) throw new Error("COMM_IDENTITY");
+    return { version: communicationVersion(existing.updateTime), communication: {
+      id: ref.id, seasonId: target.seasonId, ...(target.phase === "regular" ? { matchweek: target.week } : { phase: "finalStage", finalStageWeek: target.week, roundSlug: `fs${target.week}` }),
+      title: data.title, judgeSanctions: data.judgeSanctions, directRedSanctions: data.directRedSanctions,
+      accumulationSanctions: data.accumulationSanctions, warnings: data.warnings, clubFines: data.clubFines,
+      status: data.status, createdAt: dateValue(data.createdAt), updatedAt: dateValue(data.updatedAt), publishedAt: dateValue(data.publishedAt),
+    } };
+  });
+}
+
+// Emulator-only candidate; regular publication and Final Stage generation are
+// each a single transaction including disciplinary changes and Shadow rows.
+export async function writeCommunicationDemo(db: Firestore, request: Request, actorUid?: string): Promise<string> {
+  assertCommunicationDemo(db);
   const { seasonId, week, phase, action, expectedVersion, content } = request;
-  if (!syntheticId.test(seasonId) || !Number.isSafeInteger(week) || week < 1 || week > 1000 ||
-      !["regular", "finalStage"].includes(phase) || !["draft", "unpublish", "publish"].includes(action)) throw new Error("COMM_INVALID");
-  const id = `${seasonId}-${phase === "regular" ? "mw" : "fs"}${week}`;
-  const ref = db.collection(phase === "regular" ? "officialCommunications" : "finalStageOfficialCommunications").doc(id);
+  const ref = communicationRef(db, request);
+  const id = ref.id;
+  if (!["draft", "unpublish", "publish", "generate"].includes(action) ||
+      (action === "generate" && (phase !== "finalStage" || content !== undefined)) ||
+      (action === "publish" && phase === "finalStage" && content !== undefined)) throw new Error("COMM_INVALID");
   return db.runTransaction(async tx => {
     const [lock, season, existing] = await Promise.all([
       tx.get(db.doc("playerMergeLocks/global")), tx.get(db.doc(`seasons/${seasonId}`)), tx.get(ref),
     ]);
+    if (actorUid !== undefined && (await tx.get(db.collection("admins").doc(actorUid))).get("active") !== true) throw new Error("FORBIDDEN");
     if (lock.exists) throw new Error("COMM_BUSY");
-    if (season.get("synthetic") !== true || !["draft", "active"].includes(season.get("status"))) throw new Error("COMM_SEASON");
+    assertSyntheticSeason(season.data(), phase, true);
+    await assertCommunicationLocalUiShadowAbsent(db, tx);
     if (communicationVersion(existing.updateTime) !== expectedVersion) throw new Error("COMM_STALE");
     const before = existing.data();
     let after: DocumentData;
@@ -40,13 +75,17 @@ export async function writeCommunicationDemo(db: Firestore, request: Request): P
       // Retraction does not introduce or change any historical reference.
       after = { ...before, status: "draft", publishedAt: null, updatedAt: FieldValue.serverTimestamp() };
     } else {
-      if (action === "publish" && (!before || before.status !== "draft" || content !== undefined ||
-          before.id !== id || before.seasonId !== seasonId ||
+      if (action === "publish" && (!before || before.status !== "draft" ||
+          (before.id !== undefined && before.id !== id) || before.seasonId !== seasonId ||
           (phase === "regular" ? before.matchweek !== week : before.finalStageWeek !== week))) throw new Error("COMM_DRAFT_REQUIRED");
-      const payload = action === "publish" ? before : content;
       if (before?.status === "published") throw new Error("COMM_PUBLISHED");
+      if (before && (before.id !== undefined && before.id !== id || before.seasonId !== seasonId ||
+          (phase === "regular" ? before.matchweek !== week : before.finalStageWeek !== week))) throw new Error("COMM_IDENTITY");
+      const generation = action === "generate" ? await planFinalStageCommunication(db, tx, seasonId, week, before) : undefined;
+      if (generation) changes.push(...generation.changes);
+      const payload = generation?.content ?? (action === "publish" ? content ?? before : content);
       if (!payload || typeof payload.title !== "string" || !Array.isArray(payload.clubFines)) throw new Error("COMM_INVALID");
-      const ids = new Set<string>();
+      const ids = new Set<string>(generation?.playerIds ?? []);
       const arrays: DocumentData = {};
       for (const field of fields) {
         const rows: unknown = payload[field];
@@ -58,6 +97,7 @@ export async function writeCommunicationDemo(db: Firestore, request: Request): P
         });
       }
       if (ids.size > 200) throw new Error("COMM_LIMIT");
+      if ([...ids].some(playerId => !syntheticId.test(playerId))) throw new Error("COMM_PLAYER_UNAVAILABLE");
       if (ids.size) {
         const refs = [...ids].flatMap(playerId => [db.doc(`players/${playerId}`), db.doc(`playerMergeTombstones/${playerId}`)]);
         const snapshots = await tx.getAll(...refs);
@@ -107,7 +147,7 @@ async function planSuspensions(db: Firestore, tx: Transaction, communication: Of
       if (reason !== "sportsJudge" && !existing) throw new Error("COMM_SUSPENSION_MISSING");
       if (existing && (existing.playerId !== row.playerId || existing.teamId !== row.teamId || existing.reason !== reason ||
           (reason === "sportsJudge" ? existing.sourceCommunicationId !== communication.id || existing.sourceCommunicationSanctionId !== row.id
-            : existing.sourceMatchweek !== communication.matchweek))) throw new Error("COMM_SUSPENSION_IDENTITY");
+            : !Number.isSafeInteger(existing.sourceMatchweek) || existing.sourceMatchweek < 1 || existing.sourceMatchweek > communication.matchweek))) throw new Error("COMM_SUSPENSION_IDENTITY");
     }
   }
   const validateExisting = (data: DocumentData) => {
@@ -126,6 +166,14 @@ async function planSuspensions(db: Firestore, tx: Transaction, communication: Of
       const existing = raw.get(id);
       if (!existing || changes.has(id)) throw new Error("COMM_SUSPENSION_COLLISION");
       validateExisting(existing);
+      if (existing.reason !== "sportsJudge") {
+        if (existing.status !== "active" || existing.remainingMatches < 1 || existing.totalMatches !== existing.servedMatches + existing.remainingMatches)
+          throw new Error("COMM_SUSPENSION_INACTIVE");
+        const history = existing.servedMatchweeks ?? [];
+        if (!Array.isArray(history) || history.length !== existing.servedMatches || new Set(history).size !== history.length ||
+            history.some((week: unknown) => typeof week !== "number" || !Number.isSafeInteger(week) || week <= existing.sourceMatchweek || week > communication.matchweek))
+          throw new Error("COMM_SUSPENSION_HISTORY_INCOMPLETE");
+      }
       changes.set(id, { ...existing, ...Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined)),
         updatedAt: FieldValue.serverTimestamp(), ...(data.status === "completed" ? { completedAt: FieldValue.serverTimestamp() } : {}) });
     },

@@ -14,13 +14,10 @@ import type {
   OfficialCommunication,
 } from "@/src/types/OfficialCommunication";
 
-import {
-  DisciplinaryPublicationSyncService,
-} from "@/src/services/discipline/DisciplinaryPublicationSyncService";
-
 import { DisciplinaryCommunicationService } from "@/src/services/discipline/DisciplinaryCommunicationService";
 
-import { FirebaseOfficialCommunicationRepository } from "@/src/services/discipline/FirebaseOfficialCommunicationRepository";
+import { communicationAdminClient } from "@/src/services/discipline/communicationAdminClient";
+import type { CommunicationEditorSnapshot } from "@/src/services/discipline/communicationDemoClient";
 
 
 export type DisciplinaryPlayerOption = {
@@ -64,13 +61,27 @@ const EMPTY_CLUB_FINE: CommunicationClubFine = {
   reason: "",
 };
 
-export default function AdminOfficialCommunicationScreen({
+export default function AdminOfficialCommunicationScreen(props: AdminOfficialCommunicationScreenProps) {
+  return <AdminOfficialCommunicationEditor key={`${props.seasonId}:${props.matchweek}`} {...props} />;
+}
+
+function AdminOfficialCommunicationEditor({
   seasonId,
   matchweek,
   playerOptions,
 }: AdminOfficialCommunicationScreenProps) {
   const [communication, setCommunication] =
     useState<OfficialCommunication | null>(null);
+  const [version, setVersion] = useState<string | null | undefined>(undefined);
+  const target = { seasonId, week: matchweek, phase: "regular" as const };
+  function applySnapshot(snapshot: CommunicationEditorSnapshot<OfficialCommunication>) {
+    setVersion(snapshot.version);
+    setCommunication(snapshot.communication);
+  }
+  function writeFailed(error: unknown) {
+    setVersion(undefined);
+    setError(error instanceof Error ? error.message : "Operazione non completata. Ricarica la pagina.");
+  }
 
   const [manualSanction, setManualSanction] =
     useState<CommunicationSanction>(
@@ -109,19 +120,11 @@ export default function AdminOfficialCommunicationScreen({
   useEffect(() => {
   let isCancelled = false;
 
-  FirebaseOfficialCommunicationRepository
-    .getBySeasonAndMatchweek({
-      seasonId,
-      matchweek,
-    })
-    .then((existingCommunication) => {
-      if (isCancelled) {
-        return;
-      }
-
-      setCommunication(
-        existingCommunication,
-      );
+  communicationAdminClient.read<OfficialCommunication>({ seasonId, week: matchweek, phase: "regular" })
+    .then((snapshot) => {
+      if (isCancelled) return;
+      setCommunication(snapshot.communication);
+      setVersion(snapshot.version);
 
       setIsLoading(false);
     })
@@ -132,9 +135,7 @@ export default function AdminOfficialCommunicationScreen({
         return;
       }
 
-      setError(
-        "Non è stato possibile caricare il comunicato.",
-      );
+      setError(loadError instanceof Error ? loadError.message : "Non è stato possibile caricare il comunicato.");
 
       setIsLoading(false);
     });
@@ -145,6 +146,7 @@ export default function AdminOfficialCommunicationScreen({
 }, [seasonId, matchweek]);
 
   async function handleGenerateDraft() {
+    if (version === undefined || communication?.status === "published") return;
     setIsGenerating(true);
     setError(null);
     setSuccessMessage(null);
@@ -173,15 +175,9 @@ export default function AdminOfficialCommunicationScreen({
           result.communication.title,
       };
 
-      const communicationId =
-        await FirebaseOfficialCommunicationRepository.saveDraft(
-          generatedCommunication,
-        );
-
-      setCommunication({
-        ...generatedCommunication,
-        id: communicationId,
-      });
+      applySnapshot(await communicationAdminClient.mutate<OfficialCommunication>({
+        ...target, action: "draft", expectedVersion: version, content: generatedCommunication,
+      }));
 
       setSuccessMessage(
         "Bozza del comunicato generata correttamente.",
@@ -189,18 +185,14 @@ export default function AdminOfficialCommunicationScreen({
     } catch (generateError) {
       console.error(generateError);
 
-      setError(
-        generateError instanceof Error
-          ? generateError.message
-          : "Non è stato possibile generare il comunicato.",
-      );
+      writeFailed(generateError);
     } finally {
       setIsGenerating(false);
     }
   }
 
   async function handleSaveDraft() {
-    if (!communication) {
+    if (!communication || version === undefined || communication.status === "published") {
       return;
     }
 
@@ -209,21 +201,9 @@ export default function AdminOfficialCommunicationScreen({
     setSuccessMessage(null);
 
     try {
-      await FirebaseOfficialCommunicationRepository.updateDraft(
-        {
-          ...communication,
-          status: "draft",
-        },
-      );
-
-      setCommunication((current) =>
-        current
-          ? {
-              ...current,
-              status: "draft",
-            }
-          : current,
-      );
+      applySnapshot(await communicationAdminClient.mutate<OfficialCommunication>({
+        ...target, action: "draft", expectedVersion: version, content: communication,
+      }));
 
       setSuccessMessage(
         "Bozza salvata correttamente.",
@@ -231,50 +211,27 @@ export default function AdminOfficialCommunicationScreen({
     } catch (saveError) {
       console.error(saveError);
 
-      setError(
-        "Non è stato possibile salvare la bozza.",
-      );
+      writeFailed(saveError);
     } finally {
       setIsSaving(false);
     }
   }
 
   async function handlePublish() {
-    if (!communication) {
+    if (!communication || version === undefined) {
       return;
     }
 
+    if (version === null) { setError("Salva la bozza prima di pubblicare."); return; }
     setIsPublishing(true);
     setError(null);
     setSuccessMessage(null);
 
     try {
-      /*
- * Prima sincronizziamo le vere
- * squalifiche disciplinari.
- *
- * Soltanto dopo rendiamo pubblico
- * il comunicato.
- */
-await DisciplinaryPublicationSyncService
-  .sync({
-    communication,
-  });
-  
-  await FirebaseOfficialCommunicationRepository.publish(
-        communication,
-      );
-
-      setCommunication((current) =>
-        current
-          ? {
-              ...current,
-              status: "published",
-              publishedAt:
-                new Date().toISOString(),
-            }
-          : current,
-      );
+      // The server publishes the displayed version and all disciplinary changes atomically.
+      applySnapshot(await communicationAdminClient.mutate<OfficialCommunication>({
+        ...target, action: "publish", expectedVersion: version, content: communication,
+      }));
 
       setSuccessMessage(
         "Comunicato pubblicato correttamente.",
@@ -282,16 +239,14 @@ await DisciplinaryPublicationSyncService
     } catch (publishError) {
       console.error(publishError);
 
-      setError(
-        "Non è stato possibile pubblicare il comunicato.",
-      );
+      writeFailed(publishError);
     } finally {
       setIsPublishing(false);
     }
   }
 
   async function handleUnpublish() {
-    if (!communication) {
+    if (!communication || version === undefined || version === null) {
       return;
     }
 
@@ -300,29 +255,16 @@ await DisciplinaryPublicationSyncService
     setSuccessMessage(null);
 
     try {
-      await FirebaseOfficialCommunicationRepository.unpublish(
-        communication.id,
-      );
-
-      setCommunication((current) =>
-        current
-          ? {
-              ...current,
-              status: "draft",
-              publishedAt: undefined,
-            }
-          : current,
-      );
+      applySnapshot(await communicationAdminClient.mutate<OfficialCommunication>({
+        ...target, action: "unpublish", expectedVersion: version,
+      }));
 
       setSuccessMessage(
         "Il comunicato è tornato in bozza.",
       );
     } catch (unpublishError) {
       console.error(unpublishError);
-
-      setError(
-        "Non è stato possibile riportare il comunicato in bozza.",
-      );
+      writeFailed(unpublishError);
     } finally {
       setIsPublishing(false);
     }
@@ -648,6 +590,8 @@ function handleRemoveClubFine(
         />
       ) : null}
 
+      <fieldset className="contents" disabled={version === undefined || isGenerating || isSaving || isPublishing}>
+      <fieldset className="contents" disabled={communication?.status === "published"}>
       <section>
         <h2 className="text-base font-black text-[#06142E]">
           Generazione automatica
@@ -873,6 +817,7 @@ function handleRemoveClubFine(
   </div>
 </section>
 
+      </fieldset>
       {communication ? (
         <section className="rounded-[24px] bg-white p-5 shadow-sm">
           <label className="block">
@@ -882,6 +827,7 @@ function handleRemoveClubFine(
 
             <input
               type="text"
+              disabled={communication.status === "published"}
               value={
                 communication.title
               }
@@ -912,7 +858,7 @@ function handleRemoveClubFine(
               disabled={
                 isSaving ||
                 isGenerating ||
-                isPublishing
+                isPublishing || communication.status === "published"
               }
               className="rounded-[16px] bg-[#E9EEF6] px-4 py-3 text-sm font-black text-[#06142E] disabled:cursor-not-allowed disabled:opacity-50"
             >
@@ -960,6 +906,7 @@ function handleRemoveClubFine(
           </div>
         </section>
       ) : null}
+      </fieldset>
     </AppShell>
   );
 }

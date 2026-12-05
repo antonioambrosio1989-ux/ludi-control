@@ -969,11 +969,14 @@ service cloud.firestore {
      */
 
     match /officialCommunications/{communicationId} {
-      allow read:
-        if isAdmin()
-        || resource.data.status == "published";
+      allow read: if isAdmin() || resource.data.status == "published";
+      // Local cutover: all mutations require the guarded server transaction.
+      allow create, update, delete: if false;
+    }
 
-      allow create, update, delete: if playerMergeClientWritesUnlocked() && (isAdmin());
+    match /finalStageOfficialCommunications/{communicationId} {
+      allow read: if isAdmin() || resource.data.status == "published";
+      allow create, update, delete: if false;
     }
 
     /*

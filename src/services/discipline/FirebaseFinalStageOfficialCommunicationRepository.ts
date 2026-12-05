@@ -1,9 +1,6 @@
 import {
   doc,
   getDoc,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
 } from "firebase/firestore";
 
 import {
@@ -65,110 +62,16 @@ export const FirebaseFinalStageOfficialCommunicationRepository =
         FinalStageOfficialCommunication;
     },
 
-    async saveDraft(
-      communication:
-        FinalStageOfficialCommunication,
-    ): Promise<string> {
-      const id =
-        documentId({
-          seasonId:
-            communication.seasonId,
-          finalStageWeek:
-            communication.finalStageWeek,
-        });
-
-      await setDoc(
-        doc(
-          db,
-          COLLECTION_NAME,
-          id,
-        ),
-        {
-          ...communication,
-          id,
-          phase:
-            "finalStage",
-          roundSlug:
-            `fs${communication.finalStageWeek}`,
-          status:
-            "draft",
-          updatedAt:
-            serverTimestamp(),
-        },
-        {
-          merge:
-            true,
-        },
-      );
-
-      return id;
+    async saveDraft(communication: FinalStageOfficialCommunication): Promise<string> {
+      void communication;
+      throw new Error("COMM_API_VERSION_REQUIRED");
     },
-
-    async publish(
-      communication:
-        FinalStageOfficialCommunication,
-    ): Promise<void> {
-      const id =
-        documentId({
-          seasonId:
-            communication.seasonId,
-          finalStageWeek:
-            communication.finalStageWeek,
-        });
-
-      await setDoc(
-        doc(
-          db,
-          COLLECTION_NAME,
-          id,
-        ),
-        {
-          ...communication,
-          id,
-          phase:
-            "finalStage",
-          roundSlug:
-            `fs${communication.finalStageWeek}`,
-          status:
-            "published",
-          updatedAt:
-            serverTimestamp(),
-          publishedAt:
-            serverTimestamp(),
-        },
-        {
-          merge:
-            true,
-        },
-      );
+    async publish(communication: FinalStageOfficialCommunication): Promise<void> {
+      void communication;
+      throw new Error("COMM_API_VERSION_REQUIRED");
     },
-
-    async unpublish({
-      seasonId,
-      finalStageWeek,
-    }: {
-      seasonId:
-        string;
-      finalStageWeek:
-        number;
-    }): Promise<void> {
-      await updateDoc(
-        doc(
-          db,
-          COLLECTION_NAME,
-          documentId({
-            seasonId,
-            finalStageWeek,
-          }),
-        ),
-        {
-          status:
-            "draft",
-          publishedAt:
-            null,
-          updatedAt:
-            serverTimestamp(),
-        },
-      );
-    }
+    async unpublish(target: { seasonId: string; finalStageWeek: number }): Promise<void> {
+      void target;
+      throw new Error("COMM_API_VERSION_REQUIRED");
+    },
   };

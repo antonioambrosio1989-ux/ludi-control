@@ -6,9 +6,6 @@ import {
   onSnapshot,
   orderBy,
   query,
-  serverTimestamp,
-  setDoc,
-  updateDoc,
   where,
   type DocumentData,
   type Timestamp,
@@ -318,141 +315,6 @@ function sanitizeNonNegativeInteger(
   );
 }
 
-function sanitizeCommunication(
-  communication:
-    OfficialCommunication,
-) {
-  return {
-    seasonId:
-      communication.seasonId,
-
-    matchweek:
-      communication.matchweek,
-
-    title:
-      communication.title.trim() ||
-      `Comunicato disciplinare — Matchweek ${communication.matchweek}`,
-
-    judgeSanctions:
-      communication.judgeSanctions.map(
-        sanitizeSanction,
-      ),
-
-    directRedSanctions:
-      communication.directRedSanctions.map(
-        sanitizeSanction,
-      ),
-
-    accumulationSanctions:
-      communication.accumulationSanctions.map(
-        sanitizeSanction,
-      ),
-
-    warnings:
-      communication.warnings.map(
-        sanitizeWarning,
-      ),
-
-    clubFines:
-      communication.clubFines.map(
-        sanitizeClubFine,
-      ),
-
-    status:
-      communication.status,
-  };
-}
-
-function sanitizeSanction(
-  sanction:
-    CommunicationSanction,
-): CommunicationSanction {
-  return {
-    id:
-      sanction.id,
-
-    playerId:
-      sanction.playerId,
-
-    playerName:
-      sanction.playerName.trim(),
-
-    teamId:
-      sanction.teamId,
-
-    teamName:
-      sanction.teamName.trim(),
-
-    suspensionMatches:
-      sanitizePositiveInteger(
-        sanction.suspensionMatches,
-      ),
-
-    reason:
-      sanction.reason?.trim() ||
-      undefined,
-  };
-}
-
-function sanitizeWarning(
-  warning:
-    CommunicationWarning,
-): CommunicationWarning {
-  return {
-    id:
-      warning.id,
-
-    playerId:
-      warning.playerId,
-
-    playerName:
-      warning.playerName.trim(),
-
-    teamId:
-      warning.teamId,
-
-    teamName:
-      warning.teamName.trim(),
-
-    yellowCards:
-      sanitizeNonNegativeInteger(
-        warning.yellowCards,
-      ),
-  };
-}
-
-function sanitizeClubFine(
-  fine: CommunicationClubFine,
-): CommunicationClubFine {
-  const amount =
-    fine.amount !== undefined &&
-    Number.isFinite(fine.amount) &&
-    fine.amount >= 0
-      ? fine.amount
-      : undefined;
-
-  return {
-    id: fine.id,
-
-    teamId:
-      fine.teamId,
-
-    teamName:
-      fine.teamName.trim(),
-
-    type:
-      fine.type === "walkover" ||
-      fine.type === "facilityDamage"
-        ? fine.type
-        : "other",
-
-    amount,
-
-    reason:
-      fine.reason.trim(),
-  };
-}
-
 export const FirebaseOfficialCommunicationRepository =
   {
     async getById(
@@ -570,159 +432,21 @@ export const FirebaseOfficialCommunicationRepository =
       );
     },
 
-    async saveDraft(
-      communication:
-        OfficialCommunication,
-    ): Promise<string> {
-      const communicationId =
-        getCommunicationId({
-          seasonId:
-            communication.seasonId,
-
-          matchweek:
-            communication.matchweek,
-        });
-
-      const reference =
-        doc(
-          db,
-          COLLECTION_NAME,
-          communicationId,
-        );
-
-      const existingSnapshot =
-        await getDoc(reference);
-
-      await setDoc(
-        reference,
-        {
-          ...sanitizeCommunication({
-            ...communication,
-            id: communicationId,
-            status: "draft",
-          }),
-
-          updatedAt:
-            serverTimestamp(),
-
-          createdAt:
-            existingSnapshot.exists()
-              ? existingSnapshot.data()
-                  .createdAt ??
-                serverTimestamp()
-              : serverTimestamp(),
-
-          publishedAt:
-            existingSnapshot.exists()
-              ? existingSnapshot.data()
-                  .publishedAt ??
-                null
-              : null,
-        },
-        {
-          merge: true,
-        },
-      );
-
-      return communicationId;
+    async saveDraft(communication: OfficialCommunication): Promise<string> {
+      void communication;
+      throw new Error("COMM_API_VERSION_REQUIRED");
     },
-
-    async updateDraft(
-      communication:
-        OfficialCommunication,
-    ): Promise<void> {
-      const communicationId =
-        communication.id ||
-        getCommunicationId({
-          seasonId:
-            communication.seasonId,
-
-          matchweek:
-            communication.matchweek,
-        });
-
-      await setDoc(
-        doc(
-          db,
-          COLLECTION_NAME,
-          communicationId,
-        ),
-        {
-          ...sanitizeCommunication({
-            ...communication,
-            id: communicationId,
-            status: "draft",
-          }),
-
-          updatedAt:
-            serverTimestamp(),
-        },
-        {
-          merge: true,
-        },
-      );
+    async updateDraft(communication: OfficialCommunication): Promise<void> {
+      void communication;
+      throw new Error("COMM_API_VERSION_REQUIRED");
     },
-
-    async publish(
-      communication:
-        OfficialCommunication,
-    ): Promise<void> {
-      const communicationId =
-        communication.id ||
-        getCommunicationId({
-          seasonId:
-            communication.seasonId,
-
-          matchweek:
-            communication.matchweek,
-        });
-
-      await setDoc(
-        doc(
-          db,
-          COLLECTION_NAME,
-          communicationId,
-        ),
-        {
-          ...sanitizeCommunication({
-            ...communication,
-            id: communicationId,
-            status: "published",
-          }),
-
-          status:
-            "published",
-
-          updatedAt:
-            serverTimestamp(),
-
-          publishedAt:
-            serverTimestamp(),
-        },
-        {
-          merge: true,
-        },
-      );
+    async publish(communication: OfficialCommunication): Promise<void> {
+      void communication;
+      throw new Error("COMM_API_VERSION_REQUIRED");
     },
-
-    async unpublish(
-      communicationId: string,
-    ): Promise<void> {
-      await updateDoc(
-        doc(
-          db,
-          COLLECTION_NAME,
-          communicationId,
-        ),
-        {
-          status: "draft",
-
-          updatedAt:
-            serverTimestamp(),
-
-          publishedAt: null,
-        },
-      );
+    async unpublish(communicationId: string): Promise<void> {
+      void communicationId;
+      throw new Error("COMM_API_VERSION_REQUIRED");
     },
 
     subscribeById(

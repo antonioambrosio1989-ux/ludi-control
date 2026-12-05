@@ -24,17 +24,7 @@ import {
   FinalStageDisciplinaryPlayersService,
 } from "@/src/services/discipline/FinalStageDisciplinaryPlayersService";
 
-import {
-  FinalStageDisciplinaryCommunicationService,
-} from "@/src/services/discipline/FinalStageDisciplinaryCommunicationService";
-
-import {
-  FirebaseFinalStageOfficialCommunicationRepository,
-} from "@/src/services/discipline/FirebaseFinalStageOfficialCommunicationRepository";
-
-import {
-  DisciplinarySuspensionService,
-} from "@/src/services/discipline/DisciplinarySuspensionService";
+import { communicationAdminClient } from "@/src/services/discipline/communicationAdminClient";
 
 import type {
   FinalStageOfficialCommunication,
@@ -49,15 +39,14 @@ type Props = {
     number;
 };
 
-export default function AdminFinalStageOfficialCommunicationPage({
-  finalStageWeek,
-}: Props) {
-  const {
-    currentSeason,
-    isLoading:
-      competitionLoading,
-  } =
-    useCompetition();
+export default function AdminFinalStageOfficialCommunicationPage({ finalStageWeek }: Props) {
+  const { currentSeason, isLoading: competitionLoading } = useCompetition();
+  return <FinalStageCommunicationEditor key={`${currentSeason?.id ?? "none"}:${finalStageWeek}`} seasonId={currentSeason?.id}
+    finalStageWeek={finalStageWeek} competitionLoading={competitionLoading} />;
+}
+
+function FinalStageCommunicationEditor({ seasonId, finalStageWeek, competitionLoading }: Props & { seasonId?: string; competitionLoading: boolean }) {
+  const [version, setVersion] = useState<string | null | undefined>(undefined);
 
   const [
     players,
@@ -125,9 +114,6 @@ export default function AdminFinalStageOfficialCommunicationPage({
       null,
     );
 
-  const seasonId =
-    currentSeason?.id;
-
   useEffect(
     () => {
       let active =
@@ -152,7 +138,7 @@ export default function AdminFinalStageOfficialCommunicationPage({
           const [
             matches,
             reports,
-            existingCommunication,
+            snapshot,
           ] =
             await Promise.all([
               FirebaseFinalStageMatchRepository
@@ -163,11 +149,7 @@ export default function AdminFinalStageOfficialCommunicationPage({
               FirebaseFinalStageMatchReportRepository
                 .getPublished(),
 
-              FirebaseFinalStageOfficialCommunicationRepository
-                .getBySeasonAndWeek({
-                  seasonId,
-                  finalStageWeek,
-                }),
+              communicationAdminClient.read<FinalStageOfficialCommunication>({ seasonId, week: finalStageWeek, phase: "finalStage" }),
             ]);
 
           const weekData =
@@ -195,10 +177,8 @@ export default function AdminFinalStageOfficialCommunicationPage({
               .playedTeamIds,
           );
 
-          setCommunication(
-            existingCommunication ??
-            null,
-          );
+          setCommunication(snapshot.communication);
+          setVersion(snapshot.version);
         } catch (
           currentError
         ) {
@@ -261,11 +241,7 @@ export default function AdminFinalStageOfficialCommunicationPage({
     );
 
   async function generateDraft() {
-    if (
-      !seasonId
-    ) {
-      return;
-    }
+    if (!seasonId || version === undefined || communication?.status === "published") return;
 
     setSaving(
       true,
@@ -278,108 +254,11 @@ export default function AdminFinalStageOfficialCommunicationPage({
     );
 
     try {
-      /*
-       * 1) Scontiamo eventuali squalifiche pregresse per ogni
-       * partita FS già giocata nella settimana.
-       *
-       * Il servizio esistente supporta esplicitamente Final Stage:
-       * matchweek viene omesso.
-       */
-      const matches =
-        await FirebaseFinalStageMatchRepository
-          .getBySeason(
-            seasonId,
-          );
-
-      const reports =
-        await FirebaseFinalStageMatchReportRepository
-          .getPublished();
-
-      const weekData =
-        await FinalStageDisciplinaryPlayersService
-          .buildWeekData({
-            seasonId,
-            finalStageWeek,
-            matches,
-            reports,
-          });
-
-      for (
-        const match of
-        weekData.matches
-      ) {
-        if (
-          match.status !==
-            "played" &&
-          match.status !==
-            "walkover"
-        ) {
-          continue;
-        }
-
-        await DisciplinarySuspensionService
-          .serveForMatch({
-            seasonId,
-            matchId:
-              String(
-                match.id,
-              ),
-            playedTeamIds: [
-              String(
-                match.homeTeamId,
-              ),
-              String(
-                match.awayTeamId,
-              ),
-            ],
-          });
-      }
-
-      /*
-       * 2) Elaboriamo i cartellini FS e generiamo
-       * il nuovo stato disciplinare.
-       */
-      const result =
-        await FinalStageDisciplinaryCommunicationService
-          .generateDraft({
-            seasonId,
-            finalStageWeek,
-            players:
-              weekData
-                .disciplinaryPlayers,
-
-            judgeSanctions:
-              communication
-                ?.judgeSanctions ??
-              [],
-
-            clubFines:
-              communication
-                ?.clubFines ??
-              [],
-          });
-
-      /*
-       * 3) Salviamo la bozza nella collection FS dedicata.
-       */
-      await FirebaseFinalStageOfficialCommunicationRepository
-        .saveDraft(
-          result.communication,
-        );
-
-      setCommunication(
-        result.communication,
-      );
-
-      setPlayers(
-        weekData
-          .disciplinaryPlayers,
-      );
-
-      setPlayedTeamIds(
-        weekData
-          .playedTeamIds,
-      );
+      const snapshot = await communicationAdminClient.mutate<FinalStageOfficialCommunication>({
+        seasonId, week: finalStageWeek, phase: "finalStage", action: "generate", expectedVersion: version,
+      });
+      setVersion(snapshot.version);
+      setCommunication(snapshot.communication);
 
       setMessage(
         `Bozza FS${finalStageWeek} generata correttamente.`,
@@ -387,10 +266,8 @@ export default function AdminFinalStageOfficialCommunicationPage({
     } catch (
       currentError
     ) {
-      console.error(
-        currentError,
-      );
-
+      console.error(currentError);
+      setVersion(undefined);
       setError(
         currentError instanceof
           Error
@@ -405,9 +282,7 @@ export default function AdminFinalStageOfficialCommunicationPage({
   }
 
   async function publish() {
-    if (
-      !communication
-    ) {
+    if (!seasonId || !communication || version === undefined || version === null) {
       setError(
         "Genera prima la bozza del comunicato.",
       );
@@ -425,19 +300,11 @@ export default function AdminFinalStageOfficialCommunicationPage({
     );
 
     try {
-      await FirebaseFinalStageOfficialCommunicationRepository
-        .publish(
-          communication,
-        );
-
-      setCommunication({
-        ...communication,
-        status:
-          "published",
-        publishedAt:
-          new Date()
-            .toISOString(),
+      const snapshot = await communicationAdminClient.mutate<FinalStageOfficialCommunication>({
+        seasonId, week: finalStageWeek, phase: "finalStage", action: "publish", expectedVersion: version,
       });
+      setVersion(snapshot.version);
+      setCommunication(snapshot.communication);
 
       setMessage(
         `Comunicato FS${finalStageWeek} pubblicato.`,
@@ -445,18 +312,29 @@ export default function AdminFinalStageOfficialCommunicationPage({
     } catch (
       currentError
     ) {
-      console.error(
-        currentError,
-      );
-
-      setError(
-        "Impossibile pubblicare il comunicato Final Stage.",
-      );
+      console.error(currentError);
+      setVersion(undefined);
+      setError(currentError instanceof Error ? currentError.message : "Impossibile pubblicare il comunicato Final Stage.");
     } finally {
       setSaving(
         false,
       );
     }
+  }
+
+  async function unpublish() {
+    if (!seasonId || !communication || version === undefined || version === null) return;
+    setSaving(true); setError(null); setMessage(null);
+    try {
+      const snapshot = await communicationAdminClient.mutate<FinalStageOfficialCommunication>({
+        seasonId, week: finalStageWeek, phase: "finalStage", action: "unpublish", expectedVersion: version,
+      });
+      setVersion(snapshot.version); setCommunication(snapshot.communication);
+      setMessage(`Comunicato FS${finalStageWeek} tornato in bozza.`);
+    } catch (currentError) {
+      console.error(currentError); setVersion(undefined);
+      setError(currentError instanceof Error ? currentError.message : "Impossibile ritirare il comunicato Final Stage.");
+    } finally { setSaving(false); }
   }
 
   return (
@@ -531,9 +409,7 @@ export default function AdminFinalStageOfficialCommunicationPage({
                 onClick={() => {
                   void generateDraft();
                 }}
-                disabled={
-                  saving
-                }
+                disabled={saving || version === undefined || communication?.status === "published"}
                 className="rounded-[13px] bg-[#146BFF] px-4 py-3 text-xs font-black uppercase text-white disabled:opacity-40"
               >
                 {
@@ -548,15 +424,12 @@ export default function AdminFinalStageOfficialCommunicationPage({
               <button
                 type="button"
                 onClick={() => {
-                  void publish();
+                  void (communication?.status === "published" ? unpublish() : publish());
                 }}
-                disabled={
-                  saving ||
-                  !communication
-                }
+                disabled={saving || version === undefined || version === null || !communication}
                 className="rounded-[13px] bg-[#06142E] px-4 py-3 text-xs font-black uppercase text-white disabled:opacity-40"
               >
-                Pubblica comunicato
+                {communication?.status === "published" ? "Torna in bozza" : "Pubblica comunicato"}
               </button>
             </div>
           </section>

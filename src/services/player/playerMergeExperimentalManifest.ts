@@ -23,6 +23,7 @@ export const EXPERIMENTAL_COLLECTION_IDS = Object.freeze([
   "fantasyTeamScores",
   "fantasyTeamUniquenessLocks",
   "fantasyTeams",
+  "finalStageOfficialCommunications",
   "finalStageMatchReports",
   "finalStageMatches",
   "finalStagePlayers",

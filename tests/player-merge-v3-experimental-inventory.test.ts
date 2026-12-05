@@ -23,7 +23,7 @@ function fixture(size: number, unknown = false) {
   return db;
 }
 describe("R4.4C.2 experimental inventory",()=>{
-  it("keeps 120 unique known IDs",()=>expect(new Set(EXPERIMENTAL_COLLECTION_IDS).size).toBe(120));
+  it("keeps 121 unique known IDs including Final Stage communications",()=>{expect(new Set(EXPERIMENTAL_COLLECTION_IDS).size).toBe(121);expect(EXPERIMENTAL_COLLECTION_IDS).toContain("finalStageOfficialCommunications");});
   it("rejects non-demo before reading",async()=>{vi.stubEnv("GCLOUD_PROJECT","ludi-os");await expect(scanExperimentalKnownGroups(fixture(1))).rejects.toThrow("demo");});
   it("compares 10001 documents plus nested document under missing ancestor (mock SDK)",async()=>{demo();const r=await compareExperimentalInventory(fixture(10001));expect(r).toMatchObject({referenceCount:10002,candidateCount:10002,equivalent:true,authorization:false,exhaustive:false});});
   it("detects unknown nested collection",async()=>{demo();expect(await compareExperimentalInventory(fixture(1,true))).toMatchObject({equivalent:false,missing:1,unknownGroups:["legacyUnknown"],authorization:false});});

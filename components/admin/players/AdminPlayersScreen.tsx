@@ -27,6 +27,8 @@ import AdminPlayerMergeOperationsPanel from "./AdminPlayerMergeOperationsPanel";
 
 import AdminPlayerMergePanel from "./AdminPlayerMergePanel";
 
+const SHOW_PLAYER_MERGE = false;
+
 import AdminPlayerForm from "./AdminPlayerForm";
 
 import PlayerResidualCleanupPanel from "./PlayerResidualCleanupPanel";
@@ -553,7 +555,7 @@ export default function AdminPlayersScreen() {
           </div>
         </div>
 
-        <button
+        {SHOW_PLAYER_MERGE && (<button
           type="button"
           disabled={mergeOperationsBusy}
           onClick={
@@ -568,14 +570,14 @@ export default function AdminPlayersScreen() {
           {mergeMode
             ? "Chiudi unione profili"
             : "🔗 Unisci profili duplicati"}
-        </button>
+        </button>)}
       </header>
 
       {/* ======================================================
           MERGE PROFILI
           ====================================================== */}
 
-      {mergeMode && (
+      {SHOW_PLAYER_MERGE && mergeMode && (
   <AdminPlayerMergePanel
     players={
       players
@@ -626,7 +628,7 @@ export default function AdminPlayersScreen() {
     }
   />
 )}
-      {mergeMode && <AdminPlayerMergeOperationsPanel mergeBusy={isMerging} onBusyChange={setMergeOperationsBusy} />}
+      {SHOW_PLAYER_MERGE && mergeMode && <AdminPlayerMergeOperationsPanel mergeBusy={isMerging} onBusyChange={setMergeOperationsBusy} />}
 
       {/* ======================================================
           AUDIT RESIDUI

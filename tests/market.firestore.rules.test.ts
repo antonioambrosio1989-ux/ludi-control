@@ -203,3 +203,38 @@ describe("R4.4D.5E - Final stage identity immutability", () => {
     await assertFails(adminDb().doc(entry).set({ teamId: "demo-team", role: "Difensore" }));
   });
 });
+
+
+describe("R5.5E - historical orphan membership guard", () => {
+  beforeEach(async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc(rosterPath).update({ status: "inactive" });
+    });
+  });
+  it("rejects direct reactivation of an orphan", async () => {
+    await assertFails(adminDb().doc(rosterPath).update({ status: "active" }));
+  });
+  it("preserves ordinary edits to inactive historical records", async () => {
+    await assertSucceeds(adminDb().doc(rosterPath).update({ shirtNumber: 12 }));
+  });
+  it("permits reactivation when the profile exists", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc("players/player-market-test").set({ firstName: "Demo" });
+    });
+    await assertSucceeds(adminDb().doc(rosterPath).update({ status: "active" }));
+  });
+  it("rejects reactivation of a tombstoned profile", async () => {
+    await env.withSecurityRulesDisabled(async (ctx) => {
+      await ctx.firestore().doc("players/player-market-test").set({ firstName: "Demo" });
+      await ctx.firestore().doc("playerMergeTombstones/player-market-test").set({ active: true });
+    });
+    await assertFails(adminDb().doc(rosterPath).update({ status: "active" }));
+  });
+  it("rejects creating the missing profile and reactivating in the same client batch", async () => {
+    const db = adminDb();
+    const batch = db.batch();
+    batch.set(db.doc("players/player-market-test"), { firstName: "Demo" });
+    batch.update(db.doc(rosterPath), { status: "active" });
+    await assertFails(batch.commit());
+  });
+});

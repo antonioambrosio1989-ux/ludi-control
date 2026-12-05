@@ -707,7 +707,14 @@ service cloud.firestore {
           'role', 'shirtNumber', 'status', 'updatedAt'
         ])
         && request.resource.data.status in ['active', 'inactive']
-        && resource.data.status in ['active', 'inactive']);
+        && resource.data.status in ['active', 'inactive']
+        // R5.5E: preserve inactive historical orphans, but never reactivate them.
+        && (resource.data.status != 'inactive'
+          || request.resource.data.status != 'active'
+          || (resource.data.playerId is string
+            && exists(/databases/$(database)/documents/players/$(resource.data.playerId))
+            && existsAfter(/databases/$(database)/documents/players/$(resource.data.playerId))
+            && playerMergeIdAvailable(resource.data.playerId))));
 
       // Impedisce di cancellare e ricreare una iscrizione per aggirare
       // il blocco del trasferimento. Cancellazioni: soltanto Admin SDK.

@@ -212,3 +212,25 @@ describe("V3-D2C1 stale roster identity", () => {
     expect((await call("restore", { teamId: sourceTeam, role: "Attaccante", shirtNumber: 9 })).status).toBe(200);
   });
 });
+
+
+describe("R5.5E - orphan restore protection", () => {
+  it("rejects restore of inactive orphan without changing roster, key or report", async () => {
+    expect((await call("release")).status).toBe(200);
+    await db.doc(`players/${playerId}`).delete();
+    const before = await roster();
+    const keyRef = db.doc(`seasonPlayerKeys/${registryId(seasonId, playerId)}`);
+    const reportRef = db.doc(`matchReports/${seasonId}_match_01`);
+    const keyBefore = (await keyRef.get()).data();
+    const reportBefore = (await reportRef.get()).data();
+    for (const teamId of [sourceTeam, destinationTeam]) {
+      expect(await call("restore", { teamId, role: "Attaccante", shirtNumber: 11 }))
+        .toMatchObject({ status: 409, data: { error: expect.stringContaining("Profilo giocatore") } });
+      expect(await roster()).toEqual(before);
+      expect((await keyRef.get()).data()).toEqual(keyBefore);
+      expect((await reportRef.get()).data()).toEqual(reportBefore);
+      expect(await transferDocs()).toHaveLength(0);
+      expect((await db.doc(`players/${playerId}`).get()).exists).toBe(false);
+    }
+  });
+});

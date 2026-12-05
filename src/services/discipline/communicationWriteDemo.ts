@@ -1,6 +1,6 @@
 import { FieldValue, type Firestore, type DocumentData, type Timestamp, type Transaction } from "firebase-admin/firestore";
 import { assertCommunicationDemo, assertCommunicationLocalUiShadowAbsent } from "./communicationDemoEnvironment";
-import { communicationSyntheticId as syntheticId, parseCommunicationTarget, type CommunicationSnapshot, type CommunicationTarget } from "./communicationDemoContract";
+import { communicationDocumentId, parseCommunicationTarget, type CommunicationSnapshot, type CommunicationTarget } from "./communicationDemoContract";
 import { planFinalStageCommunication } from "./finalStageCommunicationPlan";
 import { prepareShadowIndex, stageShadowIndex } from "../player/playerMergeShadowIndex";
 
@@ -91,13 +91,13 @@ export async function writeCommunicationDemo(db: Firestore, request: Request, ac
         const rows: unknown = payload[field];
         if (!Array.isArray(rows) || rows.length > 200) throw new Error("COMM_INVALID");
         arrays[field] = rows.map(row => {
-          if (!row || typeof row.playerId !== "string" || !syntheticId.test(row.playerId)) throw new Error("COMM_INVALID");
+          if (!row || typeof row.playerId !== "string" || !communicationDocumentId.test(row.playerId)) throw new Error("COMM_INVALID");
           ids.add(row.playerId);
           return row;
         });
       }
       if (ids.size > 200) throw new Error("COMM_LIMIT");
-      if ([...ids].some(playerId => !syntheticId.test(playerId))) throw new Error("COMM_PLAYER_UNAVAILABLE");
+      if ([...ids].some(playerId => !communicationDocumentId.test(playerId))) throw new Error("COMM_PLAYER_UNAVAILABLE");
       if (ids.size) {
         const refs = [...ids].flatMap(playerId => [db.doc(`players/${playerId}`), db.doc(`playerMergeTombstones/${playerId}`)]);
         const snapshots = await tx.getAll(...refs);
@@ -151,7 +151,7 @@ async function planSuspensions(db: Firestore, tx: Transaction, communication: Of
     }
   }
   const validateExisting = (data: DocumentData) => {
-    if (typeof data.playerId !== "string" || !syntheticId.test(data.playerId) || !Number.isSafeInteger(data.servedMatches) || data.servedMatches < 0 ||
+    if (typeof data.playerId !== "string" || !communicationDocumentId.test(data.playerId) || !Number.isSafeInteger(data.servedMatches) || data.servedMatches < 0 ||
         !Number.isSafeInteger(data.totalMatches) || !Number.isSafeInteger(data.remainingMatches) ||
         !["directRed", "yellowAccumulation", "sportsJudge"].includes(data.reason) ||
         !["active", "completed", "cancelled"].includes(data.status)) throw new Error("COMM_SUSPENSION_INVALID");

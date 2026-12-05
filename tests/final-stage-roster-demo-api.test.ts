@@ -9,8 +9,8 @@ const env: NodeJS.ProcessEnv = {
   FIREBASE_AUTH_EMULATOR_HOST: "127.0.0.1:9099",
 };
 const deps = () => ({ authorize: vi.fn(async () => ({ uid: "demo-admin" })),
-  write: vi.fn(async (input: unknown) => ({ created: 1, input })),
-  edit: vi.fn(async (input: unknown) => ({ updated: 1, input })) });
+  write: vi.fn(async (input: unknown, actorUid: string) => ({ created: 1, input, actorUid })),
+  edit: vi.fn(async (input: unknown, actorUid: string) => ({ updated: 1, input, actorUid })) });
 const request = (body: unknown) => new NextRequest("http://localhost/api/admin/final-stage-roster", {
   method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
 });
@@ -35,7 +35,7 @@ describe("Final Stage demo API boundary", () => {
     expect((await handleFinalStageDemoApi(request({ action: "import", payload }), env, d)).status).toBe(200);
     const replacement = { ...payload, replaceTeamId: "r44fs-team" };
     expect((await handleFinalStageDemoApi(request({ action: "replace", payload: replacement }), env, d)).status).toBe(200);
-    expect(d.write.mock.calls).toEqual([[payload], [replacement]]);
+    expect(d.write.mock.calls).toEqual([[payload, "demo-admin"], [replacement, "demo-admin"]]);
   });
   it("rejects edits missing expected identity", async () => {
     const d = deps(); expect((await handleFinalStageDemoApi(request({ action: "remove", payload }), env, d)).status).toBe(400);
@@ -45,8 +45,16 @@ describe("Final Stage demo API boundary", () => {
     const d = deps(); const row = { seasonId: "r44fs-season", finalStagePlayerId: "registration", expectedPlayerId: "r44fs-player" };
     for (const action of ["update", "remove"]) {
       expect((await handleFinalStageDemoApi(request({ action, payload: { ...row, action: "other" } }), env, d)).status).toBe(200);
-      expect(d.edit).toHaveBeenLastCalledWith({ ...row, action });
+      expect(d.edit).toHaveBeenLastCalledWith({ ...row, action }, "demo-admin");
     }
+  });
+  it("uses the authenticated uid, never the request body actor", async () => {
+    const d = deps();
+    const spoof = { ...payload, actorUid: "forged-admin" };
+    expect((await handleFinalStageDemoApi(request({ action: "import", payload: spoof }), env, d)).status).toBe(200);
+    expect(d.write).toHaveBeenCalledWith(spoof, "demo-admin");
+    d.write.mockRejectedValueOnce(new Error("FORBIDDEN"));
+    expect((await handleFinalStageDemoApi(request({ action: "import", payload }), env, d)).status).toBe(403);
   });
   it("maps stale identity to conflict", async () => {
     const d = deps(); d.edit.mockRejectedValueOnce(new Error("FINAL_STAGE_STALE_IDENTITY"));

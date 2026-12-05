@@ -109,6 +109,35 @@ describe("Authenticated communication API and client round trips", () => {
     const published = await editor.mutate<FinalStageOfficialCommunication>({ ...fs, action: "publish", expectedVersion: generated.version });
     expect(published.communication?.status).toBe("published");
   });
+  it("round trips ordinary ID shapes only within synthetic seasons on the demo project", async () => {
+    const season = "ordinary-season-2026", player = "ordinary-player-2026";
+    const ordinary = { seasonId: season, week: 1, phase: "regular" as const };
+    const batch = db.batch();
+    batch.set(db.doc(`seasons/${season}`), { synthetic: true, status: "active" });
+    batch.set(db.doc(`players/${player}`), { firstName: "Ordinary", lastName: "Demo" });
+    batch.set(db.doc("seasons/non-synthetic-season"), { status: "active" });
+    await batch.commit();
+    const editor = client();
+    const draft = await editor.mutate<OfficialCommunication>({ ...ordinary, action: "draft", expectedVersion: null,
+      content: { ...content, judgeSanctions: [{ ...sanction, playerId: player }] } });
+    const published = await editor.mutate<OfficialCommunication>({ ...ordinary, action: "publish", expectedVersion: draft.version });
+    expect(published.communication?.judgeSanctions[0].playerId).toBe(player);
+    expect((await db.doc(`disciplinarySuspensions/judge-${season}-mw1-${sanction.id}`).get()).get("playerId")).toBe(player);
+    const denied = await call({ ...ordinary, seasonId: "non-synthetic-season", action: "draft", expectedVersion: null, content }, token);
+    expect(denied.status).toBe(409);
+    expect((await db.doc("officialCommunications/non-synthetic-season-mw1").get()).exists).toBe(false);
+    // Realistic ID shapes through the Final Stage generation/parse/response path.
+    const fsSeason = "ordinary-final-stage-2026", match = "ordinary-match-2026";
+    await db.doc(`seasons/${fsSeason}`).set({ synthetic: true, status: "active", regularSeasonClosed: true, finalStageClosed: false });
+    await db.doc("teams/demo-team").set({ name: "Demo Team" });
+    await db.doc(`finalStageMatches/${match}`).set({ seasonId: fsSeason, finalStageWeek: 1, homeTeamId: "demo-team", awayTeamId: "away-team", status: "played", date: "2026-01-05", time: "21:00" });
+    await db.doc(`finalStageMatchReports/${match}`).set({ seasonId: fsSeason, matchId: match, status: "published", data: { performances: { demo: { playerId: player, teamId: "demo-team", yellowCards: 1, redCards: 0, directRedCards: 0 } } } });
+    const fsTarget = { seasonId: fsSeason, week: 1, phase: "finalStage" as const };
+    const fs = await editor.mutate<FinalStageOfficialCommunication>({ ...fsTarget, action: "generate", expectedVersion: null });
+    expect(fs.communication?.status).toBe("draft");
+    expect((await db.doc(`disciplinaryRecords/${fsSeason}-${player}`).get()).get("seasonYellowCards")).toBe(1);
+    expect((await editor.mutate<FinalStageOfficialCommunication>({ ...fsTarget, action: "publish", expectedVersion: fs.version })).communication?.status).toBe("published");
+  });
   it("local development UI refuses to mutate an existing Shadow namespace", async () => {
     const overrides = { NODE_ENV: "development", NEXT_PUBLIC_FIREBASE_PROJECT_ID: DEMO_PROJECT, NEXT_PUBLIC_USE_FIREBASE_EMULATORS: "true",
       LUDI_FINAL_STAGE_LOCAL_UI: "true", LUDI_PLAYER_MERGE_V3_I5_DEMO: "false" };

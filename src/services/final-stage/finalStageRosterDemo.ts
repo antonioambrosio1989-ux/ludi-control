@@ -31,11 +31,12 @@ export async function writeFinalStageRosterDemo(db: Firestore, request: Request)
   return writeFinalStageRoster(db, request, syntheticId);
 }
 
-export async function writeFinalStageRosterServerCandidate(db: Firestore, request: Request) {
-  return writeFinalStageRoster(db, request, documentId);
+export async function writeFinalStageRosterServerCandidate(db: Firestore, request: Request, actorUid: string) {
+  if (!documentId(actorUid)) throw new Error("FORBIDDEN");
+  return writeFinalStageRoster(db, request, documentId, actorUid);
 }
 
-async function writeFinalStageRoster(db: Firestore, request: Request, validId: IdValidator) {
+async function writeFinalStageRoster(db: Firestore, request: Request, validId: IdValidator, actorUid?: string) {
   assertDemoEnvironment(db);
   const { seasonId, replaceTeamId, players, expectedRoster } = request;
   if (!validId(seasonId) || (replaceTeamId !== undefined && !validId(replaceTeamId)) ||
@@ -62,6 +63,9 @@ async function writeFinalStageRoster(db: Firestore, request: Request, validId: I
   const collection = db.collection("finalStagePlayers");
   const newRefs = players.map(() => collection.doc());
   return db.runTransaction(async tx => {
+    // Recheck the authenticated actor on each transaction attempt.
+    if (actorUid !== undefined && (await tx.get(db.collection("admins").doc(actorUid))).get("active") !== true)
+      throw new Error("FORBIDDEN");
     await assertPlayerMergeUnlocked(db, tx);
     await assertLocalUiShadowAbsent(db, tx);
     await assertExistingRosterPlayers(db, tx, [...seen]);
@@ -132,11 +136,12 @@ export async function editFinalStageRosterDemo(db: Firestore, request: EditReque
   return editFinalStageRoster(db, request, syntheticId);
 }
 
-export async function editFinalStageRosterServerCandidate(db: Firestore, request: EditRequest) {
-  return editFinalStageRoster(db, request, documentId);
+export async function editFinalStageRosterServerCandidate(db: Firestore, request: EditRequest, actorUid: string) {
+  if (!documentId(actorUid)) throw new Error("FORBIDDEN");
+  return editFinalStageRoster(db, request, documentId, actorUid);
 }
 
-async function editFinalStageRoster(db: Firestore, request: EditRequest, validId: IdValidator) {
+async function editFinalStageRoster(db: Firestore, request: EditRequest, validId: IdValidator, actorUid?: string) {
   assertDemoEnvironment(db);
   if (!validId(request.seasonId) || !validId(request.expectedPlayerId) || typeof request.finalStagePlayerId !== "string" ||
       !/^[A-Za-z0-9_-]{1,180}$/.test(request.finalStagePlayerId) ||
@@ -147,6 +152,9 @@ async function editFinalStageRoster(db: Firestore, request: EditRequest, validId
     throw new Error("FINAL_STAGE_INVALID_ROW");
   const ref = db.collection("finalStagePlayers").doc(request.finalStagePlayerId);
   return db.runTransaction(async tx => {
+    // Recheck the authenticated actor on each transaction attempt.
+    if (actorUid !== undefined && (await tx.get(db.collection("admins").doc(actorUid))).get("active") !== true)
+      throw new Error("FORBIDDEN");
     await assertPlayerMergeUnlocked(db, tx);
     await assertLocalUiShadowAbsent(db, tx);
     const existing = await tx.get(ref);

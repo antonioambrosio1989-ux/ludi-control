@@ -30,8 +30,8 @@ function text(value: unknown, limit: number, allowEmpty = false): string {
   if (typeof value !== "string" || value.length > limit || (!allowEmpty && !value.trim())) return fail();
   return value.trim();
 }
-function id(value: unknown, player = false): string {
-  if (typeof value !== "string" || !(player ? communicationSyntheticId : communicationDocumentId).test(value)) return fail();
+function id(value: unknown): string {
+  if (typeof value !== "string" || !communicationDocumentId.test(value)) return fail();
   return value;
 }
 function integer(value: unknown, min: number, max: number): number {
@@ -50,7 +50,7 @@ function optionalId(value: unknown): string | undefined {
 }
 function sanction(row: Record<string, unknown>): CommunicationSanction {
   const reason = optionalText(row.reason, 2000);
-  return { id: id(row.id), playerId: id(row.playerId, true), playerName: text(row.playerName, 300),
+  return { id: id(row.id), playerId: id(row.playerId), playerName: text(row.playerName, 300),
     teamId: id(row.teamId), teamName: text(row.teamName, 300), suspensionMatches: integer(row.suspensionMatches, 1, 1000),
     ...(reason === undefined ? {} : { reason }) };
 }
@@ -59,7 +59,7 @@ export function parseCommunicationContent(value: unknown): CommunicationContent 
   const payload = object(value);
   const warnings = rows<CommunicationWarning>(payload.warnings, row => {
     const teamId = optionalId(row.teamId);
-    return { id: id(row.id), playerId: id(row.playerId, true), playerName: text(row.playerName, 300),
+    return { id: id(row.id), playerId: id(row.playerId), playerName: text(row.playerName, 300),
       teamName: text(row.teamName, 300), ...(teamId === undefined ? {} : { teamId }), yellowCards: integer(row.yellowCards, 0, 1000) };
   });
   const clubFines = rows<CommunicationClubFine>(payload.clubFines, row => {
@@ -78,7 +78,7 @@ export function parseCommunicationContent(value: unknown): CommunicationContent 
 export function parseCommunicationTarget(value: unknown): CommunicationTarget {
   const row = object(value);
   if (row.phase !== "regular" && row.phase !== "finalStage") return fail();
-  return { seasonId: id(row.seasonId, true), week: integer(row.week, 1, 1000), phase: row.phase };
+  return { seasonId: id(row.seasonId), week: integer(row.week, 1, 1000), phase: row.phase };
 }
 export function parseCommunicationCommand(value: unknown): CommunicationCommand {
   const row = object(value);

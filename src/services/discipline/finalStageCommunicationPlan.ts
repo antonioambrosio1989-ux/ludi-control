@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { FieldValue, type DocumentData, type Firestore, type Transaction } from "firebase-admin/firestore";
-import { communicationDocumentId, communicationSyntheticId, parseCommunicationContent } from "./communicationDemoContract";
+import { communicationDocumentId, parseCommunicationContent } from "./communicationDemoContract";
 import { mapDisciplinaryRecord, mapDisciplinarySuspension, getDisciplinaryRecordDocumentId } from "./DisciplinaryFirestoreCodec";
 import { createDisciplinarySuspensionService, type SuspensionServingRepository } from "./disciplinarySuspensionCore";
 import { createFinalStageDisciplinaryCommunicationService, type FinalStageDisciplineRepository } from "./finalStageDisciplineCore";
@@ -9,7 +9,7 @@ import { MatchweekDisciplineExtraction, type PublishedMatchReportForDiscipline }
 export type CommunicationChange = { path: string; after: DocumentData };
 const clean = (data: DocumentData): DocumentData => Object.fromEntries(Object.entries(data).filter(([, value]) => value !== undefined));
 const id = (value: unknown): value is string => typeof value === "string" && communicationDocumentId.test(value);
-const player = (value: unknown): value is string => typeof value === "string" && communicationSyntheticId.test(value);
+const player = (value: unknown): value is string => typeof value === "string" && communicationDocumentId.test(value);
 const count = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const stringArray = (value: unknown): boolean => value === undefined || (Array.isArray(value) && value.every(id) && new Set(value).size === value.length);
 const weekArray = (value: unknown): boolean => value === undefined || (Array.isArray(value) && value.every(v => count(v) && v > 0) && new Set(value).size === value.length);

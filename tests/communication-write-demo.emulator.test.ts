@@ -61,8 +61,10 @@ describe("Communication draft transaction demo", () => {
     expect((await ref.get()).get("judgeSanctions")).toEqual(historical);
     expect((await ref.get()).get("status")).toBe("draft");
   });
-  it("rejects publication without a saved draft and real season identifiers", async () => {
-    await expect(writeCommunicationDemo(db, { ...request(7), seasonId: "real-season" })).rejects.toThrow("COMM_INVALID");
+  it("rejects publication without a saved draft and unknown or non-synthetic seasons", async () => {
+    await expect(writeCommunicationDemo(db, { ...request(7), seasonId: "real-season" })).rejects.toThrow("COMM_SEASON");
+    await db.doc("seasons/real-season").set({ status: "active" });
+    await expect(writeCommunicationDemo(db, { ...request(7), seasonId: "real-season" })).rejects.toThrow("COMM_SEASON");
     await expect(writeCommunicationDemo(db, { ...request(7), action: "publish", content: undefined })).rejects.toThrow("COMM_DRAFT_REQUIRED");
   });
 });

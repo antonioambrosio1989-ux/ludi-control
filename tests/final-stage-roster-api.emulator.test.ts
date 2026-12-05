@@ -126,6 +126,33 @@ describe("R4.4D Final Stage real emulator API", () => {
     expect((await call("import", payload, ordinaryToken)).status).toBe(403);
     expect((await roster()).size).toBe(0);
   });
+  it("rechecks the actor after authorization, before import, replace, edit and remove", async () => {
+    const { writeFinalStageRosterServerCandidate, editFinalStageRosterServerCandidate } = await import("../src/services/final-stage/finalStageRosterDemo");
+    const { requireAdminApi } = await import("../src/lib/requireAdminApi");
+    const adminRef = db.doc(`admins/${uid}`);
+    const request = new NextRequest("http://localhost/api/admin/final-stage-roster", { headers: { Authorization: `Bearer ${token}` } });
+    const actor = await requireAdminApi(request);
+    expect(actor.uid).toBe(uid);
+    await writeFinalStageRosterServerCandidate(db, payload, actor.uid);
+    const before = (await roster()).docs[0];
+    const edit = { seasonId, finalStagePlayerId: before.id, expectedPlayerId: playerId };
+    const shadowRef = db.doc("playerMergeShadowIndexState/global");
+    const shadowBefore = await shadowRef.get();
+    await adminRef.update({ active: false });
+    try {
+      await expect(writeFinalStageRosterServerCandidate(db, payload, actor.uid)).rejects.toThrow("FORBIDDEN");
+      await expect(writeFinalStageRosterServerCandidate(db, { ...payload, replaceTeamId: teamId }, actor.uid)).rejects.toThrow("FORBIDDEN");
+      await expect(editFinalStageRosterServerCandidate(db, { ...edit, action: "update", teamId, role: "Difensore" }, actor.uid)).rejects.toThrow("FORBIDDEN");
+      await expect(editFinalStageRosterServerCandidate(db, { ...edit, action: "remove" }, actor.uid)).rejects.toThrow("FORBIDDEN");
+      expect((await roster()).size).toBe(1);
+      expect((await before.ref.get()).data()).toEqual(before.data());
+      expect((await db.doc(`players/${playerId}`).get()).exists).toBe(true);
+      expect((await shadowRef.get()).data()).toEqual(shadowBefore.data());
+    } finally {
+      await adminRef.update({ active: true });
+      await editFinalStageRosterServerCandidate(db, { ...edit, action: "remove" }, actor.uid);
+    }
+  });
   it("imports through authenticated POST and rejects a duplicate", async () => {
     const response = await call("import", payload, token);
     expect(await response.json()).toEqual({ result: { created: 1, removed: 0 } });

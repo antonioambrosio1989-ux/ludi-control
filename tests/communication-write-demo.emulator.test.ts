@@ -61,8 +61,66 @@ describe("Communication draft transaction demo", () => {
     expect((await ref.get()).get("judgeSanctions")).toEqual(historical);
     expect((await ref.get()).get("status")).toBe("draft");
   });
-  it("rejects publication and real season identifiers", async () => {
+  it("rejects publication without a saved draft and real season identifiers", async () => {
     await expect(writeCommunicationDemo(db, { ...request(7), seasonId: "real-season" })).rejects.toThrow("COMM_INVALID");
-    await expect(writeCommunicationDemo(db, { ...request(7), action: "publish" as never })).rejects.toThrow("COMM_INVALID");
+    await expect(writeCommunicationDemo(db, { ...request(7), action: "publish", content: undefined })).rejects.toThrow("COMM_DRAFT_REQUIRED");
+  });
+});
+
+const sanction = { id: "red-demo", playerId, playerName: "Demo", teamId: "team-demo", teamName: "Demo team", suspensionMatches: 2 };
+const publish = async (week: number, phase: "regular" | "finalStage" = "regular") => {
+  const path = `${phase === "regular" ? "officialCommunications" : "finalStageOfficialCommunications"}/${seasonId}-${phase === "regular" ? "mw" : "fs"}${week}`;
+  return writeCommunicationDemo(db, { seasonId, week, phase, action: "publish", expectedVersion: communicationVersion((await db.doc(path).get()).updateTime) });
+};
+const seedRed = async (id: string, week: number, servedMatches = 0, servedMatchweeks: number[] = []) => {
+  await db.doc(`disciplinarySuspensions/${id}`).set({ seasonId, playerId, playerName: "Demo", teamId: "team-demo", teamName: "Demo team",
+    reason: "directRed", sourceMatchweek: week, totalMatches: 1, remainingMatches: 1 - servedMatches, servedMatches, servedMatchweeks, status: servedMatches ? "completed" : "active" });
+};
+describe("Atomic publication demo", () => {
+  it("publishes regular draft, updates automatic suspension and creates judge suspension with shadow rows", async () => {
+    await seedRed("red-demo", 10);
+    const id = await writeCommunicationDemo(db, { ...request(10), content: { ...content, directRedSanctions: [sanction], judgeSanctions: [{ ...sanction, id: "judge-demo" }] } });
+    await publish(10);
+    expect((await db.doc(`officialCommunications/${id}`).get()).get("status")).toBe("published");
+    expect((await db.doc("disciplinarySuspensions/red-demo").get()).get("remainingMatches")).toBe(2);
+    const judgePath = `disciplinarySuspensions/judge-${id}-judge-demo`;
+    expect((await db.doc(judgePath).get()).get("reason")).toBe("sportsJudge");
+    for (const path of [judgePath, "disciplinarySuspensions/red-demo", `officialCommunications/${id}`]) {
+      expect((await db.doc(`playerMergeShadowIndexRows/${shadowRowId(path)}`).get()).get("authorization")).toBe(false);
+    }
+  });
+  it("rolls back earlier planned changes if a later sanction is historical", async () => {
+    await seedRed("red-first", 11);
+    await seedRed("red-historical", 11, 1, [12]);
+    const id = await writeCommunicationDemo(db, { ...request(11), content: { ...content, judgeSanctions: [], directRedSanctions: [
+      { ...sanction, id: "red-first" }, { ...sanction, id: "red-historical" }] } });
+    const ref = db.doc("disciplinarySuspensions/red-first");
+    const before = await ref.get();
+    await expect(publish(11)).rejects.toThrow("storico");
+    expect((await ref.get()).data()).toEqual(before.data());
+    expect((await ref.get()).updateTime?.isEqual(before.updateTime!)).toBe(true);
+    expect((await db.doc(`officialCommunications/${id}`).get()).get("status")).toBe("draft");
+  });
+  it("rejects stale publication and a tombstone introduced after draft creation", async () => {
+    const id = await writeCommunicationDemo(db, { ...request(12), content: { ...content, judgeSanctions: [{ ...sanction, id: "judge-stale" }] } });
+    await expect(writeCommunicationDemo(db, { seasonId, week: 12, phase: "regular", action: "publish", expectedVersion: null })).rejects.toThrow("COMM_STALE");
+    const tomb = db.doc(`playerMergeTombstones/${playerId}`);
+    await tomb.set({ synthetic: true });
+    try { await expect(publish(12)).rejects.toThrow("COMM_PLAYER_UNAVAILABLE"); }
+    finally { await tomb.delete(); }
+    expect((await db.doc(`officialCommunications/${id}`).get()).get("status")).toBe("draft");
+    expect((await db.doc(`disciplinarySuspensions/judge-${id}-judge-stale`).get()).exists).toBe(false);
+  });
+  it("publishes Final Stage without introducing regular-season suspensions", async () => {
+    const id = await writeCommunicationDemo(db, { ...request(13), phase: "finalStage", content: { ...content, judgeSanctions: [{ ...sanction, id: "judge-fs" }] } });
+    await publish(13, "finalStage");
+    expect((await db.doc(`finalStageOfficialCommunications/${id}`).get()).get("status")).toBe("published");
+    expect((await db.doc(`disciplinarySuspensions/judge-${id}-judge-fs`).get()).exists).toBe(false);
+  });
+  it("rejects a mismatched automatic suspension identity", async () => {
+    await seedRed("red-mismatch", 14);
+    const id = await writeCommunicationDemo(db, { ...request(14), content: { ...content, judgeSanctions: [], directRedSanctions: [{ ...sanction, id: "red-mismatch", teamId: "other-team" }] } });
+    await expect(publish(14)).rejects.toThrow("COMM_SUSPENSION_IDENTITY");
+    expect((await db.doc(`officialCommunications/${id}`).get()).get("status")).toBe("draft");
   });
 });

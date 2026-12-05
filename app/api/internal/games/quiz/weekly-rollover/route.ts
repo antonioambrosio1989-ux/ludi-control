@@ -1,3 +1,4 @@
+import { assertGameWriteUnlocked, withGameOperationWrite } from "@/src/server/games/PlayerMergeGameWriteGuard";
 import { WeeklyQuizGenerationBusyError } from "@/src/server/games/quiz/WeeklyQuizGenerationLock";
 import {
   timingSafeEqual,
@@ -54,7 +55,7 @@ type QuizGameForRollover = {
  * WEEKLY QUIZ ROLLOVER
  * ============================================================
  *
- * Chiamato esclusivamente dal Firebase Scheduler ogni giovedì
+ * Chiamato esclusivamente dal Firebase Scheduler secondo la pianificazione configurata
  * alle 02:00 Europe/Rome.
  *
  * 1. chiude la Weekly Challenge precedente;
@@ -67,7 +68,8 @@ type QuizGameForRollover = {
  *
  * La Week può essere pubblicata già alle 02:00 perché il runtime
  * pubblico considera utilizzabile una challenge soltanto dalla sua
- * startsAt: giovedì 10:00 -> giovedì successivo 02:00 Europe/Rome.
+ * startsAt: venerdì 10:00 -> venerdì successivo 02:00 Europe/Rome
+ * dal cambio calendario del 30 ottobre 2026.
  *
  * In questo modo l'Admin conserva la finestra 02:00-10:00 per
  * controllare o rigenerare le domande, ma il go-live non richiede
@@ -115,99 +117,10 @@ export async function POST(
     );
 
   try {
-    const season =
-      await getActiveGamesSeason(
-        targetDate,
-      );
-
-    if (
-      !season
-    ) {
-      return NextResponse.json({
-        ok:
-          true,
-        skipped:
-          true,
-        reason:
-          "Nessuna Games Season attiva nella data del rollover.",
-      });
-    }
-
-    const quizGame =
-      await getQuizGameForRollover(
-        targetDate,
-      );
-
-    if (
-      !quizGame
-    ) {
-      return NextResponse.json({
-        ok:
-          true,
-        skipped:
-          true,
-        reason:
-          "Nessun Weekly Quiz attivo nel catalogo Games.",
-      });
-    }
-
-    const closed =
-      await closeExpiredQuizWeeks({
-        gamesSeasonId:
-          season.id,
-        gameId:
-          quizGame.id,
-        targetDate,
-      });
-
-    const finalizedAttempts =
-      await finalizeExpiredAttempts(
-        closed,
-      );
-
-      const generated =
-        await WeeklyQuizAdminGenerationService.generateWeek({
-          gamesSeasonId:
-            season.id,
-          gameId:
-            quizGame.id,
-          targetDate,
-          publishImmediately:
-            true,
-        });
-
-      return NextResponse.json({
-        ok:
-          true,
-        gamesSeasonId:
-          season.id,
-        gameId:
-          quizGame.id,
-        weekId:
-          generated.generated.week.id,
-        weekNumber:
-          generated.generated.week.weekNumber,
-        status:
-          generated.generated.week.status,
-        alreadyExisted:
-          generated.alreadyExisted,
-        startsAt:
-          toIsoString(
-            generated.generated.week.startsAt,
-          ),
-        endsAt:
-          toIsoString(
-            generated.generated.week.endsAt,
-          ),
-        closedWeekIds:
-          closed.map(
-            (
-              week,
-            ) =>
-              week.id,
-          ),
-        finalizedAttempts,
-      });
+    // The generation lease begins later; protect the full rollover, including
+    // reads, closure and finalization, with the same non-expiring automation
+    // lease that the Player Merge mutex checks in its acquisition transaction.
+    return await withGameOperationWrite(adminDb, "quiz-rollover", () => runRollover(targetDate));
   } catch (
     error
   ) {
@@ -226,10 +139,107 @@ export async function POST(
       },
       {
         status:
-          error instanceof WeeklyQuizGenerationBusyError ? 409 : 500,
+          error instanceof WeeklyQuizGenerationBusyError ||
+          (error instanceof Error && error.message === "PLAYER_MERGE_BUSY") ? 409 : 500,
       },
     );
   }
+}
+
+async function runRollover(targetDate: Date) {
+  const season =
+    await getActiveGamesSeason(
+      targetDate,
+    );
+
+  if (
+    !season
+  ) {
+    return NextResponse.json({
+      ok:
+        true,
+      skipped:
+        true,
+      reason:
+        "Nessuna Games Season attiva nella data del rollover.",
+    });
+  }
+
+  const quizGame =
+    await getQuizGameForRollover(
+      targetDate,
+    );
+
+  if (
+    !quizGame
+  ) {
+    return NextResponse.json({
+      ok:
+        true,
+      skipped:
+        true,
+      reason:
+        "Nessun Weekly Quiz attivo nel catalogo Games.",
+    });
+  }
+
+  const closed =
+    await closeExpiredQuizWeeks({
+      gamesSeasonId:
+        season.id,
+      gameId:
+        quizGame.id,
+      targetDate,
+    });
+
+  const finalizedAttempts =
+    await finalizeExpiredAttempts(
+      closed,
+    );
+
+  const generated =
+    await WeeklyQuizAdminGenerationService.generateWeek({
+      gamesSeasonId:
+        season.id,
+      gameId:
+        quizGame.id,
+      targetDate,
+      publishImmediately:
+        true,
+    });
+
+  return NextResponse.json({
+    ok:
+      true,
+    gamesSeasonId:
+      season.id,
+    gameId:
+      quizGame.id,
+    weekId:
+      generated.generated.week.id,
+    weekNumber:
+      generated.generated.week.weekNumber,
+    status:
+      generated.generated.week.status,
+    alreadyExisted:
+      generated.alreadyExisted,
+    startsAt:
+      toIsoString(
+        generated.generated.week.startsAt,
+      ),
+    endsAt:
+      toIsoString(
+        generated.generated.week.endsAt,
+      ),
+    closedWeekIds:
+      closed.map(
+        (
+          week,
+        ) =>
+          week.id,
+      ),
+    finalizedAttempts,
+  });
 }
 
 async function getActiveGamesSeason(
@@ -434,98 +444,29 @@ async function closeExpiredQuizWeeks({
   targetDate:
     Date;
 }): Promise<ClosedWeek[]> {
-  const snapshot =
-    await adminDb
-      .collection(
-        "gamesQuizWeeks",
-      )
-      .get();
-
-  const expired =
-    snapshot.docs.filter(
-      (
-        document,
-      ) => {
-        const data =
-          document.data();
-
-        const endsAt =
-          timestampToDate(
-            data.endsAt,
-          );
-
-        return (
-          data.gamesSeasonId ===
-            gamesSeasonId &&
-          data.gameId ===
-            gameId &&
-          (
-            data.status ===
-              "published" ||
-            data.status ===
-              "closed"
-          ) &&
-          Boolean(
-            endsAt &&
-              endsAt.getTime() <=
-                targetDate.getTime(),
-          )
-        );
-      },
-    );
-
-  if (
-    expired.length ===
-    0
-  ) {
-    return [];
-  }
-
-  const toClose =
-    expired.filter(
-      (
-        document,
-      ) =>
-        document.data().status ===
-        "published",
-    );
-
-  if (
-    toClose.length >
-    0
-  ) {
-    const batch =
-      adminDb.batch();
-
-    for (
-      const document of
-      toClose
-    ) {
-      batch.update(
-        document.ref,
-        {
-          status:
-            "closed",
-          closedAt:
-            FieldValue.serverTimestamp(),
-          updatedAt:
-            FieldValue.serverTimestamp(),
-        },
-      );
+  return adminDb.runTransaction(async (transaction) => {
+    // Re-read the mutex and the week documents inside the write transaction.
+    // Do not close a week on the basis of a stale snapshot.
+    await assertGameWriteUnlocked(adminDb, transaction);
+    const snapshot = await transaction.get(adminDb.collection("gamesQuizWeeks"));
+    const expired = snapshot.docs.filter((document) => {
+      const data = document.data();
+      const endsAt = timestampToDate(data.endsAt);
+      return data.gamesSeasonId === gamesSeasonId && data.gameId === gameId &&
+        (data.status === "published" || data.status === "closed") &&
+        endsAt !== null && endsAt.getTime() <= targetDate.getTime();
+    });
+    for (const document of expired) {
+      if (document.data().status !== "published") continue;
+      transaction.update(document.ref, {
+        status: "closed",
+        closedAt: FieldValue.serverTimestamp(),
+        updatedAt: FieldValue.serverTimestamp(),
+      });
     }
-
-    await batch.commit();
-  }
-
-  return expired.map(
-    (
-      document,
-    ) => ({
-      id:
-        document.id,
-      gameId,
-    }),
-  );
+    // Already closed weeks remain eligible for retrying unfinished attempts.
+    return expired.map((document) => ({ id: document.id, gameId }));
+  });
 }
 
 async function finalizeExpiredAttempts(

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Firestore, Transaction } from "firebase-admin/firestore";
-import { assertGameWriteUnlocked, assertVotingReferencesCurrent, votingMergeableIds, withVotingWrite } from "./PlayerMergeGameWriteGuard";
+import { assertGameWriteUnlocked, assertVotingReferencesCurrent, votingMergeableIds, withGameOperationWrite, withVotingWrite } from "./PlayerMergeGameWriteGuard";
 
 function fake() {
   const docs = new Map<string, Record<string, unknown>>();
@@ -38,6 +38,27 @@ describe("V3-F3 game write guards (isolated transaction double)", () => {
       return 42;
     })).resolves.toBe(42);
     expect(docs.size).toBe(0);
+  });
+  it("uses the same mutex-visible lease for the complete quiz rollover", async () => {
+    const { db, docs } = fake();
+    await expect(withGameOperationWrite(db, "quiz-rollover", async () => {
+      const [path] = [...docs.keys()];
+      expect(path).toMatch(/^playerMergeAutomationLocks\//);
+      expect(docs.get(path)?.kind).toBe("quiz-rollover");
+      expect(docs.get(path)).not.toHaveProperty("expiresAtMs");
+      await Promise.resolve();
+      expect(docs.size).toBe(1);
+      return 42;
+    })).resolves.toBe(42);
+    expect(docs.size).toBe(0);
+  });
+  it("never starts a rollover while merge owns the mutex", async () => {
+    const { db, docs } = fake();
+    docs.set("playerMergeLocks/global", {});
+    const work = vi.fn(async () => true);
+    await expect(withGameOperationWrite(db, "quiz-rollover", work)).rejects.toThrow("PLAYER_MERGE_BUSY");
+    expect(work).not.toHaveBeenCalled();
+    expect(docs.size).toBe(1);
   });
   it("does not run protected work under a merge lock", async () => {
     const { db, docs } = fake();

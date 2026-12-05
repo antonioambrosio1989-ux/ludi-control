@@ -6,15 +6,17 @@ export async function assertGameWriteUnlocked(db: Firestore, tx: Transaction): P
   if ((await tx.get(db.doc("playerMergeLocks/global"))).exists) throw new Error("PLAYER_MERGE_BUSY");
 }
 
-// For multi-step voting administration: hold an operation lease BEFORE reading
+// For multi-step game operations: hold an operation lease BEFORE reading
 // candidate snapshots, and through all awaited writes (including recursive deletes).
 // The V3 merge mutex checks this same collection transactionally. No TTL.
-export async function withVotingWrite<T>(db: Firestore, work: () => Promise<T>): Promise<T> {
+export async function withGameOperationWrite<T>(
+  db: Firestore, kind: "voting-admin" | "quiz-rollover", work: () => Promise<T>,
+): Promise<T> {
   const token = randomUUID();
   const ref = db.collection("playerMergeAutomationLocks").doc(token);
   await db.runTransaction(async tx => {
     await assertGameWriteUnlocked(db, tx);
-    tx.create(ref, { token, kind: "voting-admin", acquiredAt: FieldValue.serverTimestamp() });
+    tx.create(ref, { token, kind, acquiredAt: FieldValue.serverTimestamp() });
   });
   try { return await work(); }
   finally {
@@ -24,6 +26,11 @@ export async function withVotingWrite<T>(db: Firestore, work: () => Promise<T>):
       tx.delete(ref);
     });
   }
+}
+
+// Preserve the existing voting entry point and lease kind.
+export function withVotingWrite<T>(db: Firestore, work: () => Promise<T>): Promise<T> {
+  return withGameOperationWrite(db, "voting-admin", work);
 }
 
 // A stale browser may submit a candidate after a merge has completed. Check

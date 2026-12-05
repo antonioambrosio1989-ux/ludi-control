@@ -253,6 +253,28 @@ describe("R4.4D Final Stage real emulator API", () => {
       expect((await db.doc(`players/${player}`).get()).exists).toBe(true);
     } finally { vi.stubEnv("LUDI_PLAYER_MERGE_V3_I5_DEMO", previousShadow); }
   });
+  it("accepts documented legacy membership and rejects conflicting competition on update", async () => {
+    const season = "r47c-legacy-season", team = "r47c-legacy-team", player = "r47c-legacy-player";
+    const entry = { seasonId: season, teamId: team, playerId: player, role: "Attaccante" };
+    const membership = db.doc("seasonPlayers/r47c-legacy-membership");
+    const batch = db.batch();
+    batch.set(db.doc(`seasons/${season}`), { synthetic: true, status: "active", competitionId: "r47c-comp" });
+    batch.set(db.doc(`seasons/${season}/teamEntries/${team}`), { teamId: team, status: "active" });
+    batch.set(db.doc(`players/${player}`), { synthetic: true });
+    batch.set(membership, { ...entry, status: "active", joinedAt: "2025-02-28", competitionId: "r47c-comp" });
+    await batch.commit();
+    const response = await call("import", { seasonId: season, players: [entry] }, token);
+    expect(response.status).toBe(200);
+    const snapshot = await db.collection("finalStagePlayers").where("seasonId", "==", season).get();
+    expect(snapshot.size).toBe(1);
+    const registered = snapshot.docs[0];
+    await membership.update({ competitionId: "wrong-comp" });
+    const denied = await call("update", { seasonId: season, finalStagePlayerId: registered.id,
+      expectedPlayerId: player, teamId: team, role: "Difensore" }, token);
+    expect(denied.status).toBe(409);
+    expect(await denied.json()).toEqual({ error: "FINAL_STAGE_INELIGIBLE" });
+    expect((await registered.ref.get()).get("role")).toBe("Attaccante");
+  });
   it("rejects missing membership timestamps and ambiguous legacy team aliases", async () => {
     const season = "candidate-invalid-season";
     const team = "candidate-invalid-team";

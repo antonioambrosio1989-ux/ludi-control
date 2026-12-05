@@ -1,3 +1,4 @@
+import { eligibleFinalStageMembership } from "./finalStageRosterEligibility";
 import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
 import { DEMO_PROJECT } from "../player/playerMergeSafety";
 import { finalStageDemoApiEnabled, finalStageLocalUiEnabled } from "./finalStageRosterEnvironment";
@@ -87,9 +88,8 @@ async function writeFinalStageRoster(db: Firestore, request: Request, validId: I
       }
     }
     const roster = await tx.get(db.collection("seasonPlayers").where("seasonId", "==", seasonId));
-    const eligible = new Set(roster.docs.filter(d => d.get("status") !== "withdrawn" && d.get("createdAt") !== undefined)
-      .map(d => JSON.stringify([d.get("teamId"), d.get("playerId")])));
-    if (players.some(row => !eligible.has(JSON.stringify([row.teamId, row.playerId]))))
+    const memberships = roster.docs.map(d => d.data());
+    if (players.some(row => !eligibleFinalStageMembership(memberships, { ...row, competitionId: season.get("competitionId") })))
       throw new Error("FINAL_STAGE_INELIGIBLE");
     const existing = await tx.get(collection.where("seasonId", "==", seasonId));
     const removed = existing.docs.filter(d => replaceTeamId !== undefined && d.get("teamId") === replaceTeamId);
@@ -180,8 +180,9 @@ async function editFinalStageRoster(db: Firestore, request: EditRequest, validId
     if (matches.length !== 1 || ["withdrawn", "completed"].includes(matches[0].get("status")))
       throw new Error("FINAL_STAGE_TEAM_NOT_REGISTERED");
     const roster = await tx.get(db.collection("seasonPlayers").where("seasonId", "==", request.seasonId));
-    if (!roster.docs.some(d => d.get("teamId") === request.teamId && d.get("playerId") === playerId &&
-        d.get("status") !== "withdrawn" && d.get("createdAt") !== undefined))
+    if (!eligibleFinalStageMembership(roster.docs.map(d => d.data()), {
+      seasonId: request.seasonId, teamId: request.teamId, playerId, competitionId: season.get("competitionId"),
+    }))
       throw new Error("FINAL_STAGE_INELIGIBLE");
     const registrations = await tx.get(db.collection("finalStagePlayers").where("seasonId", "==", request.seasonId));
     if (registrations.docs.some(d => d.id !== ref.id && d.get("playerId") === playerId))

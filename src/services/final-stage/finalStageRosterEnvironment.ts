@@ -15,6 +15,7 @@ export function finalStageLocalUiEnabled(env: NodeJS.ProcessEnv): boolean {
 }
 
 export function finalStageDemoApiEnabled(env: NodeJS.ProcessEnv): boolean {
+  if (env.NODE_ENV !== "test" && env.NODE_ENV !== "development") return false;
   return finalStageLocalUiEnabled(env) || (
     env.GCLOUD_PROJECT === DEMO_PROJECT && env.FIREBASE_ADMIN_PROJECT_ID === DEMO_PROJECT &&
     canApplyMergeInDemo(env, DEMO_PROJECT) &&

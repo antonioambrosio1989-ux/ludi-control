@@ -1,3 +1,4 @@
+import { hasCompleteServingHistory } from "./communicationHistory";
 import { isDeepStrictEqual } from "node:util";
 import { FieldValue, type DocumentData, type Firestore, type Transaction } from "firebase-admin/firestore";
 import { communicationDocumentId, parseCommunicationContent } from "./communicationDemoContract";
@@ -22,7 +23,7 @@ function validateRecord(data: DocumentData, documentId: string, seasonId: string
     !Array.isArray(data.activeSuspensionIds) || !stringArray(data.activeSuspensionIds) || !stringArray(data.processedSourceMatchIds) ||
     (data.lastProcessedMatchweek !== undefined && (!count(data.lastProcessedMatchweek) || data.lastProcessedMatchweek < 1))) throw new Error("COMM_FS_RECORD_INVALID");
 }
-function validateSuspension(data: DocumentData, seasonId: string): void {
+function validateSuspension(data: DocumentData, seasonId: string, finalStageMatchIds: ReadonlySet<string>): void {
   if (data.seasonId !== seasonId || !player(data.playerId) || !id(data.teamId) ||
     typeof data.playerName !== "string" || typeof data.teamName !== "string" ||
     !["directRed", "yellowAccumulation", "sportsJudge"].includes(data.reason) ||
@@ -35,7 +36,7 @@ function validateSuspension(data: DocumentData, seasonId: string): void {
     (data.sourceMatchweek !== undefined && (!count(data.sourceMatchweek) || data.sourceMatchweek < 1))) throw new Error("COMM_FS_SUSPENSION_INVALID");
   // Without enough serving history, we cannot prove per-match idempotence.
   if (data.status === "active" && data.servedMatches > 0 &&
-      Math.max(data.servedMatchIds?.length ?? 0, data.servedMatchweeks?.length ?? 0) !== data.servedMatches)
+      !hasCompleteServingHistory(data.servedMatches, data.servedMatchIds ?? [], data.servedMatchweeks ?? [], finalStageMatchIds))
     throw new Error("COMM_FS_HISTORY_INCOMPLETE");
 }
 
@@ -63,6 +64,7 @@ export async function planFinalStageCommunication(db: Firestore, tx: Transaction
   ]);
   if (matchSnap.size > 500 || recordSnap.size > 2000 || suspensionSnap.size > 2000) throw new Error("COMM_FS_SCAN_LIMIT");
   const matches = matchSnap.docs.map(doc => matchRow(doc.id, doc.data()));
+  const finalStageMatchIds = new Set(matches.map(match => match.id));
   const current = matches.filter(match => match.week === week).sort((a, b) => order(a).localeCompare(order(b)) || a.id.localeCompare(b.id));
   if (!current.length) throw new Error("COMM_FS_WEEK_MISSING");
   // No replay of older rounds after a later round has started/been played.
@@ -116,7 +118,7 @@ export async function planFinalStageCommunication(db: Firestore, tx: Transaction
   for (const [key, data] of records) validateRecord(data, key, seasonId);
   for (const [key, data] of suspensions) {
     if (!id(key)) throw new Error("COMM_FS_SUSPENSION_INVALID");
-    validateSuspension(data, seasonId);
+    validateSuspension(data, seasonId, finalStageMatchIds);
   }
   const changes = new Map<string, DocumentData>();
   const matchById = new Map(matches.map(match => [match.id, match]));
@@ -159,7 +161,7 @@ export async function planFinalStageCommunication(db: Firestore, tx: Transaction
       const ref = db.collection("disciplinarySuspensions").doc();
       if (suspensions.has(ref.id) || (await tx.get(ref)).exists) throw new Error("COMM_FS_SUSPENSION_COLLISION");
       const after = { ...clean(suspension), createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(), completedAt: null };
-      validateSuspension(after, seasonId);
+      validateSuspension(after, seasonId, finalStageMatchIds);
       suspensions.set(ref.id, after); changes.set(ref.path, after);
       return ref.id;
     },
@@ -167,7 +169,7 @@ export async function planFinalStageCommunication(db: Firestore, tx: Transaction
       const previous = suspensions.get(key);
       if (!previous || previous.status !== "active") throw new Error("COMM_FS_SUSPENSION_INVALID");
       const after = { ...previous, ...clean(data), updatedAt: FieldValue.serverTimestamp(), ...(data.status === "completed" ? { completedAt: FieldValue.serverTimestamp() } : {}) };
-      validateSuspension(after, seasonId);
+      validateSuspension(after, seasonId, finalStageMatchIds);
       suspensions.set(key, after); changes.set(`disciplinarySuspensions/${key}`, after);
     },
   };

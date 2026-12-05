@@ -1,5 +1,6 @@
 import "server-only";
 import { NextRequest } from "next/server";
+import { productionMergePreviewAllowed } from "@/src/services/player/playerMergeProductionPreview";
 import { canApplyMergeInDemo, mergePlanDigest } from "@/src/services/player/playerMergeSafety";
 import { acquirePlayerMergeLock, requirePlayerMergeLock, releasePlayerMergeLock } from "@/src/services/player/playerMergeLock";
 import { inspectPlayerMergeOperations, recoverPlayerMergeLock } from "@/src/services/player/PlayerMergeOperations";
@@ -95,12 +96,36 @@ export async function POST(request: NextRequest) {
     const raw: unknown = await request.json();
     required(raw && typeof raw === "object" && !Array.isArray(raw), "Richiesta non valida.");
     const input = raw as Record<string, unknown>;
-    if (typeof input.action === "string" && ["history", "recover-merge-lock", "preview", "apply", "restore-preview", "restore-apply"].includes(input.action)) action = input.action;
+    if (typeof input.action === "string" && ["inventory-readiness", "history", "recover-merge-lock", "preview", "apply", "restore-preview", "restore-apply"].includes(input.action)) action = input.action;
     // V3-A: nessuna esecuzione reale prima della certificazione della concorrenza.
     const runtimeProjectId = (adminDb as unknown as { projectId?: unknown }).projectId;
     const applyAllowed = process.env.NODE_ENV === "test" &&
       typeof runtimeProjectId === "string" &&
       canApplyMergeInDemo(process.env, runtimeProjectId);
+    const productionPreview = productionMergePreviewAllowed(process.env, adminDb);
+    if (input.action === "inventory-readiness") {
+      if (!productionPreview) return respond({error:"Anteprima esaustiva produzione non autorizzata."},403);
+      await requireAdminApi(request, true);
+      // Diagnostic only: this intentionally acquires no leases and writes nothing.
+      // Discovery and pagination are not a consistent database snapshot.
+      const inventory = await discoverPlayerMergeCollections(adminDb, metrics);
+      const budget = new MergeScanBudget(metrics);
+      const groups = [...new Set(["versions", "questions", "settings", ...inventory.nestedGroups])];
+      const reader = mergeRootAndGroupReader(adminDb, budget, groups);
+      let rootDocuments = 0;
+      let nestedDocuments = 0;
+      for (const root of inventory.roots) rootDocuments += (await reader.root(root)).docs.length;
+      for (const group of groups) nestedDocuments += (await reader.group(group)).docs.filter(doc => doc.ref.path.split("/").length > 2).length;
+      const operations = await inspectPlayerMergeOperations(adminDb, uid);
+      metrics.checkDeadline();
+      return respond({readOnly:true, consistentSnapshot:false, applyAllowed:false,
+        rootCollections:inventory.roots.length, nestedGroups:inventory.nestedGroups.length,
+        rootDocuments, nestedDocuments, locks:operations.locks, metrics:metrics.summary()});
+    }
+    if (input.action === "preview" && process.env.LUDI_PLAYER_MERGE_PRODUCTION_PREVIEW === "true") {
+      if (!productionPreview && !applyAllowed) return respond({error:"Ambiente anteprima esaustiva non autorizzato."},403);
+      if (productionPreview) await requireAdminApi(request, true);
+    }
     if (input.action === "history") return respond(await inspectPlayerMergeOperations(adminDb, uid));
     if (input.action === "recover-merge-lock") {
       if (!applyAllowed) return respond({error:"Recupero blocco consentito solo nel progetto demo."},403);
@@ -142,7 +167,7 @@ export async function POST(request: NextRequest) {
       throw new Error("Anni di nascita differenti: correggere l'identità prima dell'unione.");
 
     // Audit completo delle raccolte radice. Variazioni ignote = BLOCCO, mai eliminazione cieca.
-    const inventory = applyAllowed ? await discoverPlayerMergeCollections(adminDb, metrics) : null;
+    const inventory = (applyAllowed || (input.action === "preview" && productionPreview)) ? await discoverPlayerMergeCollections(adminDb, metrics) : null;
     if (!inventory) metrics.collectionDiscoveryCalls++;
     const cols = inventory?.roots ?? await adminDb.listCollections();
     const scanBudget = new MergeScanBudget(metrics);
@@ -319,7 +344,7 @@ export async function POST(request: NextRequest) {
       ...planned.map(x => ({path:x.ref.path,operation:x.remove ? "delete" : x.before.__create ? "create" : "set",before:x.before})),
       ...guards.map(x => ({path:x.ref.path,operation:"read",before:x.before})),
     ]);
-    if(input.action==="preview") return respond({...result,preview:true,planDigest,applyAllowed});
+    if(input.action==="preview") return respond({...result,preview:true,planDigest,applyAllowed, exhaustiveInventory: inventory !== null, consistentSnapshot:false});
     required(input.planDigest===planDigest,"Dati cambiati dopo l'anteprima. Ripetere l'analisi.");
     // Rilettura atomica dei documenti interessati, con controllo anti-variazione.
     const auditRef=adminDb.collection("playerMergeAudits").doc();

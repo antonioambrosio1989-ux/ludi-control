@@ -3,6 +3,10 @@ import { initializeApp, deleteApp, type App } from "firebase-admin/app";
 import { getFirestore, Timestamp, GeoPoint, type Firestore } from "firebase-admin/firestore";
 import { canApplyMergeInDemo, DEMO_PROJECT } from "../src/services/player/playerMergeSafety";
 
+import { acquirePlayerMergeLock, requirePlayerMergeLock, releasePlayerMergeLock } from "../src/services/player/playerMergeLock";
+import { assertPlayerMergeUnlocked } from "../src/services/player/playerMergeWriteGuard";
+import { inspectPlayerDeletion } from "../src/services/player/playerDeletionDiagnostic";
+
 // Test-only prototype. No application import or production authorization.
 let app: App;
 let db: Firestore;
@@ -20,9 +24,10 @@ function refs(id: string) {
     player: db.doc(`players/${id}`), profile: db.doc(`playerPrivateProfiles/${id}`),
     tombstone: db.doc(`playerMergeTombstones/${id}`) };
 }
-async function deleteFixture(id: string) {
+async function deleteFixture(id: string, token?: string) {
   const r = refs(id);
   await db.runTransaction(async tx => {
+    if (token) await requirePlayerMergeLock(db, tx, token, "delete-demo");
     const [p, q, a, b, c, t] = await Promise.all([r.player, r.profile, r.audit, r.publicBackup, r.privateBackup, r.tombstone].map(ref => tx.get(ref)));
     if (!p.exists || p.get("syntheticDeletionFixture") !== true ||
         (q.exists && q.get("syntheticDeletionFixture") !== true) || a.exists || b.exists || c.exists || t.exists)
@@ -35,9 +40,10 @@ async function deleteFixture(id: string) {
     if (q.exists) tx.delete(r.profile);
   });
 }
-async function restoreFixture(id: string) {
+async function restoreFixture(id: string, token?: string) {
   const r = refs(id);
   await db.runTransaction(async tx => {
+    if (token) await requirePlayerMergeLock(db, tx, token, "restore-delete-demo");
     const [p, q, a, b, c, t] = await Promise.all([r.player, r.profile, r.audit, r.publicBackup, r.privateBackup, r.tombstone].map(ref => tx.get(ref)));
     const stamp = a.createTime;
     if (p.exists || q.exists || !stamp || !a.updateTime?.isEqual(stamp) ||
@@ -134,5 +140,79 @@ describe("R4.4D test-only deletion backup", () => {
   it("rejects non-fixture identities before access", async () => {
     await expect(deleteFixture("real-player")).rejects.toThrow("BACKUP_DEMO_ONLY");
     await expect(restoreFixture("real-player")).rejects.toThrow("BACKUP_DEMO_ONLY");
+  });
+});
+
+// Only synthetic fixtures; the diagnostic is not an authorization for real data.
+async function lockedDelete(id: string) {
+  guard(id);
+  const token = await acquirePlayerMergeLock(db, "delete-demo");
+  try {
+    const result = await inspectPlayerDeletion(db, id);
+    if (!result.playerExists || result.referenceCount !== 0) throw new Error("DEMO_REFERENCES_PRESENT");
+    await deleteFixture(id, token);
+  } finally { await releasePlayerMergeLock(db, token); }
+}
+async function lockedRestore(id: string) {
+  guard(id);
+  const token = await acquirePlayerMergeLock(db, "restore-delete-demo");
+  try { await restoreFixture(id, token); }
+  finally { await releasePlayerMergeLock(db, token); }
+}
+describe("R4.4D shared mutex synthetic deletion", () => {
+  it("round trips through shared lock and releases it", async () => {
+    const id = "r44-delete-fixture-locked";
+    const r = await seed(id);
+    const original = (await r.player.get()).data();
+    await lockedDelete(id);
+    expect((await r.player.get()).exists).toBe(false);
+    await lockedRestore(id);
+    expect((await r.player.get()).data()).toEqual(original);
+    expect((await db.doc("playerMergeLocks/global").get()).exists).toBe(false);
+  });
+  it("rejects inactive references before backing up and releases the lock", async () => {
+    const id = "r44-delete-fixture-referenced";
+    const r = await seed(id);
+    const ref = db.doc("seasonPlayers/macro-three-inactive");
+    await ref.create({playerId: id, status: "inactive"});
+    try {
+      await expect(lockedDelete(id)).rejects.toThrow("DEMO_REFERENCES_PRESENT");
+      expect((await r.player.get()).exists).toBe(true);
+      expect((await r.audit.get()).exists).toBe(false);
+      expect((await db.doc("playerMergeLocks/global").get()).exists).toBe(false);
+    } finally { await ref.delete(); }
+  });
+  it("blocks deletion while merge holds the mutex", async () => {
+    const id = "r44-delete-fixture-mergebusy";
+    const r = await seed(id);
+    const token = await acquirePlayerMergeLock(db, "apply");
+    try {
+      await expect(lockedDelete(id)).rejects.toThrow();
+      expect((await r.player.get()).exists).toBe(true);
+      expect((await r.audit.get()).exists).toBe(false);
+    } finally { await releasePlayerMergeLock(db, token); }
+  });
+  it("blocks merge, restore and guarded writers while deletion owns the mutex", async () => {
+    const token = await acquirePlayerMergeLock(db, "delete-demo");
+    const ref = db.doc("seasonPlayers/macro-three-writer");
+    try {
+      await expect(acquirePlayerMergeLock(db, "apply")).rejects.toThrow();
+      await expect(acquirePlayerMergeLock(db, "restore-apply")).rejects.toThrow();
+      await expect(db.runTransaction(async tx => {
+        await assertPlayerMergeUnlocked(db, tx);
+        tx.create(ref, {synthetic: true});
+      })).rejects.toThrow("PLAYER_MERGE_BUSY");
+      expect((await ref.get()).exists).toBe(false);
+      await expect(releasePlayerMergeLock(db, "wrong-token")).rejects.toThrow();
+      expect((await db.doc("playerMergeLocks/global").get()).get("token")).toBe(token);
+    } finally { await releasePlayerMergeLock(db, token); }
+  });
+  it("serializes simultaneous lock acquisitions", async () => {
+    const results = await Promise.allSettled([
+      acquirePlayerMergeLock(db, "delete-demo"), acquirePlayerMergeLock(db, "restore-apply")
+    ]);
+    const winners = results.filter((r): r is PromiseFulfilledResult<string> => r.status === "fulfilled");
+    try { expect(winners).toHaveLength(1); }
+    finally { for (const winner of winners) await releasePlayerMergeLock(db, winner.value); }
   });
 });

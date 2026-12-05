@@ -2,15 +2,16 @@ import { randomUUID } from "node:crypto";
 import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
 import { canApplyMergeInDemo } from "./playerMergeSafety";
 
-// Global mutex for merge/restore only. No automatic expiry: a failed release
+// Global mutex for merge/restore and synthetic deletion tests only. No automatic expiry: a failed release
 // must fail closed until an operator verifies that no operation is running.
+type PlayerMergeLockAction = "apply" | "restore-apply" | "delete-demo" | "restore-delete-demo";
 export const PLAYER_MERGE_LOCK_PATH = "playerMergeLocks/global";
 function assertDemo(db: Firestore) {
   const projectId = (db as unknown as {projectId?: unknown}).projectId;
   if (typeof projectId !== "string" || !canApplyMergeInDemo(process.env, projectId))
     throw new Error("Blocco Player Merge consentito solo nel progetto demo.");
 }
-export async function acquirePlayerMergeLock(db: Firestore, action: "apply" | "restore-apply"): Promise<string> {
+export async function acquirePlayerMergeLock(db: Firestore, action: PlayerMergeLockAction): Promise<string> {
   assertDemo(db);
   const token = randomUUID();
   const ref = db.doc(PLAYER_MERGE_LOCK_PATH);
@@ -40,7 +41,7 @@ export async function acquirePlayerMergeLock(db: Firestore, action: "apply" | "r
   });
   return token;
 }
-export async function requirePlayerMergeLock(db: Firestore, tx: Transaction, token: string | undefined, action: "apply" | "restore-apply") {
+export async function requirePlayerMergeLock(db: Firestore, tx: Transaction, token: string | undefined, action: PlayerMergeLockAction) {
   assertDemo(db);
   const snap = await tx.get(db.doc(PLAYER_MERGE_LOCK_PATH));
   if (!token || !snap.exists || snap.get("token") !== token || snap.get("action") !== action)

@@ -15,7 +15,7 @@ import { requireAdminApi } from "@/src/lib/requireAdminApi";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 60;
+export const maxDuration = 300;
 const idPattern = /^[A-Za-z0-9_-]{1,180}$/;
 const allowedCollections = new Set([
   "historicalPlayerSeasonStats", "seasonPlayers", "seasonPlayerKeys",
@@ -81,7 +81,7 @@ function combineProfile(target: DocumentData, source: DocumentData): DocumentDat
 }
 
 export async function POST(request: NextRequest) {
-  const metrics = new MergeReadMetrics();
+  let metrics = new MergeReadMetrics();
   let action = "auth";
   let uid: string;
   let lockToken: string | undefined;
@@ -106,6 +106,7 @@ export async function POST(request: NextRequest) {
     if (input.action === "inventory-readiness") {
       if (!productionPreview) return respond({error:"Anteprima esaustiva produzione non autorizzata."},403);
       await requireAdminApi(request, true);
+      metrics = new MergeReadMetrics("inventory-readiness");
       // Diagnostic only: this intentionally acquires no leases and writes nothing.
       // Discovery and pagination are not a consistent database snapshot.
       const inventory = await discoverPlayerMergeCollections(adminDb, metrics);
@@ -118,7 +119,7 @@ export async function POST(request: NextRequest) {
       for (const group of groups) nestedDocuments += (await reader.group(group)).docs.filter(doc => doc.ref.path.split("/").length > 2).length;
       const operations = await inspectPlayerMergeOperations(adminDb, uid);
       metrics.checkDeadline();
-      return respond({readOnly:true, consistentSnapshot:false, applyAllowed:false,
+      return respond({readOnly:true, complete:true, consistentSnapshot:false, applyAllowed:false,
         rootCollections:inventory.roots.length, nestedGroups:inventory.nestedGroups.length,
         rootDocuments, nestedDocuments, locks:operations.locks, metrics:metrics.summary()});
     }
@@ -381,6 +382,10 @@ export async function POST(request: NextRequest) {
     },{maxAttempts:3});
     return respond({...result,completed:true,auditId:auditRef.id});
   }catch(e){
+    if (action === "inventory-readiness") {
+      const message = e instanceof Error ? e.message : "Inventario non riuscito.";
+      return respond({error:message, readOnly:true, complete:false, consistentSnapshot:false, applyAllowed:false, metrics:metrics.summary()}, isMergeQuotaError(e) ? 503 : 409);
+    }
     if (isMergeQuotaError(e)) return respond({error:"Quota Firestore esaurita. Verificare lo stato prima di ripetere l’operazione."},503);
     const message=e instanceof Error?e.message:"Unione non riuscita.";
     console.error("LUDI PLAYER MERGE:",message);

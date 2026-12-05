@@ -6,6 +6,7 @@ export const INVENTORY_LIMIT = 20000;
 export const PAGE_SIZE = 200;
 export const DISCOVERY_CONCURRENCY = 16;
 export const MERGE_WORK_BUDGET_MS = 45000;
+export const INVENTORY_READINESS_BUDGET_MS = 240000;
 export class MergeReadMetrics {
   documentsScanned = 0;
   queryPages = 0;
@@ -14,15 +15,19 @@ export class MergeReadMetrics {
   listedDocumentRefs = 0;
   transactionAttempts = 0;
   private readonly started = Date.now();
+  private readonly budgetMs: number;
+  constructor(mode: "merge" | "inventory-readiness" = "merge") {
+    this.budgetMs = mode === "inventory-readiness" ? INVENTORY_READINESS_BUDGET_MS : MERGE_WORK_BUDGET_MS;
+  }
   checkDeadline() {
-    if (Date.now() - this.started >= MERGE_WORK_BUDGET_MS)
+    if (Date.now() - this.started >= this.budgetMs)
       throw new Error("Tempo disponibile per l’operazione Player Merge esaurito. Verificare lo stato prima di riprovare.");
   }
   summary() {
     return { documentsScanned: this.documentsScanned, queryPages: this.queryPages,
       collectionDiscoveryCalls: this.collectionDiscoveryCalls, documentListCalls: this.documentListCalls,
       listedDocumentRefs: this.listedDocumentRefs, transactionAttempts: this.transactionAttempts,
-      durationMs: Date.now() - this.started };
+      durationMs: Date.now() - this.started, budgetMs: this.budgetMs };
   }
 }
 // SDK retry exhaustion may wrap gRPC code 8 in a timeout error.

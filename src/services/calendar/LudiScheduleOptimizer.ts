@@ -1,4 +1,5 @@
 import { getHistoricalByeCounts } from "./LudiHistoricalByes";
+import type { MissingFixturePlan } from "./LudiMissingFixtures";
 
 /** Generatore calendario Ludi: ricerca globale degli incroci e degli slot. */
 export type CalendarFixture = {
@@ -26,6 +27,8 @@ type Input = {
   weekStart: string;
   targetMatchweek: number;
   salt: number;
+  /** Incroci completi gia mostrati per gli stessi dati di ingresso. */
+  excludedSignatures?: readonly string[];
 };
 
 type Candidate = {
@@ -40,6 +43,10 @@ type Slot = { date: string; time: string; key: string };
 
 export type OptimizedCalendar = CalendarFixture[] & {
   searchTruncated: boolean;
+  missingFixturePlan: MissingFixturePlan;
+  /** Identita della giornata indipendente da casa/trasferta e orari. */
+  signature: string | null;
+  alternativesExhausted: boolean;
 };
 
 export const LUDI_BYE_TEAM_ID = "__ludi_bye__";
@@ -65,9 +72,9 @@ function keyForPair(a: string, b: string): string {
 }
 
 /**
- * Priorita: 1) piu partite 2) slot preferiti 3) meno giorni
- * 4) concentrazione delle gare. Il salt varia la soluzione a parita di criteri.
- * La ricerca e globale sull'intera settimana, non sui sottoinsiemi di giorni.
+ * Prima un abbinamento completo e valido, poi il massimo numero di
+ * gare collocabili. Gli incontri senza orario restano nel piano, non nel draft.
+ * La ricerca e limitata; searchTruncated segnala se il massimo non e provato.
  */
 export function optimizeLudiSchedule(input: Input): OptimizedCalendar {
   const { availability, weekStart, targetMatchweek, salt } = input;
@@ -141,46 +148,52 @@ export function optimizeLudiSchedule(input: Input): OptimizedCalendar {
     return hash(`${a}|${b}|${targetMatchweek}`, salt) % 2 === 0 ? a : b;
   }
 
-  // LUDI_GLOBAL_SOLVER_V15: prima accoppia squadre, poi trova l'assegnazione
-  // degli slot con un matching bipartito. Le permutazioni di orari non
-  // consumano il budget della ricerca degli incroci.
+  // LUDI_COMPLETE_MATCHWEEK_V1: tutti gli incroci leciti sono candidati,
+  // anche con zero slot comuni. Un piano incompleto non e una soluzione.
   const target = Math.floor(teamIds.length / 2);
   const MAX_PAIR_NODES = 500_000;
   let visited = 0;
   let searchTruncated = false;
-  let winner: Candidate[] = [];
-  // Il riposo e una scelta obbligatoria e indipendente dagli slot disponibili.
-  // Anche una giornata parziale deve avere esattamente un RIPOSO idoneo.
-  let candidateBye: string | undefined;
-  let winnerBye: string | undefined;
-  let winnerScore = -1;
-  let winnerTie = Number.POSITIVE_INFINITY;
-
+  const excluded = new Set(input.excludedSignatures ?? []);
+  let encounteredExcluded = false;
   type PairChoice = { a: string; b: string; choices: Candidate[] };
-  const pairChoices = new Map<string, PairChoice>();
+  type Solution = {
+    pairs: PairChoice[];
+    assigned: Candidate[];
+    bye: string | undefined;
+    signature: string;
+    preference: number;
+  };
+  let winner: Solution | undefined;
   const partnerChoices = new Map(teamIds.map(team => [team, [] as PairChoice[]]));
   for (let i = 0; i < teamIds.length; i++) {
     for (let j = i + 1; j < teamIds.length; j++) {
       const a = teamIds[i], b = teamIds[j];
+      if (blockedPairs.has(keyForPair(a, b))) continue;
       const candidates = (options.get(a) ?? []).filter(c =>
         (c.first === a && c.second === b) || (c.first === b && c.second === a));
-      if (candidates.length === 0) continue;
       const pair = { a, b, choices: candidates };
-      pairChoices.set(keyForPair(a, b), pair);
       partnerChoices.get(a)!.push(pair);
       partnerChoices.get(b)!.push(pair);
     }
   }
+  // Ordine stabile per tutti i tentativi dello stesso input. Le esclusioni
+  // non cambiano l'albero esplorato, anche quando si raggiunge il budget.
+  for (const pairs of partnerChoices.values()) {
+    pairs.sort((a, b) => Number(b.choices.length > 0) - Number(a.choices.length > 0) ||
+      a.choices.length - b.choices.length ||
+      hash(keyForPair(a.a, a.b), salt) - hash(keyForPair(b.a, b.b), salt));
+  }
+  const upperBound = Math.min(target, new Set([...options.values()].flatMap(
+    choices => choices.map(c => c.slotIndex))).size);
 
-  // Verifica se gli incroci scelti possono essere collocati in slot distinti.
-  // L'algoritmo di cammini aumentanti può riassegnare gli orari delle partite
-  // già scelte, anziché congelarli al primo posto disponibile.
-  function assignSlots(pairs: PairChoice[]): Candidate[] | null {
+  // Matching bipartito massimo: una gara puo restare senza slot, ma non
+  // deve impedire di collocare tutte le altre gare compatibili.
+  function assignSlots(pairs: PairChoice[]): Candidate[] {
     const ownerBySlot = new Map<number, number>();
     const candidateByPair: Array<Candidate | undefined> = new Array(pairs.length);
     const order = pairs.map((_, index) => index)
       .sort((a, b) => pairs[a].choices.length - pairs[b].choices.length);
-
     function augment(pairIndex: number, seen: Set<number>): boolean {
       for (const candidate of pairs[pairIndex].choices) {
         if (seen.has(candidate.slotIndex)) continue;
@@ -194,39 +207,32 @@ export function optimizeLudiSchedule(input: Input): OptimizedCalendar {
       }
       return false;
     }
-    for (const index of order) {
-      if (!augment(index, new Set<number>())) return null;
-    }
-    return candidateByPair.every(Boolean) ? candidateByPair as Candidate[] : null;
+    for (const index of order) augment(index, new Set<number>());
+    return candidateByPair.filter((candidate): candidate is Candidate => candidate !== undefined);
   }
 
-  function remember(assigned: Candidate[]) {
-    const score = assigned.reduce((total, c) => total + c.preference, 0);
-    const signature = assigned.map(c => `${c.first}|${c.second}|${c.slotIndex}`).sort().join('#');
-    const tie = hash(signature, salt);
-    if (assigned.length > winner.length ||
-      (assigned.length === winner.length &&
-        (score > winnerScore || (score === winnerScore && tie < winnerTie)))) {
-      winner = assigned.slice();
-      winnerBye = candidateBye;
-      winnerScore = score;
-      winnerTie = tie;
-    }
-  }
-
-  function search(remaining: string[], selected: PairChoice[], allowSkip: boolean): boolean {
-    visited++;
-    if (visited > MAX_PAIR_NODES) {
+  function search(remaining: string[], selected: PairChoice[], bye?: string): boolean {
+    if (++visited > MAX_PAIR_NODES) {
       searchTruncated = true;
       return false;
     }
-    const assigned = assignSlots(selected);
-    if (assigned === null) return false;
-    remember(assigned);
-    if (selected.length === target) return true;
-    if (remaining.length < 2 ||
-        selected.length + Math.floor(remaining.length / 2) < winner.length) return false;
-
+    if (remaining.length === 0) {
+      if (selected.length !== target) return false;
+      const signature = JSON.stringify([bye ?? null, selected.map(p => keyForPair(p.a, p.b)).sort()]);
+      if (excluded.has(signature)) {
+        encounteredExcluded = true;
+        return false;
+      }
+      const assigned = assignSlots(selected);
+      const preference = assigned.reduce((sum, c) => sum + c.preference, 0);
+      if (!winner || assigned.length > winner.assigned.length ||
+          (assigned.length === winner.assigned.length && preference > winner.preference)) {
+        winner = { pairs: selected.slice(), assigned, bye, signature, preference };
+      }
+      // Non possono esistere piu gare collocabili del limite teorico.
+      // Le preferenze restano un criterio secondario, non esaustivo.
+      return assigned.length === upperBound;
+    }
     const remainingSet = new Set(remaining);
     let chosen = remaining[0];
     let chosenPairs: PairChoice[] = [];
@@ -239,42 +245,39 @@ export function optimizeLudiSchedule(input: Input): OptimizedCalendar {
         chosenPairs = valid;
         minimumPartners = valid.length;
       }
+      if (minimumPartners === 0) return false;
     }
-    chosenPairs.sort((a, b) =>
-      a.choices.length - b.choices.length ||
-      hash(`${a.a}|${a.b}`, salt) - hash(`${b.a}|${b.b}`, salt));
     for (const pair of chosenPairs) {
       const partner = pair.a === chosen ? pair.b : pair.a;
       selected.push(pair);
-      if (search(remaining.filter(t => t !== chosen && t !== partner), selected, allowSkip)) return true;
+      const stop = search(remaining.filter(t => t !== chosen && t !== partner), selected, bye);
       selected.pop();
+      if (stop) return true;
       if (searchTruncated) return false;
-    }
-    if (allowSkip && !searchTruncated &&
-      selected.length + Math.floor((remaining.length - 1) / 2) >= winner.length) {
-      if (search(remaining.filter(t => t !== chosen), selected, true)) return true;
     }
     return false;
   }
 
-  if (target > 0) {
-    if (teamIds.length % 2 === 1) {
-      // Scegliamo prima il RIPOSO solo tra chi ne ha diritto. Poi ricerchiamo
-      // gli incontri sui rimanenti: se gli slot non bastano, possono restare
-      // partite DA INCASTRARE, ma nessun riposo irregolare.
-      for (const bye of eligibleByeTeams.slice().sort((a,b) => hash(a,salt) - hash(b,salt))) {
-        if (searchTruncated || winner.length === target) break;
-        candidateBye = bye;
-        search(teamIds.filter(t => t !== bye), [], true);
-      }
-    } else {
-      search(teamIds, [], false);
-      if (winner.length < target && !searchTruncated) {
-        search(teamIds, [], true);
-      }
+  if (teamIds.length % 2 === 1) {
+    for (const bye of eligibleByeTeams.slice().sort((a,b) => hash(a,salt) - hash(b,salt))) {
+      if (search(teamIds.filter(t => t !== bye), [], bye) || searchTruncated) break;
     }
+  } else if (teamIds.length > 0) {
+    search(teamIds, []);
   }
-  const output = winner.map((item, index) => {
+  const solution = winner;
+  if (!solution) {
+    return Object.assign([] as CalendarFixture[], {
+      searchTruncated,
+      signature: null,
+      alternativesExhausted: !searchTruncated && encounteredExcluded,
+      missingFixturePlan: {
+        fixtures: [], unresolvedTeamIds: teamIds, complete: false,
+        byeNotAvailable: teamIds.length % 2 === 1 && eligibleByeTeams.length === 0,
+      },
+    });
+  }
+  const output = solution.assigned.map((item, index) => {
     const slot = slots[item.slotIndex];
     const home = homeTeam(item.first, item.second);
     return {
@@ -285,16 +288,32 @@ export function optimizeLudiSchedule(input: Input): OptimizedCalendar {
       awayTeamId: home === item.first ? item.second : item.first,
     };
   }).sort((a, b) => `${a.date}|${a.time}`.localeCompare(`${b.date}|${b.time}`));
-  // Il RIPOSO viene registrato anche in una giornata con gare da incastrare.
-  // Non occupa alcuno slot del centro sportivo e non sostituisce una gara vera.
-  if (teamIds.length % 2 === 1 && winnerBye && eligibleByeTeams.includes(winnerBye)) {
+  const assignedPairs = new Set(solution.assigned.map(c => keyForPair(c.first, c.second)));
+  const occupiedSlots = new Set(solution.assigned.map(c => c.slotIndex));
+  const missingFixtures = solution.pairs.filter(p => !assignedPairs.has(keyForPair(p.a, p.b))).map(p => {
+    const home = homeTeam(p.a, p.b);
+    return {
+      homeTeamId: home,
+      awayTeamId: home === p.a ? p.b : p.a,
+      commonSlots: p.choices.filter(c => !occupiedSlots.has(c.slotIndex)).length,
+      isBye: false,
+    };
+  });
+  if (solution.bye) {
     output.push({
-      id: `generated-bye-${targetMatchweek}-${winnerBye}`,
+      id: `generated-bye-${targetMatchweek}-${solution.bye}`,
       date: weekStart,
       time: "00:00",
-      homeTeamId: winnerBye,
+      homeTeamId: solution.bye,
       awayTeamId: LUDI_BYE_TEAM_ID,
     });
   }
-  return Object.assign(output, { searchTruncated });
+  return Object.assign(output, {
+    searchTruncated,
+    signature: solution.signature,
+    alternativesExhausted: false,
+    missingFixturePlan: {
+      fixtures: missingFixtures, unresolvedTeamIds: [], complete: true, byeNotAvailable: false,
+    },
+  });
 }

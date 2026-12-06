@@ -12,6 +12,7 @@ import {
 } from "firebase/firestore";
 
 import { db } from "@/src/lib/firebase";
+import { parseStandingsPresentation } from "@/src/services/standings/StandingsPresentation";
 import { parseMarketConfiguration, validateNewSeasonMarketConfiguration } from "@/src/services/transfer/MarketSeasonPolicy";
 
 import type {
@@ -56,6 +57,7 @@ function mapSeason(
 
   return {
     id: documentId,
+    standingsPresentation: parseStandingsPresentation(data.standingsPresentation),
     ...parseMarketConfiguration(data),
 
     competitionId:

@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import AppShell from "@/components/ui/AppShell";
-import { optimizeLudiSchedule, LUDI_BYE_TEAM_ID } from "@/src/services/calendar/LudiScheduleOptimizer";
+import { optimizeLudiSchedule, LUDI_BYE_TEAM_ID, type OptimizedCalendar } from "@/src/services/calendar/LudiScheduleOptimizer";
 import { getHistoricalByeHistory } from "@/src/services/calendar/LudiHistoricalByes";
-import { suggestMissingFixtures, type MissingFixturePlan } from "@/src/services/calendar/LudiMissingFixtures"; // LUDI_MISSING_FIXTURES_V12
+import type { MissingFixturePlan } from "@/src/services/calendar/LudiMissingFixtures";
 import { buildLegacyByeOverlay } from "@/src/services/calendar/LudiLegacyByes";
 import { onAuthStateChanged } from "firebase/auth";
 import { auth } from "@/src/lib/firebase";
@@ -520,9 +520,9 @@ function validateMatchweekDraft({
   );
 }
 
-// LUDI_CALENDAR_OPTIMIZER_V6: ricerca globale su tutti i giorni; conserva le giornate parziali.
+// LUDI_COMPLETE_MATCHWEEK_V1: abbinamenti completi, orari assegnati separatamente.
 function buildGeneratedSchedule({
-  teamIds, withdrawnTeamIds, matches, availability, weekStart, targetMatchweek, salt,
+  teamIds, withdrawnTeamIds, matches, availability, weekStart, targetMatchweek, salt, excludedSignatures,
 }: {
   teamIds: string[];
   withdrawnTeamIds: string[];
@@ -531,8 +531,9 @@ function buildGeneratedSchedule({
   weekStart: string;
   targetMatchweek: number;
   salt: number;
+  excludedSignatures?: readonly string[];
 }) {
-  return optimizeLudiSchedule({ teamIds, withdrawnTeamIds, matches, availability, weekStart, targetMatchweek, salt });
+  return optimizeLudiSchedule({ teamIds, withdrawnTeamIds, matches, availability, weekStart, targetMatchweek, salt, excludedSignatures });
 }
 
 export default function MatchImportPanel({
@@ -741,11 +742,21 @@ export default function MatchImportPanel({
 
   const [missingFixturePlan, setMissingFixturePlan] = useState<MissingFixturePlan | null>(null);
 
-  const [
-    generationSalt,
-    setGenerationSalt,
-  ] =
-    useState(1);
+  const generationHistory = useRef<{
+    key: string;
+    signatures: string[];
+    lastResult: OptimizedCalendar;
+  } | null>(null);
+  const generationRequest = useRef(0);
+  const [isGenerating, setIsGenerating] = useState(false);
+  const [generatedScope, setGeneratedScope] = useState<string | null>(null);
+  const generationScope = JSON.stringify([
+    targetSeasonId, matchweek, weekStart,
+    targetSeasonTeams.map(team => String(team.id)).sort(),
+    [...historicallyWithdrawnTeamIds].sort(),
+    Object.entries(availability).sort(([a], [b]) => a.localeCompare(b))
+      .map(([team, values]) => [team, [...values].sort()]),
+  ]);
 
   const [
     generatorMessage,
@@ -807,6 +818,16 @@ export default function MatchImportPanel({
       targetSeasonTeams.length /
         2,
     );
+
+  function invalidateGeneratedPreview() {
+    generationRequest.current += 1;
+    generationHistory.current = null;
+    setIsGenerating(false);
+    setGeneratedDraft([]);
+    setMissingFixturePlan(null);
+    setGeneratedScope(null);
+    setGeneratorMessage(null);
+  }
 
   function resetMessages() {
     setImportError(
@@ -948,13 +969,7 @@ export default function MatchImportPanel({
         ),
       );
 
-      setGeneratedDraft(
-        [],
-      );
-
-      setGeneratorMessage(
-        null,
-      );
+      invalidateGeneratedPreview();
 
       setEditorMode(
         "generator",
@@ -1072,13 +1087,7 @@ export default function MatchImportPanel({
       null,
     );
 
-    setGeneratedDraft(
-      [],
-    );
-
-    setGeneratorMessage(
-      null,
-    );
+    invalidateGeneratedPreview();
   }
 
   function updateManualRow(
@@ -1185,13 +1194,7 @@ export default function MatchImportPanel({
       },
     );
 
-    setGeneratedDraft(
-      [],
-    );
-
-    setGeneratorMessage(
-      null,
-    );
+    invalidateGeneratedPreview();
   }
 
   function setTeamAvailability(
@@ -1223,183 +1226,103 @@ export default function MatchImportPanel({
       }),
     );
 
-    setGeneratedDraft(
-      [],
-    );
-
-    setGeneratorMessage(
-      null,
-    );
+    invalidateGeneratedPreview();
   }
 
-  async function handleGenerate(saltOverride?: number) {
-    if (
-      !targetSeasonId
-    ) {
+  async function handleGenerate(regenerate = false) {
+    if (!targetSeasonId || isGenerating || isSavingMatchweek) return;
+    const normalizedMatchweek = Number(matchweek);
+    if (!Number.isInteger(normalizedMatchweek) || normalizedMatchweek < 1) {
+      setImportError("Inserisci una matchweek valida.");
       return;
     }
-
-    const normalizedMatchweek =
-      Number(
-        matchweek,
-      );
-
-    if (
-      !Number.isInteger(
-        normalizedMatchweek,
-      ) ||
-      normalizedMatchweek <
-        1
-    ) {
-      setImportError(
-        "Inserisci una matchweek valida.",
-      );
-
-      return;
-    }
-
     if (!weekStart) {
-      setImportError(
-        "Seleziona il lunedì della settimana da programmare.",
-      );
-
+      setImportError("Seleziona il lunedì della settimana da programmare.");
+      return;
+    }
+    if (targetSeasonTeams.length === 0) {
+      setImportError("Nessuna squadra attiva disponibile per la generazione.");
       return;
     }
 
+    const request = ++generationRequest.current;
     resetMessages();
+    setIsGenerating(true);
+    setGeneratedScope(generationScope);
+    setGeneratedDraft([]);
+    setMissingFixturePlan(null);
+    setGeneratorMessage("Ricerca delle combinazioni complete in corso...");
+    if (!regenerate) generationHistory.current = null;
 
     try {
-      const existingMatches =
-        await FirebaseMatchRepository.getBySeason(
-          targetSeasonId,
-        );
-
-      if (
-        existingMatches.some(
-          (match) =>
-            match.matchweek ===
-              normalizedMatchweek &&
-            match.status !==
-              "cancelled",
-        )
-      ) {
-        setImportError(
-          `La Matchweek ${normalizedMatchweek} esiste già. Scegli una nuova giornata.`,
-        );
-
+      const existingMatches = await FirebaseMatchRepository.getBySeason(targetSeasonId);
+      if (request !== generationRequest.current) return;
+      if (existingMatches.some(match => match.matchweek === normalizedMatchweek && match.status !== "cancelled")) {
+        generationHistory.current = null;
+        setGeneratorMessage(null);
+        setImportError(`La Matchweek ${normalizedMatchweek} esiste già. Scegli una nuova giornata.`);
         return;
       }
-
-      const generated =
-        buildGeneratedSchedule({
-          teamIds:
-            targetSeasonTeams.map(
-              (team) =>
-                String(
-                  team.id,
-                ),
-            ),
-          withdrawnTeamIds: historicallyWithdrawnTeamIds,
-          matches: [...existingMatches, ...getKnownLegacyByeMatches(existingMatches)],
-          availability,
-          weekStart,
-          targetMatchweek:
-            normalizedMatchweek,
-          salt:
-            saltOverride ?? generationSalt,
-        });
-
-      // LUDI_CALENDAR_DIAGNOSTIC_V16: diagnostica locale; nessuna scrittura su Firestore.
-      console.info('LUDI_CALENDAR_DIAG_V16', JSON.stringify({
-        seasonId: targetSeasonId,
-        matchweek: normalizedMatchweek,
-        weekStart,
-        salt: saltOverride ?? generationSalt,
-        teams: targetSeasonTeams.map(team => ({id: String(team.id), name: team.aliasName?.trim() || team.name})),
+      const history = [...existingMatches, ...getKnownLegacyByeMatches(existingMatches)];
+      // Ogni cambiamento di squadre, disponibilita o storico azzera le alternative.
+      const key = JSON.stringify([generationScope, history.map(match => JSON.stringify([
+        match.matchweek, match.status, String(match.homeTeamId), String(match.awayTeamId), match.date, match.time,
+      ])).sort()]);
+      const previous = regenerate && generationHistory.current?.key === key
+        ? generationHistory.current : null;
+      const generated = buildGeneratedSchedule({
+        teamIds: targetSeasonTeams.map(team => String(team.id)).sort(),
         withdrawnTeamIds: historicallyWithdrawnTeamIds,
-        availability,
-        existingMatches: existingMatches.map(match => ({
-          id: match.id, matchweek: match.matchweek, status: match.status,
-          date: match.date, time: match.time,
-          homeTeamId: String(match.homeTeamId), awayTeamId: String(match.awayTeamId),
-        })),
-        generated: generated.map(row => ({date: row.date,time: row.time,homeTeamId: row.homeTeamId,awayTeamId: row.awayTeamId})),
-        searchTruncated: generated.searchTruncated,
-      }));
-
-      setGeneratedDraft(
-        generated,
-      );
-      setMissingFixturePlan(suggestMissingFixtures({
-        activeTeamIds: targetSeasonTeams.map((team) => String(team.id)),
-        withdrawnTeamIds: historicallyWithdrawnTeamIds,
-        matches: [...existingMatches, ...getKnownLegacyByeMatches(existingMatches)],
-        generated,
+        matches: history,
         availability,
         weekStart,
         targetMatchweek: normalizedMatchweek,
-      }));
+        // Lo stesso ordine di ricerca e il medesimo budget per tutte le alternative.
+        salt: 1,
+        excludedSignatures: previous?.signatures ?? [],
+      });
 
       const searchLimitNotice = generated.searchTruncated
-        ? " Ricerca non esaustiva: raggiunto il limite di sicurezza; possono esistere altre combinazioni."
+        ? " Ricerca non esaustiva: raggiunto il limite di sicurezza; potrebbero esistere altre combinazioni."
         : "";
-
-      const scheduledTeams =
-        new Set(
-          generated.flatMap(
-            (row) => [
-              row.homeTeamId,
-              row.awayTeamId,
-            ],
-          ),
-        );
-
-      const missingTeams =
-        targetSeasonTeams
-          .filter(
-            (team) =>
-              !scheduledTeams.has(
-                String(
-                  team.id,
-                ),
-              ),
-          )
-          .map(
-            (team) =>
-              team.aliasName?.trim() ||
-              team.name,
-          );
-
-      const realMatchCount = generated.filter((row) => row.awayTeamId !== LUDI_BYE_TEAM_ID).length;
-      const hasScheduledBye = generated.some((row) => row.awayTeamId === LUDI_BYE_TEAM_ID);
-      if (
-        generated.length ===
-        0
-      ) {
-        setGeneratorMessage(
-          "Non è stata trovata alcuna combinazione valida. Modifica le disponibilità e riprova." + searchLimitNotice,
-        );
-      } else if (
-        missingTeams.length >
-        0
-      ) {
-        setGeneratorMessage(
-          `Giornata parziale: ${realMatchCount} partite generate. Squadre senza abbinamento (${missingTeams.length}): ${missingTeams.join(", ")}. Modifica le disponibilità di queste squadre e premi Rigenera.` + searchLimitNotice,
-        );
-      } else {
-        setGeneratorMessage(
-          `Giornata completa: ${realMatchCount} partite effettive${hasScheduledBye ? " e 1 turno di RIPOSO" : ""}.` + searchLimitNotice,
-        );
+      if (generated.signature === null) {
+        if (previous) {
+          setGeneratedDraft(previous.lastResult);
+          setMissingFixturePlan(previous.lastResult.missingFixturePlan);
+          setGeneratorMessage((generated.alternativesExhausted
+            ? "Tutte le combinazioni complete disponibili sono già state mostrate."
+            : "Nessuna nuova combinazione completa trovata entro il limite di ricerca.") +
+            " Rimane visibile l'ultima soluzione. Premi Genera giornata per ripartire dalla migliore." + searchLimitNotice);
+        } else {
+          generationHistory.current = null;
+          setGeneratorMessage((generated.searchTruncated
+            ? "Nessuna giornata completa trovata entro il limite di ricerca."
+            : "Impossibile comporre una Matchweek completa: non esiste un abbinamento valido per tutte le squadre con gli incroci e i riposi consentiti.") + searchLimitNotice);
+        }
+        return;
       }
-    } catch (
-      currentError
-    ) {
-      setImportError(
-        currentError instanceof
-          Error
-          ? currentError.message
-          : "Impossibile generare la giornata.",
-      );
+
+      const signatures = [...(previous?.signatures ?? []), generated.signature];
+      generationHistory.current = { key, signatures, lastResult: generated };
+      setGeneratedDraft(generated);
+      setMissingFixturePlan(generated.missingFixturePlan);
+      const scheduled = generated.filter(row => row.awayTeamId !== LUDI_BYE_TEAM_ID).length;
+      const missing = generated.missingFixturePlan.fixtures.length;
+      const hasBye = generated.some(row => row.awayTeamId === LUDI_BYE_TEAM_ID);
+      setGeneratorMessage(`Combinazione ${signatures.length} · Matchweek completa: ${scheduled + missing} incontri, ${scheduled} programmati e ${missing} da incastrare${hasBye ? ", più 1 RIPOSO" : ""}.` + searchLimitNotice);
+
+      // Diagnostica locale; nessuna scrittura su Firestore.
+      console.info("LUDI_CALENDAR_COMPLETE_MATCHWEEK_V1", JSON.stringify({
+        seasonId: targetSeasonId, matchweek: normalizedMatchweek,
+        combination: signatures.length, scheduled, missing, hasBye,
+        searchTruncated: generated.searchTruncated,
+      }));
+    } catch (currentError) {
+      if (request !== generationRequest.current) return;
+      setGeneratorMessage(null);
+      setImportError(currentError instanceof Error ? currentError.message : "Impossibile generare la giornata.");
+    } finally {
+      if (request === generationRequest.current) setIsGenerating(false);
     }
   }
 
@@ -1525,7 +1448,7 @@ export default function MatchImportPanel({
     seasonTeamsLoading ||
     (!seasonId &&
       competitionLoading) ||
-    isSavingMatchweek;
+    isSavingMatchweek || isGenerating;
 
   const messages = (
     <>
@@ -1721,12 +1644,11 @@ export default function MatchImportPanel({
         {editorMode ===
           "generator" && (
           <GeneratorEditor
-            matchweek={
-              matchweek
-            }
-            setMatchweek={
-              setMatchweek
-            }
+            matchweek={matchweek}
+            setMatchweek={(value) => {
+              setMatchweek(value);
+              invalidateGeneratedPreview();
+            }}
             weekStart={
               weekStart
             }
@@ -1737,13 +1659,7 @@ export default function MatchImportPanel({
                 value,
               );
 
-              setGeneratedDraft(
-                [],
-              );
-
-              setGeneratorMessage(
-                null,
-              );
+              invalidateGeneratedPreview();
             }}
             weekDates={
               weekDates
@@ -1754,19 +1670,13 @@ export default function MatchImportPanel({
             availability={
               availability
             }
-            generatedDraft={
-              generatedDraft
-            }
-            generatorMessage={
-              generatorMessage
-            }
-            missingFixturePlan={missingFixturePlan}
+            generatedDraft={generatedScope === generationScope ? generatedDraft : []}
+            generatorMessage={generatedScope === generationScope ? generatorMessage : null}
+            missingFixturePlan={generatedScope === generationScope ? missingFixturePlan : null}
             teamNameById={
               teamNameById
             }
-            isSaving={
-              isSavingMatchweek
-            }
+            isSaving={isSavingMatchweek || isGenerating}
             onToggleAvailability={
               toggleAvailability
             }
@@ -1777,17 +1687,15 @@ export default function MatchImportPanel({
               void handleGenerate();
             }}
             onRegenerate={() => {
-              const nextSalt = generationSalt + 1;
-              setGenerationSalt(nextSalt);
-              void handleGenerate(nextSalt);
+              void handleGenerate(true);
             }}
             onClose={
               closeEditor
             }
             onSave={() => {
-              void saveMatchweek(
-                generatedDraft,
-              );
+              if (generatedScope !== generationScope || isGenerating ||
+                  !missingFixturePlan?.complete || generatedDraft.length === 0) return;
+              void saveMatchweek(generatedDraft);
             }}
           />
         )}
@@ -2687,6 +2595,7 @@ function GeneratorEditor({
   teams,
   availability,
   generatedDraft,
+  generatorMessage,
   missingFixturePlan,
   teamNameById,
   isSaving,
@@ -3059,8 +2968,13 @@ function GeneratorEditor({
 
 
 
-      {generatedDraft.length >
-        0 && (
+      {generatorMessage && (
+        <p role="status" className="rounded-[14px] bg-[#06142E]/5 p-3 text-sm font-bold text-[#06142E]">
+          {generatorMessage}
+        </p>
+      )}
+
+      {missingFixturePlan?.complete && (
         <section className="ludi-card min-w-0 max-w-full p-5">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
@@ -3127,7 +3041,7 @@ function GeneratorEditor({
               <div>
                 <h4 className="text-sm font-black uppercase text-red-800">Partite da incastrare</h4>
                 <p className="mt-1 text-xs font-semibold text-red-700">
-                  Abbinamenti suggeriti, non ancora programmati e non inclusi nel salvataggio.
+                  Incontri validi della Matchweek completa, non ancora programmati e non inclusi nel salvataggio.
                   Controlla le disponibilità delle squadre interessate.
                 </p>
               </div>
@@ -3163,14 +3077,12 @@ function GeneratorEditor({
             onClick={
               onSave
             }
-            disabled={
-              isSaving
-            }
+            disabled={isSaving || generatedDraft.length === 0}
             className="ludi-button-primary mt-5 w-full disabled:opacity-40"
           >
             {isSaving
               ? "Salvataggio..."
-              : "Salva giornata"}
+              : missingFixturePlan.fixtures.length > 0 ? "Salva partite programmate" : "Salva giornata"}
           </button>
         </section>
       )}

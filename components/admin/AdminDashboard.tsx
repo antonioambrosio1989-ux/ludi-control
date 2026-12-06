@@ -92,6 +92,11 @@ const quickActions: QuickAction[] = [
     href: "/admin/calendario",
   },
   {
+    title: "Gestione classifica",
+    icon: Trophy,
+    href: "/admin/classifica",
+  },
+  {
     title: "Ludi Week",
     icon: Sparkles,
     href: "/admin/ludi-week",

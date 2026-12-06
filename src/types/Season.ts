@@ -1,3 +1,5 @@
+import type { StandingsPresentation } from "@/src/services/standings/StandingsPresentation";
+
 /** Formato della regular season, definito per singola stagione. */
 export type RegularSeasonFormat = "single_round_robin" | "double_round_robin";
 export type MarketWindow = { startDate: string; endDate: string };
@@ -33,6 +35,8 @@ export type Season = SeasonMarketConfiguration & {
 
   regularSeasonClosed?: boolean;
   finalStageClosed?: boolean;
+  /** Soltanto legenda, indicatori cromatici e note; nessuna regola di punteggio. */
+  standingsPresentation?: StandingsPresentation;
 };
 
 export type CreateSeasonInput = SeasonMarketConfiguration & {

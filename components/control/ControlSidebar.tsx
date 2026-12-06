@@ -69,6 +69,7 @@ const groups:
       items: [
         { label: "Partite", href: "/admin/partite", icon: Swords },
         { label: "Calendario", href: "/admin/calendario", icon: CalendarDays },
+        { label: "Gestione classifica", href: "/admin/classifica", icon: Trophy },
         { label: "Squadre", href: "/admin/squadre", icon: Shield },
         { label: "Rose", href: "/admin/rose", icon: UsersRound },
         { label: "Giocatori", href: "/admin/giocatori", icon: UserRound },

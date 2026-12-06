@@ -1,6 +1,6 @@
 /**
  * Integration tests: Firestore Emulator only; Firebase Auth deliberately mocked.
- * Run using vitest.lineups.config.mts with emulator already started.
+ * Run using vitest.emulator.config.mts with LUDI_TEST_PROFILE=lineups and emulator already started.
  * Test records are individually scoped and removed after each test.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";

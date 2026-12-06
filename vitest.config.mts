@@ -11,6 +11,10 @@ export default defineConfig({
     environment: "node",
     exclude: [
       ...configDefaults.exclude,
+      "**/*.firestore.rules.test.*",
+      "scripts/player-merge-v3-d2a-rules.test.mjs",
+      "**/.ludi-backups/**",
+      "**/tests/e2e/**",
       "**/ludi-lineup-notifications/**",
       "**/ludi-market/**",
       "**/*.emulator.test.*",

@@ -10,7 +10,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:rules:vitest": "vitest run --config vitest.rules.config.mts",
-    "test:rules": "firebase emulators:exec --only firestore --project demo-ludi-os-rules \"npm run test:rules:vitest\""
+    "test:rules": "firebase emulators:exec --only firestore --project demo-ludi-os-rules \"npm run test:rules:vitest\"",
+    "test:emulator": "vitest run --config vitest.emulator.config.mts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1180.0",

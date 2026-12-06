@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useEffect, useMemo, useState } from "react";
 import { Plus, Trash2, Upload } from "lucide-react";
 import { useFirebaseIdToken } from "@/src/hooks/useFirebaseIdToken";
@@ -220,7 +221,7 @@ export default function BestOfMonthCandidateBuilder({
                         <Upload size={15}/>{busy ? "Caricamento..." : mediaUrl ? "Sostituisci file" : `Carica ${kind === "image" ? "foto" : "video"}`}
                         <input type="file" accept={kind === "image" ? "image/*" : "video/*"} className="sr-only" disabled={disabled || Boolean(uploading) || !candidate.playerId} onChange={(event) => {const file=event.target.files?.[0]; if(file) void uploadMedia(key,index,file);event.currentTarget.value="";}}/>
                       </label>
-                      {mediaUrl && (kind === "image" ? <img src={mediaUrl} alt={`Foto ${candidate.label}`} className="mt-3 aspect-[4/5] max-h-60 rounded-xl object-cover"/> : <video src={mediaUrl} controls playsInline preload="metadata" className="mt-3 aspect-[4/5] max-h-72 rounded-xl object-contain"/>)}
+                      {mediaUrl && (kind === "image" ? <Image unoptimized width={192} height={240} src={mediaUrl} alt={`Foto ${candidate.label}`} className="mt-3 aspect-[4/5] max-h-60 rounded-xl object-cover"/> : <video src={mediaUrl} controls playsInline preload="metadata" className="mt-3 aspect-[4/5] max-h-72 rounded-xl object-contain"/>)}
                       {kind === "video" ? (
                         <div className="mt-4 border-t border-[#06142E]/10 pt-4">
                           <p className="text-xs font-bold text-[#06142E]">4. Copertina 4:5 (solo anteprima)</p>
@@ -228,7 +229,7 @@ export default function BestOfMonthCandidateBuilder({
                             <Upload size={15}/>{coverBusy ? "Caricamento copertina..." : candidate.imageUrl ? "Sostituisci copertina" : "Carica copertina"}
                             <input type="file" accept="image/*" className="sr-only" disabled={disabled || Boolean(uploading) || !candidate.playerId} onChange={(event) => {const file=event.target.files?.[0]; if(file) void uploadMedia(key,index,file,"cover");event.currentTarget.value="";}}/>
                           </label>
-                          {candidate.imageUrl ? <img src={candidate.imageUrl} alt={`Copertina ${candidate.label}`} className="mt-3 aspect-[4/5] max-h-60 rounded-xl object-cover"/> : <p className="mt-2 text-xs text-[#06142E]/45">Nessuna copertina caricata.</p>}
+                          {candidate.imageUrl ? <Image unoptimized width={192} height={240} src={candidate.imageUrl} alt={`Copertina ${candidate.label}`} className="mt-3 aspect-[4/5] max-h-60 rounded-xl object-cover"/> : <p className="mt-2 text-xs text-[#06142E]/45">Nessuna copertina caricata.</p>}
                         </div>
                       ) : null}
                     </div>

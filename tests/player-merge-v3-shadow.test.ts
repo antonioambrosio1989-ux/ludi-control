@@ -73,7 +73,7 @@ describe("V3-I6 candidate indexing", () => {
   });
   it("indexes candidate scalar and map keys without an existing profile", async () => {
     enableDemo();
-    const set = vi.fn((_ref: unknown, _value: Record<string, unknown>) => undefined);
+    const set = vi.fn<(ref: unknown, value: Record<string, unknown>) => undefined>();
     const db = {projectId: "demo-ludi-player-merge-v3", doc: (path: string) => path,
       collection: (name: string) => ({doc: (id: string) => `${name}/${id}`})} as unknown as Firestore;
     const tx = {set} as unknown as Transaction;

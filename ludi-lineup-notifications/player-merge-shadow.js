@@ -28,7 +28,7 @@ const MAX_PATH_KEYS = 4096;
 const PATH_PREFIX_LENGTH = 8;
 const MAX_CHANGES = 150; // leaves room for existing backups + writes + audit
 const MAX_HITS = 512;
-const MAX_LOOKUP = 150;
+
 const hash = (domain, value) => (0, node_crypto_1.createHash)("sha256").update(domain + "\0" + value).digest("hex");
 const shadowRowId = (path) => hash("path", path);
 exports.shadowRowId = shadowRowId;

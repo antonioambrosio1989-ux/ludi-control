@@ -62,3 +62,5 @@ firebase-debug.log
 firebase-debug.*.log
 
 /ludi-lineup-notifications/node_modules/
+
+/ludi-market/node_modules/

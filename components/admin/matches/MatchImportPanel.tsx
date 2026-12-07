@@ -430,7 +430,7 @@ function validateMatchweekDraft({
       if (row.homeTeamId === LUDI_BYE_TEAM_ID) {
         errors.push(`${label}: RIPOSO deve comparire soltanto come squadra ospite.`);
       }
-      if (!row.date) {
+      if (!row.date && !isBye) {
         errors.push(
           `${label}: inserisci la data.`,
         );
@@ -814,7 +814,7 @@ export default function MatchImportPanel({
     );
 
   const expectedMatches =
-    Math.floor(
+    Math.ceil(
       targetSeasonTeams.length /
         2,
     );
@@ -1871,7 +1871,7 @@ function ManualMatchweekEditor({
                       Seleziona squadra
                     </option>
 
-                    {teams.map(
+                    {teams.filter(team => String(team.id) !== LUDI_BYE_TEAM_ID).map(
                       (
                         team,
                       ) => (
@@ -1934,8 +1934,7 @@ function ManualMatchweekEditor({
                           )}
                         >
                           {
-                            team.aliasName?.trim() ||
-                            team.name
+                            String(team.id) === LUDI_BYE_TEAM_ID ? "Turno di riposo" : (team.aliasName?.trim() || team.name)
                           }
                         </option>
                       ),
@@ -1950,9 +1949,8 @@ function ManualMatchweekEditor({
 
                   <input
                     type="date"
-                    value={
-                      row.date
-                    }
+                    disabled={row.awayTeamId === LUDI_BYE_TEAM_ID}
+                    value={row.awayTeamId === LUDI_BYE_TEAM_ID ? "" : row.date}
                     onChange={(
                       event,
                     ) =>
@@ -1976,9 +1974,8 @@ function ManualMatchweekEditor({
                   </span>
 
                   <select
-                    value={
-                      row.time
-                    }
+                    disabled={row.awayTeamId === LUDI_BYE_TEAM_ID}
+                    value={row.awayTeamId === LUDI_BYE_TEAM_ID ? "" : row.time}
                     onChange={(
                       event,
                     ) =>
@@ -1994,6 +1991,7 @@ function ManualMatchweekEditor({
                     }
                     className="ludi-input block w-full min-w-0 max-w-full box-border"
                   >
+                    {row.awayTeamId === LUDI_BYE_TEAM_ID && <option value="">Non previsto</option>}
                     {MATCH_TIMES.map(
                       (
                         time,

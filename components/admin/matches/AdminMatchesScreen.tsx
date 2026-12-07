@@ -38,6 +38,25 @@ import {
 } from "@/src/services/match/FirebaseMatchLifecycleService";
 
 import type { Match } from "@/src/types/Match";
+import { auth } from "@/src/lib/firebase";
+import { MANUAL_BYE_TEAM_ID, manualByeDocumentId } from "@/src/services/calendar/LudiManualBye";
+
+async function requestManualBye(action: "createManualBye" | "removeManualBye", seasonId: string, matchweek: number, teamId: string) {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) throw new Error("Accesso amministratore richiesto.");
+  const response = await fetch("/api/admin/calendar-bye-matchweek", {
+    method: "POST", cache: "no-store",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ action, seasonId, matchweek, teamId }),
+  });
+  const result: { ok?: boolean; error?: string } = await response.json();
+  if (!response.ok || result.ok !== true) throw new Error(result.error || "Operazione sul riposo non riuscita.");
+}
+
+function isManualByeRecord(match: Match) {
+  return String(match.awayTeamId) === MANUAL_BYE_TEAM_ID && match.status === "cancelled" &&
+    match.id === manualByeDocumentId(match.seasonId, match.matchweek);
+}
 
 type AdminMatchDisplayStatus =
   | "completed"
@@ -552,6 +571,7 @@ const [
   setCreateAwayTeamId,
 ] =
   useState("");
+const createIsBye = createAwayTeamId === MANUAL_BYE_TEAM_ID;
 
 const [
   isSavingCreate,
@@ -726,8 +746,10 @@ const createPanelRef =
         "away",
       );
 
-    const confirmed =
-      window.confirm(
+    const manualBye = isManualByeRecord(match);
+    const confirmed = manualBye
+      ? window.confirm(`Vuoi eliminare il turno di riposo di ${homeTeam?.name ?? "questa squadra"} dalla Matchweek ${match.matchweek}? La visualizzazione pubblica potrà cambiare.`)
+      : window.confirm(
         `Vuoi eliminare definitivamente ${
           homeTeam?.name ??
           "Squadra casa"
@@ -754,7 +776,9 @@ const createPanelRef =
     );
 
     try {
-      await FirebaseMatchRepository.remove(
+      if (manualBye) {
+        await requestManualBye("removeManualBye", match.seasonId, match.matchweek, String(match.homeTeamId));
+      } else await FirebaseMatchRepository.remove(
         match.id,
         {
           allowPublishedFinalReportOverride:
@@ -774,7 +798,7 @@ const createPanelRef =
       );
 
       setActionSuccess(
-        "Partita eliminata correttamente.",
+        manualBye ? "Turno di riposo eliminato correttamente." : "Partita eliminata correttamente.",
       );
     } catch (
       currentError
@@ -904,7 +928,7 @@ async function handleCreateMatch() {
   }
 
   if (
-    !createDate
+    !createIsBye && !createDate
   ) {
     setActionError(
       "Inserisci la data della partita.",
@@ -914,7 +938,7 @@ async function handleCreateMatch() {
   }
 
   if (
-    !createTime
+    !createIsBye && !createTime
   ) {
     setActionError(
       "Inserisci lâ€™orario della partita.",
@@ -958,7 +982,9 @@ async function handleCreateMatch() {
   );
 
   try {
-    await FirebaseMatchRepository
+    if (createIsBye) {
+      await requestManualBye("createManualBye", currentSeasonId, normalizedMatchweek, createHomeTeamId);
+    } else await FirebaseMatchRepository
       .create({
         seasonId:
           currentSeasonId,
@@ -990,7 +1016,7 @@ async function handleCreateMatch() {
       });
 
     setActionSuccess(
-      "Partita creata correttamente.",
+      createIsBye ? "Turno di riposo registrato correttamente." : "Partita creata correttamente.",
     );
 
     /*
@@ -1370,7 +1396,7 @@ async function handleCreateMatch() {
         </p>
 
         <h2 className="mt-2 text-2xl font-black uppercase text-[#06142E]">
-          Crea partita
+          {createIsBye ? "Registra turno di riposo" : "Crea partita"}
         </h2>
       </div>
 
@@ -1421,9 +1447,8 @@ async function handleCreateMatch() {
 
         <input
           type="date"
-          value={
-            createDate
-          }
+          disabled={createIsBye}
+          value={createIsBye ? "" : createDate}
           onChange={(
             event,
           ) => {
@@ -1442,9 +1467,8 @@ async function handleCreateMatch() {
         </span>
 
         <select
-          value={
-            createTime
-          }
+          disabled={createIsBye}
+          value={createIsBye ? "" : createTime}
           onChange={(
             event,
           ) => {
@@ -1455,6 +1479,7 @@ async function handleCreateMatch() {
           }}
           className="ludi-input"
         >
+          {createIsBye && <option value="">Non previsto</option>}
           {MATCH_TIMES.map(
             (time) => (
               <option
@@ -1475,9 +1500,8 @@ async function handleCreateMatch() {
 
         <input
           type="text"
-          value={
-            createVenue
-          }
+          disabled={createIsBye}
+          value={createIsBye ? "Non previsto" : createVenue}
           onChange={(
             event,
           ) => {
@@ -1556,6 +1580,7 @@ async function handleCreateMatch() {
           <option value="">
             Seleziona squadra
           </option>
+          <option value={MANUAL_BYE_TEAM_ID}>Turno di riposo</option>
 
           {seasonTeamOptions.map(
             (
@@ -1579,6 +1604,7 @@ async function handleCreateMatch() {
       </label>
     </div>
 
+    {createIsBye && <p className="mt-3 text-sm font-bold text-[#06142E]/60">Seleziona la squadra che riposa in Casa. Nessuna data, ora o impianto necessari. Il server verifica le squadre attive e la giornata.</p>}
     <button
       type="button"
       disabled={
@@ -1591,7 +1617,7 @@ async function handleCreateMatch() {
     >
       {isSavingCreate
         ? "Creazione..."
-        : "Crea partita"}
+        : createIsBye ? "Salva turno di riposo" : "Crea partita"}
     </button>
   </section>
 )}
@@ -2061,10 +2087,10 @@ async function handleCreateMatch() {
                 Boolean(publishedReport.data.mvpPlayerId) &&
                 !publishedReport.data.mvpPhotoUrl;
 
-              const statusStyle =
-                getAdminMatchStatusStyle(
-                  displayStatus,
-                );
+              const technicalBye = String(match.awayTeamId) === MANUAL_BYE_TEAM_ID;
+              const statusStyle = technicalBye
+                ? { label: "Riposo", className: "border border-amber-200 bg-amber-50 text-amber-700" }
+                : getAdminMatchStatusStyle(displayStatus);
 
               return (
                 <article
@@ -2083,11 +2109,7 @@ async function handleCreateMatch() {
                       </p>
 
                       <p className="mt-1 text-sm font-bold text-[#06142E]/55">
-                        {formatItalianDate(
-                          match.date,
-                        )}
-
-                        {String(match.awayTeamId) === "__ludi_bye__" ? " · RIPOSO (nessuno slot)" : (match.time ? ` · ${match.time}` : "")}
+                        {technicalBye ? "Turno di riposo (nessuno slot)" : `${formatItalianDate(match.date)}${match.time ? ` · ${match.time}` : ""}`}
                       </p>
                     </div>
 
@@ -2154,7 +2176,7 @@ async function handleCreateMatch() {
                   <div className="mt-auto grid grid-cols-3 gap-2 pt-5">
                     {String(match.awayTeamId) === "__ludi_bye__" ? (<div className="flex min-h-11 items-center justify-center rounded-[12px] bg-amber-50 text-xs font-black uppercase text-amber-800">RIPOSO</div>) : (<button type="button" onClick={() => { openEditMatch(match); }} className="min-h-11 rounded-[12px] border border-[#06142E]/10 text-xs font-black uppercase text-[#06142E]">Modifica</button>)}
 
-                    {match.status ===
+                    {technicalBye || match.status ===
                     "cancelled" ? (
                       <div className="flex min-h-11 cursor-not-allowed items-center justify-center rounded-[12px] bg-[#06142E]/10 text-xs font-black uppercase text-[#06142E]/30">
                         Tabellino
@@ -2178,7 +2200,7 @@ async function handleCreateMatch() {
                       disabled={
   deletingMatchId !==
     null ||
-  (
+  (!isManualByeRecord(match) &&
     displayStatus !==
       "scheduled" &&
     displayStatus !==

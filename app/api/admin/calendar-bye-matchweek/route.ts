@@ -1,6 +1,7 @@
 import { assertGameWriteUnlocked } from "@/src/server/games/PlayerMergeGameWriteGuard";
 import { NextRequest, NextResponse } from "next/server";
 import { getHistoricalByeCounts } from "@/src/services/calendar/LudiHistoricalByes";
+import { assertRemovableManualBye, buildManualBye, manualByeCommandValid, manualByeDocumentId } from "@/src/services/calendar/LudiManualBye";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminAuth, adminDb } from "@/src/lib/firebaseAdmin";
 
@@ -28,12 +29,59 @@ async function requireAdmin(request: NextRequest) {
 
 function pair(a: string, b: string) { return [a, b].sort().join("|"); }
 
+// Single technical bye, independent of the full-matchweek optimizer endpoint.
+// Both paths keep the administrator and Player Merge transaction guards.
+async function manualBye(input: Record<string, unknown>) {
+  if (!manualByeCommandValid(input.seasonId, input.matchweek, input.teamId)) {
+    return answer({ error: "Stagione, giornata o squadra non valide." }, 400);
+  }
+  const seasonId = input.seasonId as string;
+  const matchweek = input.matchweek as number;
+  const teamId = input.teamId as string;
+  const seasonRef = adminDb.collection("seasons").doc(seasonId);
+  const matchRef = adminDb.collection("matches").doc(manualByeDocumentId(seasonId, matchweek));
+  try {
+    await adminDb.runTransaction(async (transaction) => {
+      await assertGameWriteUnlocked(adminDb, transaction);
+      if (input.action === "removeManualBye") {
+        const [season, match, reports, directReport] = await Promise.all([
+          transaction.get(seasonRef), transaction.get(matchRef),
+          transaction.get(adminDb.collection("matchReports").where("matchId", "==", matchRef.id).limit(1)),
+          transaction.get(adminDb.collection("matchReports").doc(matchRef.id)),
+        ]);
+        assertRemovableManualBye({ seasonId, matchweek, teamId, season: season.data(), match: match.data(),
+          reportCount: reports.size + Number(directReport.exists) });
+        transaction.delete(matchRef);
+        return;
+      }
+      const [season, teamEntries, registrations, matches, existing] = await Promise.all([
+        transaction.get(seasonRef), transaction.get(seasonRef.collection("teamEntries")),
+        transaction.get(seasonRef.collection("withdrawalRegistrations")),
+        transaction.get(adminDb.collection("matches").where("seasonId", "==", seasonId)),
+        transaction.get(matchRef),
+      ]);
+      if (existing.exists) throw new Error("La Matchweek contiene già un riposo manuale.");
+      const rows = (snapshot: typeof teamEntries) => snapshot.docs.map(doc => ({ id: doc.id, data: doc.data() }));
+      const fixture = buildManualBye({ seasonId, matchweek, teamId, season: season.data(),
+        teamEntries: rows(teamEntries), registrations: rows(registrations), matches: rows(matches) });
+      const now = FieldValue.serverTimestamp();
+      transaction.create(matchRef, { ...fixture, createdAt: now, updatedAt: now });
+    });
+    return answer({ ok: true, byeTeamId: teamId, matchId: matchRef.id });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Operazione sul riposo non riuscita.";
+    return answer({ error: message }, 409);
+  }
+}
+
 export async function POST(request: NextRequest) {
   if (!(await requireAdmin(request))) return answer({ error: "Accesso amministratore richiesto." }, 403);
   let body: unknown;
   try { body = await request.json(); } catch { return answer({ error: "JSON non valido." }, 400); }
   if (!body || typeof body !== "object" || Array.isArray(body)) return answer({ error: "Richiesta non valida." }, 400);
   const input = body as Record<string, unknown>;
+  if (input.action === "createManualBye" || input.action === "removeManualBye") return manualBye(input);
+  if (input.action !== undefined) return answer({ error: "Operazione non valida." }, 400);
   if (!idOk(input.seasonId) || !Number.isSafeInteger(input.matchweek) ||
       (input.matchweek as number) < 1 || (input.matchweek as number) > 100 ||
       !Array.isArray(input.draft) || input.draft.length < 2 || input.draft.length > 100) {
@@ -45,7 +93,7 @@ export async function POST(request: NextRequest) {
   if (fixtures.some((fixture) => !fixture || typeof fixture !== "object" ||
       !idOk(fixture.homeTeamId) || !idOk(fixture.awayTeamId) ||
       typeof fixture.date !== "string" || typeof fixture.time !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(fixture.date))) {
+      (fixture.awayTeamId !== BYE && !/^\d{4}-\d{2}-\d{2}$/.test(fixture.date)))) {
     return answer({ error: "Partite non valide." }, 400);
   }
   const fake = fixtures.filter((fixture) => fixture.awayTeamId === BYE);
@@ -125,7 +173,8 @@ export async function POST(request: NextRequest) {
         const ref = adminDb.collection("matches").doc();
         transaction.create(ref, {
           seasonId, matchType: "regularSeason", matchweek, matchweekId: `mw${matchweek}`,
-          date: fixture.date, time: isBye ? "00:00" : fixture.time,
+          date: isBye && !/^\d{4}-\d{2}-\d{2}$/.test(fixture.date) ? realFixtures.map(row => row.date).sort()[0] : fixture.date,
+          time: isBye ? "00:00" : fixture.time,
           venue: isBye ? "RIPOSO" : "Centro Sportivo Ludi",
           homeTeamId: fixture.homeTeamId, awayTeamId: fixture.awayTeamId,
           status: isBye ? "cancelled" : "scheduled",

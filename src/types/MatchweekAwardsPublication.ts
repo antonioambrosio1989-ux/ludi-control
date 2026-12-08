@@ -26,7 +26,10 @@ export type MatchweekAwardsLineup = {
   outfieldPlayerIds?: string[];
 };
 
+export type GoalOfTheWeekSelection = { matchId: string; playerId: string };
+
 export type MatchweekAwardsPublication = {
+  goalOfTheWeek?: GoalOfTheWeekSelection;
   id: string;
 
   seasonId: string;

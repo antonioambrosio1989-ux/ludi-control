@@ -67,6 +67,7 @@ export function collectMatchweekAwardMergeableIds(value: unknown): string[] {
   };
   add(data.suggestedMvpPlayerId);
   add(data.confirmedMvpPlayerId);
+  add(asRecord(data.goalOfTheWeek).playerId);
   add(asRecord(data.confirmedMvpPlayer).playerId);
   for (const field of ["suggestedLineup", "confirmedLineup"]) {
     const lineup = asRecord(data[field]);

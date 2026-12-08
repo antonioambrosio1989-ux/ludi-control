@@ -2289,6 +2289,12 @@ function resolveVotingCardTheme(
   poll: VotingCardPoll,
   competitions: VotingCardCompetition[],
 ) {
+  if (poll.type === "score_prediction") {
+    return {
+      ...LUDI_VOTING_CARD_THEME,
+      competitionLabel: "Tutte le competizioni",
+    };
+  }
   const competitionIds = Array.from(new Set(
     (Array.isArray(poll.competitionIds) && poll.competitionIds.length > 0
       ? poll.competitionIds

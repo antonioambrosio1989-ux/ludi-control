@@ -9,6 +9,9 @@ import {
 } from "react";
 
 import AppShell from "@/components/ui/AppShell";
+import GoalOfTheWeekEditor from "./GoalOfTheWeekEditor";
+import { goalOfTheWeekScorerIds } from "@/src/services/matchweek/GoalOfTheWeek";
+import type { GoalOfTheWeekSelection } from "@/src/types/MatchweekAwardsPublication";
 import LudiWeekImageUploader from "@/components/admin/ludi-week/LudiWeekImageUploader";
 
 import { MatchweekDataBuilder } from "@/src/application/matchweek-data/MatchweekDataBuilder";
@@ -194,6 +197,7 @@ export default function MatchweekAdmin() {
   ] =
     useState<string[]>([]);
 
+  const [savedGotw, setSavedGotw] = useState<GoalOfTheWeekSelection | null>(null);
   const [topFiveConfirmed, setTopFiveConfirmed] = useState(false);
   const [isSavingTopFive, setIsSavingTopFive] = useState(false);
   const [playerOfTheWeekConfirmed, setPlayerOfTheWeekConfirmed] = useState(false);
@@ -533,6 +537,7 @@ export default function MatchweekAdmin() {
           return;
         }
 
+        setSavedGotw(publication?.goalOfTheWeek ?? null);
         setLoadedSelectionKey(selectionKey);
         setPublicationStatus(publication?.ludiWeekPublished ? "published" : null);
 
@@ -1229,6 +1234,24 @@ export default function MatchweekAdmin() {
                 void confirmPlayerOfTheWeek();
               }}
             />
+
+            {currentSeasonId && loadedSelectionKey === selectionKey && <GoalOfTheWeekEditor
+              key={selectionKey}
+              seasonId={currentSeasonId}
+              matchweek={effectiveMatchweek}
+              initial={savedGotw}
+              onSaved={next => { if (selectionKeyRef.current === selectionKey) setSavedGotw(next); }}
+              options={matches.filter(match => match.matchweek === effectiveMatchweek).map(match => {
+                const report = reports.find(row => row.matchId === match.id);
+                const name = (id: string | number) => teams.find(team => String(team.id) === String(id))?.name ?? String(id);
+                const scorerIds = goalOfTheWeekScorerIds(match, report, currentSeasonId, effectiveMatchweek);
+                return { id: match.id, label: `${name(match.homeTeamId)} – ${name(match.awayTeamId)}`,
+                  players: scorerIds.flatMap(id => {
+                    const player = players.find(row => String(row.id) === id);
+                    return player ? [{ id, label: `${player.lastName} ${player.firstName}` }] : [];
+                  }) };
+              }).filter(match => match.players.length > 0)}
+            />}
 
             <section className="rounded-[22px] bg-white p-5 shadow-[0_10px_24px_rgba(6,20,46,0.08)]">
               <h2 className="text-xl font-black text-[#06142E]">Carica contenuti Ludi Week</h2>

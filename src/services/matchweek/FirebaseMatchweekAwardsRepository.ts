@@ -150,6 +150,14 @@ function mapPublication(
 ): MatchweekAwardsPublication {
   return {
     id: documentId,
+    goalOfTheWeek: (() => {
+      const value = data.goalOfTheWeek;
+      if (!value || typeof value !== "object") return undefined;
+      const row = value as Record<string, unknown>;
+      const matchId = getOptionalString(row.matchId);
+      const playerId = getOptionalString(row.playerId);
+      return matchId && playerId ? { matchId, playerId } : undefined;
+    })(),
 
     seasonId:
       String(data.seasonId ?? ""),

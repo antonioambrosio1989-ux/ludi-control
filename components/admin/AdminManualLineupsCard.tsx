@@ -7,6 +7,7 @@ import {
 import { db, auth } from "@/src/lib/firebase";
 import { FirebaseSeasonPlayerRepository } from "@/src/services/player/FirebaseSeasonPlayerRepository";
 import { FirebasePlayerRepository } from "@/src/services/player/FirebasePlayerRepository";
+import type { IdentityChoice } from "@/src/services/player/lineupGuestIdentity";
 
 type MatchItem = {
   id: string; date: string; time: string;
@@ -15,6 +16,15 @@ type MatchItem = {
 type RosterItem = { id: string; name: string };
 type LineupData = Record<string, unknown>;
 type Side = "home" | "away";
+
+type IdentityHistory = { season: string; teams: string[]; status: string; appearances?: number; goals?: number };
+type IdentityCandidate = { id: string; firstName: string; lastName: string; birthYear: number | null;
+  competition: string; selectable: boolean; photoUrl: string | null; history: IdentityHistory[] };
+type IdentityPrompt = { mode: "roster" | "temporary"; guestId: string; guestSnapshot: string; matchId: string; side: Side; candidates: IdentityCandidate[]; writesAllowed: boolean; previewChoice?: string };
+
+function guestIdentitySnapshot(guest: Record<string, unknown>) {
+  return JSON.stringify([guest.name, guest.firstName, guest.lastName, guest.birthYear, guest.role, guest.shirtNumber]);
+}
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
@@ -69,6 +79,13 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
   const [guestBirthYear, setGuestBirthYear] = useState("");
   const [guestRole, setGuestRole] = useState("");
   const [guestShirtNumber, setGuestShirtNumber] = useState("");
+  const [identityPrompt, setIdentityPrompt] = useState<IdentityPrompt | null>(null);
+  const [currentYear] = useState(() => new Date().getFullYear());
+  const [newIdentityYear, setNewIdentityYear] = useState("");
+  const [registerNewIdentity, setRegisterNewIdentity] = useState(false);
+  function closeIdentityPrompt() {
+    setIdentityPrompt(null); setNewIdentityYear(""); setRegisterNewIdentity(false);
+  }
 
   useEffect(() => {
     if (!seasonId) return;
@@ -187,30 +204,51 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
     } finally { setBusy(false); }
   }
 
-  async function approveGuest(guestId: string) {
+  async function approveGuest(guestId: string, identity?: IdentityChoice, confirmUnmatched = false) {
     if (!match || !teamId || !seasonId || busy || dirty) return;
     const guest = guests.map(sideData).find((entry) => asString(entry.id) === guestId);
     if (!guest || approvedGuestIds.includes(guestId)) return;
+    if ((identity || confirmUnmatched) && (!identityPrompt || identityPrompt.mode !== "temporary" || identityPrompt.guestId !== guestId || identityPrompt.matchId !== match.id || identityPrompt.side !== side || identityPrompt.guestSnapshot !== guestIdentitySnapshot(guest))) {
+      closeIdentityPrompt(); setError("Dati del giocatore cambiati: ripeti la verifica dell'identità."); return;
+    }
+    if (confirmUnmatched && identityPrompt?.candidates.length !== 0) return;
+    // A read-only environment may exercise the UI, but must never send a mutation.
+    if ((identity || confirmUnmatched) && identityPrompt && !identityPrompt.writesAllowed) {
+      const candidate = identity?.kind === "existing" ? identityPrompt.candidates.find(item => item.id === identity.playerId && item.selectable) : undefined;
+      if (identity?.kind === "existing" && !candidate) return;
+      const previewChoice = candidate ? `${candidate.lastName} ${candidate.firstName} (profilo esistente)` : identity?.kind === "new" ? `Nuovo omonimo, anno ${identity.birthYear}` : "Nessun omonimo: conferma nuovo nominativo";
+      setError(""); setSuccess("");
+      setIdentityPrompt({...identityPrompt, previewChoice});
+      return;
+    }
+    const structured = !!asString(guest.firstName).trim() && !!asString(guest.lastName).trim();
+    if (!structured) { setError("Compila nome e cognome prima di approvare il giocatore."); return; }
     setBusy(true); setError(""); setSuccess("");
     try {
       const user = auth.currentUser;
       if (!user) throw new Error("Devi effettuare l'accesso come amministratore.");
       const token = await user.getIdToken();
-      const response = await fetch("/api/admin/lineups", {
+      const response = await fetch("/api/admin/season-roster-registry", {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
-        body: JSON.stringify({ action: "approve_guest", matchId: match.id, seasonId, teamId,
-          side, guestId, expectedGuestName: asString(guest.name) }),
+        body: JSON.stringify({ action: "approve_lineup_guest", matchId: match.id, seasonId, teamId,
+          side, guestId, expectedGuestName: asString(guest.name), expectedGuestIdentity: guestIdentitySnapshot(guest), identity, identityPreview: !identity && !confirmUnmatched }),
       });
-      const result = await response.json() as { ok?: boolean; error?: string };
+      const result = await response.json() as { ok?: boolean; error?: string; code?: string; candidates?: IdentityCandidate[]; writesAllowed?: boolean };
+      if (((response.ok && result.code === "IDENTITY_PREVIEW") || (response.status === 409 && result.code === "IDENTITY_CHOICE_REQUIRED")) && Array.isArray(result.candidates)) {
+        setIdentityPrompt({mode: "temporary", guestId, guestSnapshot: guestIdentitySnapshot(guest), matchId: match.id, side, candidates: result.candidates, writesAllowed: result.writesAllowed === true});
+        setNewIdentityYear(guest.birthYear == null ? "" : String(guest.birthYear)); setRegisterNewIdentity(false); return;
+      }
+      if (!identity && !confirmUnmatched && response.ok) throw new Error("Risposta inattesa alla verifica preventiva: aggiorna la pagina.");
       if (!response.ok || !result.ok) throw new Error(result.error ?? "Approvazione non riuscita.");
-      setSuccess("Giocatore approvato per questa partita: ora Ã¨ selezionabile come portiere.");
+      closeIdentityPrompt();
+      setSuccess("Giocatore approvato per questa partita: ora è selezionabile come portiere.");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Approvazione non riuscita.");
     } finally { setBusy(false); }
   }
 
-  async function insertGuestInRoster(guestId: string) {
+  async function insertGuestInRoster(guestId: string, identity?: IdentityChoice, confirmUnmatched = false) {
     if (!match || !teamId || !seasonId || busy || dirty) return;
     const guest = guests.map(sideData).find(entry => asString(entry.id) === guestId);
     if (!guest) return;
@@ -219,7 +257,22 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
       setError("Prima di inserire in lista compila nome, cognome e ruolo. Anno di nascita e numero di maglia sono facoltativi.");
       return;
     }
-    if (!window.confirm(`Inserire ${asString(guest.name)} nella rosa stagionale?`)) return;
+    if (identity || confirmUnmatched) {
+      if (!identityPrompt || identityPrompt.mode !== "roster" || identityPrompt.guestId !== guestId || identityPrompt.matchId !== match.id || identityPrompt.side !== side ||
+          identityPrompt.guestSnapshot !== guestIdentitySnapshot(guest)) {
+        closeIdentityPrompt(); setError("Dati del giocatore cambiati: ripeti la verifica dell'identità."); return;
+      }
+    }
+    if (confirmUnmatched && identityPrompt?.candidates.length !== 0) return;
+    // A read-only environment may exercise the UI, but must never send a mutation.
+    if ((identity || confirmUnmatched) && identityPrompt && !identityPrompt.writesAllowed) {
+      const candidate = identity?.kind === "existing" ? identityPrompt.candidates.find(item => item.id === identity.playerId && item.selectable) : undefined;
+      if (identity?.kind === "existing" && !candidate) return;
+      const previewChoice = candidate ? `${candidate.lastName} ${candidate.firstName} (profilo esistente)` : identity?.kind === "new" ? `Nuovo omonimo, anno ${identity.birthYear}` : "Nessun omonimo: conferma nuovo nominativo";
+      setError(""); setSuccess("");
+      setIdentityPrompt({...identityPrompt, previewChoice});
+      return;
+    }
     setBusy(true); setError(""); setSuccess("");
     try {
       const user = auth.currentUser;
@@ -229,10 +282,20 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({ action: "register_lineup_guest", matchId: match.id, seasonId, teamId,
-          side, guestId, expectedGuestName: asString(guest.name) }),
+          side, guestId, expectedGuestName: asString(guest.name), expectedGuestIdentity: guestIdentitySnapshot(guest), identity, identityPreview: !identity && !confirmUnmatched }),
       });
-      const result = await response.json() as { ok?: boolean; error?: string };
+      const result = await response.json() as { ok?: boolean; error?: string; code?: string; candidates?: IdentityCandidate[]; writesAllowed?: boolean };
+      if (((response.ok && result.code === "IDENTITY_PREVIEW") || (response.status === 409 && result.code === "IDENTITY_CHOICE_REQUIRED")) && Array.isArray(result.candidates)) {
+        setIdentityPrompt({ mode: "roster", guestId, guestSnapshot: guestIdentitySnapshot(guest), matchId: match.id, side, candidates: result.candidates, writesAllowed: result.writesAllowed === true });
+        setNewIdentityYear(guest.birthYear == null ? "" : String(guest.birthYear));
+        setRegisterNewIdentity(false);
+        return;
+      }
+      if (!identity && !confirmUnmatched && response.ok) throw new Error("Risposta inattesa alla verifica preventiva: aggiorna la pagina.");
       if (!response.ok || !result.ok) throw new Error(result.error ?? "Iscrizione non riuscita.");
+      closeIdentityPrompt();
+      setSuccess("Giocatore inserito nella rosa stagionale e nella formazione.");
+      try {
       const [assignments, players] = await Promise.all([
         FirebaseSeasonPlayerRepository.getAll(), FirebasePlayerRepository.getAllWithPrivate(),
       ]);
@@ -246,7 +309,9 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
       }
       for (const values of Object.values(next)) values.sort((a, b) => a.name.localeCompare(b.name, "it"));
       setRosters(next);
-      setSuccess("Giocatore inserito nella rosa stagionale e nella formazione.");
+      } catch {
+        setError("Iscrizione completata, ma aggiornamento della rosa non riuscito. Ricarica la pagina.");
+      }
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "Iscrizione non riuscita.");
     } finally { setBusy(false); }
@@ -332,7 +397,7 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
       <p className="mt-1 text-xs font-semibold text-[#06142E]/55">Seleziona una partita, poi aggiungi o rimuovi giocatori dalla rosa della squadra.</p>
       <p className="mt-2 text-xs font-semibold text-[#06142E]/55">Solo partite del giorno corrente (ora italiana).</p>
       <label className="mt-4 block text-xs font-bold">Partita
-        <select value={matchId} onChange={(event) => { setMatchId(event.target.value); setDirty(false); setGoalkeeperWizard(false); setGuestGoalkeeper(""); setEditingGuestId(""); setSuccess(""); }}
+        <select value={matchId} disabled={busy} onChange={(event) => { closeIdentityPrompt(); setError(""); setMatchId(event.target.value); setDirty(false); setGoalkeeperWizard(false); setGuestGoalkeeper(""); setEditingGuestId(""); setSuccess(""); }}
           className="mt-1 w-full rounded-lg border p-2 text-sm">
           <option value="">Seleziona partita</option>
           {selectableMatches.map((item) => <option key={item.id} value={item.id}>
@@ -345,7 +410,7 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
       )}
       {match && <>
         <label className="mt-3 block text-xs font-bold">Squadra
-          <select value={side} onChange={(event) => { setSide(event.target.value as Side); setDirty(false); setGoalkeeperWizard(false); setGuestGoalkeeper(""); setEditingGuestId(""); setSuccess(""); }}
+          <select value={side} disabled={busy} onChange={(event) => { closeIdentityPrompt(); setError(""); setSide(event.target.value as Side); setDirty(false); setGoalkeeperWizard(false); setGuestGoalkeeper(""); setEditingGuestId(""); setSuccess(""); }}
             className="mt-1 w-full rounded-lg border p-2 text-sm">
             <option value="home">{teams[match.homeTeamId] ?? match.homeTeamId}</option>
             <option value="away">{teams[match.awayTeamId] ?? match.awayTeamId}</option>
@@ -356,7 +421,7 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
           (guests.find((g) => sideData(g).id === goalkeeperId) ? asString(sideData(guests.find((g) => sideData(g).id === goalkeeperId)).name) : "Da indicare")}</p>
         {!goalkeeperWizard && !guestGoalkeeper && <label className="mt-2 block text-xs font-bold">Scegli il portiere tra i convocati
           <select className="mt-1 w-full rounded-lg border p-2 text-sm" value={goalkeeperId}
-            onChange={(event) => { setDraftSelectedIds(selectedIds); setDraftGoalkeeperId(event.target.value); setDirty(true); }}>
+            disabled={busy || !!identityPrompt} onChange={(event) => { setDraftSelectedIds(selectedIds); setDraftGoalkeeperId(event.target.value); setDirty(true); }}>
             <option value="">Nessuno selezionato</option>
             {roster.filter((p) => selectedIds.includes(p.id)).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             {eligibleGuestGoalkeepers.map((guest) => <option key={asString(guest.id)} value={asString(guest.id)}>
@@ -401,7 +466,7 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
           className="mt-2 w-full rounded-lg border p-2 text-sm" />
         <div className="mt-2 max-h-64 space-y-1 overflow-auto">
           {visibleRoster.map((player) => <label key={player.id} className="flex items-center gap-2 rounded-lg bg-[#06142E]/5 p-2 text-sm">
-            <input type="checkbox" checked={selectedIds.includes(player.id)} onChange={() => toggle(player.id)} />
+            <input type="checkbox" checked={selectedIds.includes(player.id)} disabled={busy || !!identityPrompt} onChange={() => toggle(player.id)} />
             {player.name}
           </label>)}
           {approvedGuests.filter((guest) => asString(guest.name).toLocaleLowerCase("it").includes(search.trim().toLocaleLowerCase("it")))
@@ -411,6 +476,11 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
             </div>)}
           {!roster.length && approvedGuests.length === 0 && <p className="text-xs text-amber-700">Nessun giocatore attivo trovato per questa rosa.</p>}
         </div>
+        {identityPrompt && !guests.some(item => sideData(item).id === identityPrompt.guestId) &&
+          <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-xs">
+            Il giocatore non è più presente nella formazione.
+            <button type="button" disabled={busy} onClick={closeIdentityPrompt} className="ml-2 font-bold underline">Chiudi verifica</button>
+          </div>}
         {!!guests.length && <div className="mt-3 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
           <p className="text-xs font-black text-amber-900">Giocatori provvisori della partita</p>
           <p className="text-xs text-amber-800">Correggi i dati e scegli se inserire il giocatore nella rosa, approvarlo solo per questa partita o eliminare la voce errata.</p>
@@ -421,22 +491,73 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
             return <div key={guestId} className="rounded-lg border border-amber-200 bg-white p-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="w-full text-sm font-bold text-[#06142E]">{asString(guest.name) || "Senza nome"}{guestId === goalkeeperId ? " (GK)" : ""}</span>
-                <button type="button" disabled={busy || dirty || editingGuestId === guestId}
+                <button type="button" disabled={busy || dirty || !!identityPrompt || !!editingGuestId}
                   onClick={() => void insertGuestInRoster(guestId)}
                   className="rounded-lg border border-green-700 px-3 py-2 text-xs font-bold text-green-800 disabled:opacity-40">
                   Inserisci in lista
                 </button>
-                {!approvedGuestIds.includes(guestId) && <button type="button" disabled={busy || dirty || editingGuestId === guestId}
+                {!approvedGuestIds.includes(guestId) && <button type="button" disabled={busy || dirty || !!identityPrompt || !!editingGuestId}
                   onClick={() => void approveGuest(guestId)}
                   className="rounded-lg bg-green-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-40">
                   Approva per questa partita
                 </button>}
                 {approvedGuestIds.includes(guestId) && <span className="text-xs font-bold text-green-700">Approvato</span>}
-                <button type="button" disabled={busy || dirty} onClick={() => beginGuestEdit(guest)}
+                <button type="button" disabled={busy || dirty || !!identityPrompt} onClick={() => beginGuestEdit(guest)}
                   className="rounded-lg border px-3 py-2 text-xs font-bold disabled:opacity-40">Modifica nominativo</button>
-                <button type="button" disabled={busy || dirty} onClick={() => void deleteGuest(guestId)}
+                <button type="button" disabled={busy || dirty || !!identityPrompt} onClick={() => void deleteGuest(guestId)}
                   className="rounded-lg border border-red-300 px-3 py-2 text-xs font-bold text-red-700 disabled:opacity-40">Elimina giocatore</button>
               </div>
+              {identityPrompt?.guestId === guestId && identityPrompt.matchId === match.id && identityPrompt.side === side &&
+                <div role="group" aria-label="Verifica identità giocatore" className="mt-3 space-y-3 rounded-xl border border-amber-400 bg-amber-50 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-black text-[#06142E]">Verifica identità: {asString(guest.name)}</p>
+                    <button type="button" disabled={busy} onClick={() => { closeIdentityPrompt(); setError(""); }}
+                      className="rounded-lg border bg-white px-3 py-2 text-xs font-bold">Annulla</button>
+                  </div>
+                  <p className="text-xs">{identityPrompt.candidates.length > 0 ? "Il nominativo è già presente nella competizione selezionata. Seleziona lo stesso giocatore oppure registra un nuovo omonimo." : "Nessun omonimo trovato nella competizione selezionata per questo nome e cognome. Verifica i dati prima di confermare."}</p>
+                  {!identityPrompt.writesAllowed && <p className="rounded-lg border border-amber-300 bg-white p-2 text-xs text-amber-900">Modalità anteprima: puoi provare la scelta, ma nessuna modifica verrà salvata. La registrazione effettiva richiede un ambiente con scritture abilitate.</p>}
+                  {identityPrompt.mode === "temporary" && <p className="text-xs font-bold">Solo questa partita: nessuna iscrizione in rosa. Il tabellino manterrà l'identificativo temporaneo.</p>}
+                  {identityPrompt.candidates.map(candidate => <div key={candidate.id} className="space-y-2 rounded-lg border bg-white p-3">
+                    <div className="flex items-center gap-3">
+                      {candidate.photoUrl && /* eslint-disable-next-line @next/next/no-img-element */
+                        <img src={candidate.photoUrl} alt="" className="h-12 w-12 rounded-full object-cover" />}
+                      <div>
+                        <p className="text-sm font-bold">{candidate.lastName} {candidate.firstName}</p>
+                        <p className="text-xs">Anno di nascita: {candidate.birthYear ?? "non specificato"} · {candidate.competition || "Competizione non identificata"}</p>
+                      </div>
+                    </div>
+                    <details className="rounded-lg border p-2 text-xs">
+                      <summary className="cursor-pointer font-bold">Visualizza storico</summary>
+                      {candidate.history.length ? <div className="mt-2 space-y-1">
+                        {candidate.history.map((entry, index) => <div key={index} className="border-t py-2">
+                          <p className="font-bold">{entry.season || "Stagione non identificata"}</p>
+                          <p>{entry.teams.join(" → ")}{entry.teams.length > 0 && entry.status ? " · " : ""}{entry.status}</p>
+                          {entry.appearances !== undefined && <p>Presenze: {entry.appearances} · Gol: {entry.goals ?? 0}</p>}
+                        </div>)}
+                      </div> : <p className="mt-2">Nessuna iscrizione o statistica storica registrata.</p>}
+                    </details>
+                    <button type="button" disabled={busy || dirty || !candidate.selectable}
+                      onClick={() => void (identityPrompt.mode === "temporary" ? approveGuest : insertGuestInRoster)(guestId, {kind: "existing", playerId: candidate.id})}
+                      className="rounded-lg bg-green-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-40">Seleziona giocatore</button>
+                  </div>)}
+                  {identityPrompt.candidates.length === 0 ? <button type="button" disabled={busy || dirty}
+                    onClick={() => void (identityPrompt.mode === "temporary" ? approveGuest : insertGuestInRoster)(guestId, undefined, true)}
+                    className="w-full rounded-lg bg-green-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-40">{identityPrompt.mode === "temporary" ? "Conferma approvazione per questa partita" : "Conferma inserimento nuovo giocatore"}</button> : !registerNewIdentity ? <button type="button" disabled={busy} onClick={() => {setRegisterNewIdentity(true); setError("");}}
+                    className="w-full rounded-lg border border-[#06142E] bg-white px-3 py-2 text-sm font-bold">Registra nuovo giocatore</button> :
+                    <div className="space-y-2 rounded-lg border bg-white p-3">
+                      <p className="text-xs font-bold">Nuovo profilo indipendente</p>
+                      <label className="block text-xs font-bold">Anno di nascita (obbligatorio)
+                        <input type="number" min="1900" max={currentYear} step="1" value={newIdentityYear}
+                          onChange={event => setNewIdentityYear(event.target.value)} disabled={busy} className="mt-1 w-full rounded-lg border p-2 text-sm" />
+                      </label>
+                      <p className="text-xs">Gli omonimi già registrati rimangono invariati, anche se non hanno un anno di nascita.</p>
+                      <button type="button" disabled={busy || dirty || !/^\d{4}$/.test(newIdentityYear) || Number(newIdentityYear) < 1900 || Number(newIdentityYear) > currentYear}
+                        onClick={() => void (identityPrompt.mode === "temporary" ? approveGuest : insertGuestInRoster)(guestId, {kind: "new", birthYear: Number(newIdentityYear)})}
+                        className="rounded-lg bg-[#06142E] px-3 py-2 text-xs font-bold text-white disabled:opacity-40">Conferma nuovo giocatore</button>
+                    </div>}
+                  {identityPrompt.previewChoice && <p role="status" className="rounded-lg border bg-white p-2 text-xs font-bold">Scelta di prova: {identityPrompt.previewChoice}. Non salvata; i vincoli di iscrizione saranno verificati al salvataggio effettivo.</p>}
+                  {error && <p role="alert" className="text-xs text-red-700">{error}</p>}
+                </div>}
               {editingGuestId === guestId && <div className="mt-3 space-y-2">
                 <label className="block text-xs font-bold">Cognome
                   <input value={guestLastName} onChange={(event) => setGuestLastName(event.target.value)}
@@ -477,7 +598,7 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
             </div>;
           })}
         </div>}
-        {error && <p role="alert" className="mt-2 text-xs text-red-700">{error}</p>}
+        {error && (!identityPrompt || !guests.some(item => sideData(item).id === identityPrompt.guestId)) && <p role="alert" className="mt-2 text-xs text-red-700">{error}</p>}
         {success && <p className="mt-2 text-xs text-green-700">{success}</p>}
         <div className="mt-4 flex gap-2">
           <button type="button" onClick={resetToSaved} disabled={busy || !dirty} className="rounded-lg border px-3 py-2 text-xs font-bold disabled:opacity-40">Annulla</button>

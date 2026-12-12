@@ -1,7 +1,10 @@
 import { prepareShadowIndex, stageShadowIndex, shadowIndexEnabled } from "@/src/services/player/playerMergeShadowIndex";
 import { assertPlayerMergeUnlocked, assertExistingRosterPlayers, PLAYER_MERGE_BUSY, PLAYER_MERGE_MISSING } from "@/src/services/player/playerMergeWriteGuard";
 import { NextRequest, NextResponse } from "next/server";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue, type Transaction, type QueryDocumentSnapshot } from "firebase-admin/firestore";
+import { resolveLineupIdentity, normalizeIdentityPart, type IdentityCandidate } from "@/src/services/player/lineupGuestIdentity";
+import { summarizeIdentityReports } from "@/src/services/player/lineupIdentityReportHistory";
+import { buildStablePublicPlayerAlias } from "@/src/services/player/publicPlayerAlias";
 import { createHash } from "node:crypto";
 import { adminAuth, adminDb } from "@/src/lib/firebaseAdmin";
 
@@ -193,16 +196,71 @@ async function removeOne(seasonPlayerId: string, expectedPlayerId: string): Prom
 
 // Trasforma un ospite della formazione in tesserato stagionale con una sola transazione.
 // La stessa autorizzazione fail-closed del registro protegge anche questa operazione.
-const normalizedIdentityPart = (value: string) => value.trim().toLocaleLowerCase("it")
-  .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
 const record = (value: unknown): Record<string, unknown> =>
   value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
 const idList = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
 
+type HistoryRow = { season: string; teams: string[]; status: string; appearances?: number; goals?: number };
+type CandidateDetails = IdentityCandidate & { firstName: string; lastName: string; competition: string; photoUrl: string | null; history: HistoryRow[]; selectable: boolean };
+class IdentityChoiceRequired extends Error {
+  constructor(readonly candidates: CandidateDetails[]) {
+    super("Verifica l'identità: seleziona un profilo esistente o registra un nuovo omonimo.");
+  }
+}
+class IdentityPreview extends Error {
+  constructor(readonly candidates: CandidateDetails[]) { super("Verifica preventiva dell'identità."); }
+}
+const textValue = (value: unknown) => typeof value === "string" ? value : "";
+async function describeCandidates(tx: Transaction, players: QueryDocumentSnapshot[], candidates: IdentityCandidate[], competitionId: string): Promise<CandidateDetails[]> {
+  return Promise.all(candidates.map(async candidate => {
+    const player = players.find(doc => doc.id === candidate.id)!;
+    const [memberships, imported, competition] = await Promise.all([
+      tx.get(adminDb.collection("seasonPlayers").where("playerId", "==", candidate.id)),
+      tx.get(adminDb.collection("historicalPlayerSeasonStats").where("playerId", "==", candidate.id)),
+      validId(candidate.competitionId) ? tx.get(adminDb.doc(`competitions/${candidate.competitionId}`)) : Promise.resolve(null),
+    ]);
+    const history = await Promise.all(memberships.docs.map(async row => {
+      const seasonId = row.get("seasonId");
+      const teamIds = [...new Set([row.get("initialTeamId"), row.get("teamId"),
+        ...(Array.isArray(row.get("transferHistory")) ? (row.get("transferHistory") as unknown[]).flatMap(item => [record(item).fromTeamId, record(item).toTeamId]) : [])].filter(validId))];
+      const [season, ...teamDocs] = await Promise.all([
+        validId(seasonId) ? tx.get(adminDb.doc(`seasons/${seasonId}`)) : Promise.resolve(null),
+        ...teamIds.map(id => tx.get(adminDb.doc(`teams/${id}`))),
+      ]);
+      return {season: textValue(season?.get("name")) || textValue(seasonId),
+        teams: teamIds.map((id, i) => textValue(teamDocs[i]?.get("aliasName")) || textValue(teamDocs[i]?.get("name")) || id),
+        status: textValue(row.get("status"))};
+    }));
+    const live: HistoryRow[] = await Promise.all([...new Set(memberships.docs.map(row => row.get("seasonId")).filter(validId))].map(async seasonId => {
+      const [season, regular, finals] = await Promise.all([
+        tx.get(adminDb.doc(`seasons/${seasonId}`)),
+        tx.get(adminDb.collection("matchReports").where("seasonId", "==", seasonId)),
+        tx.get(adminDb.collection("finalStageMatchReports").where("seasonId", "==", seasonId)),
+      ]);
+      const stats = summarizeIdentityReports(candidate.id, [
+        ...regular.docs.map(doc => ({id: `regular:${textValue(doc.get("matchId")) || doc.id}`, data: doc.data()})),
+        ...finals.docs.map(doc => ({id: `final:${textValue(doc.get("matchId")) || doc.id}`, data: doc.data()})),
+      ]);
+      return {season: textValue(season.get("name")) || seasonId, teams: [], status: "Tabellini pubblicati (dati grezzi, non classifica ufficiale)", ...stats};
+    }));
+    const archived: HistoryRow[] = imported.docs.map(row => ({
+      season: textValue(row.get("seasonName")) || textValue(row.get("seasonId")),
+      teams: [textValue(row.get("teamName")) || textValue(row.get("teamId"))].filter(Boolean),
+      status: "Archivio storico", appearances: Number(row.get("appearances") ?? 0), goals: Number(row.get("goals") ?? 0),
+    }));
+    return {...candidate, firstName: textValue(player.get("firstName")), lastName: textValue(player.get("lastName")),
+      competition: textValue(competition?.get("name")) || candidate.competitionId,
+      photoUrl: textValue(player.get("photoUrl")) || null,
+      selectable: candidate.competitionId === competitionId,
+      history: [...history, ...live, ...archived].sort((a,b) => b.season.localeCompare(a.season, "it"))};
+  }));
+}
+
 async function registerLineupGuest(body: Record<string, unknown>, adminUid: string) {
+  const temporaryOnly = body.action === "approve_lineup_guest";
   const { matchId, seasonId, teamId, side, guestId, expectedGuestName } = body;
-  if (![matchId, seasonId, teamId, guestId].every(validId) ||
+  if (!validId(matchId) || !validId(seasonId) || !validId(teamId) || !validId(guestId) ||
       (side !== "home" && side !== "away") || typeof expectedGuestName !== "string")
     throw new Error("Identificativi della formazione non validi.");
   const matchRef = adminDb.collection("matches").doc(matchId as string);
@@ -235,50 +293,108 @@ async function registerLineupGuest(body: Record<string, unknown>, adminUid: stri
     const guest = oldGuests.find(g => g.id === guestId);
     if (!guest || guest.name !== expectedGuestName)
       throw new Error("Giocatore modificato da un altro amministratore: aggiorna la pagina.");
+    if (body.expectedGuestIdentity !== undefined && body.expectedGuestIdentity !==
+        JSON.stringify([guest.name, guest.firstName, guest.lastName, guest.birthYear, guest.role, guest.shirtNumber]))
+      throw new Error("I dati del giocatore sono cambiati: ripeti la verifica dell'identità.");
+    if (temporaryOnly && idList(oldSide.approvedGuestIds).includes(guestId)) return;
     const first = typeof guest.firstName === "string" ? guest.firstName.trim() : "";
     const last = typeof guest.lastName === "string" ? guest.lastName.trim() : "";
-    const year = guest.birthYear == null || guest.birthYear === "" ? null : guest.birthYear;
+    const guestYear = guest.birthYear == null || guest.birthYear === "" ? null : guest.birthYear;
     const role = guest.role;
     const number = guest.shirtNumber;
     const currentYear = new Date().getFullYear();
-    if (first.length < 2 || last.length < 2 || !roles.has(role as string) ||
-        (year !== null && (typeof year !== "number" || !Number.isInteger(year) ||
-          year < 1900 || year > currentYear)) ||
+    if (first.length < 2 || last.length < 2 || (!temporaryOnly && !roles.has(role as string)) ||
+        (guestYear !== null && (typeof guestYear !== "number" || !Number.isInteger(guestYear) ||
+          guestYear < 1900 || guestYear > currentYear)) ||
         (number != null && (typeof number !== "number" || !Number.isInteger(number) || number < 1 || number > 99)))
       throw new Error("Nome, cognome e ruolo sono obbligatori. Anno di nascita e numero di maglia sono facoltativi.");
     const competitionId = season.get("competitionId");
     if (!validId(competitionId)) throw new Error("Competizione della stagione non valida.");
-    const players = await tx.get(adminDb.collection("players").where("competitionId", "==", competitionId));
+    // Search all seasons of the selected competition only. Never return foreign profiles.
+    const players = await tx.get(adminDb.collection("players").where("competitionId", "==", competitionId).select("competitionId", "firstName", "lastName", "photoUrl"));
     const sameName = players.docs.filter(doc =>
-      normalizedIdentityPart(String(doc.get("firstName") ?? "")) === normalizedIdentityPart(first) &&
-      normalizedIdentityPart(String(doc.get("lastName") ?? "")) === normalizedIdentityPart(last));
-    const privateProfiles = await Promise.all(sameName.map(doc =>
-      tx.get(adminDb.collection("playerPrivateProfiles").doc(doc.id))));
-    if (year === null && sameName.length > 0)
-      throw new Error("Esiste già un giocatore con questo nome e cognome: indicare l'anno di nascita per verificare l'identità.");
-    const exact = sameName.filter((doc, index) => privateProfiles[index].get("birthYear") === year);
-    if (exact.length > 1) throw new Error("Profili duplicati già presenti: risolvi prima il conflitto.");
-    if (sameName.some((doc, index) => privateProfiles[index].get("birthYear") == null))
-      throw new Error("Esiste un omonimo senza anno di nascita: verificare manualmente prima dell'iscrizione.");
-    const playerId = exact[0]?.id ?? freshPlayerRef.id;
+      normalizeIdentityPart(String(doc.get("firstName") ?? "")) === normalizeIdentityPart(first) &&
+      normalizeIdentityPart(String(doc.get("lastName") ?? "")) === normalizeIdentityPart(last));
+    const candidates = (await Promise.all(sameName.map(async doc => {
+      const [profile, tombstone] = await Promise.all([
+        tx.get(adminDb.collection("playerPrivateProfiles").doc(doc.id)),
+        tx.get(adminDb.doc(`playerMergeTombstones/${doc.id}`)),
+      ]);
+      if (tombstone.exists) return null;
+      const birthYear = profile.get("birthYear");
+      return {id: doc.id, competitionId: textValue(doc.get("competitionId")), birthYear: typeof birthYear === "number" && Number.isInteger(birthYear) ? birthYear : null};
+    }))).filter((candidate): candidate is IdentityCandidate => candidate !== null);
+    // A tombstoned profile cannot be silently recreated under the same name.
+    if (sameName.length && !candidates.length) throw new Error(PLAYER_MERGE_MISSING);
+    // A preview never reaches any write, even if there are no candidates.
+    if (body.identityPreview === true) throw new IdentityPreview(await describeCandidates(tx, sameName, candidates, competitionId));
+    const resolution = resolveLineupIdentity(candidates, competitionId, guestYear as number | null, body.identity, currentYear);
+    if (resolution.kind === "choose") throw new IdentityChoiceRequired(await describeCandidates(tx, sameName, candidates, competitionId));
+    const year = resolution.birthYear;
+    const existingPlayerId = resolution.kind === "existing" ? resolution.playerId : null;
+    const playerId = existingPlayerId ?? freshPlayerRef.id;
     if ((await tx.get(adminDb.doc(`playerMergeTombstones/${playerId}`))).exists)
       throw new Error(PLAYER_MERGE_MISSING);
     const identityHash = createHash("sha256")
-      .update(JSON.stringify([competitionId, normalizedIdentityPart(first), normalizedIdentityPart(last), year]))
+      .update(JSON.stringify([competitionId, normalizeIdentityPart(first), normalizeIdentityPart(last), year]))
       .digest("hex");
     const identityRef = adminDb.collection("playerIdentityKeys").doc(identityHash);
     const keyRef = adminDb.collection("seasonPlayerKeys").doc(registryId(seasonId as string, playerId));
+    if (temporaryOnly) {
+      // Approval preserves the temporary match ID. No seasonPlayers/key writes.
+      // An explicit new homonym creates a profile, but never a roster entry.
+      const createProfile = resolution.kind === "new" && body.identity !== undefined;
+      if (existingPlayerId) {
+        const existingMemberships = await tx.get(adminDb.collection("seasonPlayers").where("seasonId", "==", seasonId).where("playerId", "==", existingPlayerId));
+        if (existingMemberships.docs.some(row => row.get("status") === "active"))
+          throw new Error("Giocatore già in una rosa attiva della stagione: usa la rosa o gestisci prima l'iscrizione.");
+        const opposite = record(lineup.data()?.[side === "home" ? "away" : "home"]);
+        if (idList(oldSide.playerIds).includes(existingPlayerId) || idList(opposite.playerIds).includes(existingPlayerId))
+          throw new Error("Giocatore già presente nella formazione.");
+      }
+      if (createProfile && (await tx.get(identityRef)).exists)
+        throw new Error("Identità già associata a un altro profilo: verifica l'archivio.");
+      const changedAt = FieldValue.serverTimestamp();
+      const approved = [...idList(oldSide.approvedGuestIds), guestId];
+      const updatedGuests = oldGuests.map(g => g.id === guestId ? {...g, birthYear: year ?? guestYear} : g);
+      const patch = {guestPlayers: updatedGuests, approvedGuestIds: approved, adminEditedAt: changedAt};
+      const profile = {competitionId, firstName: first, lastName: last, nationality: "IT", publicProfileSlug: buildStablePublicPlayerAlias({playerId, firstName: first, lastName: last}), photoUrl: null, coverImageUrl: null, historicalImportSources: [], preferredFoot: null, baseRating: null, achievements: [], createdAt: changedAt, updatedAt: changedAt};
+      const privateRef = adminDb.collection("playerPrivateProfiles").doc(playerId);
+      const privateData = {birthYear: year, createdAt: changedAt, updatedAt: changedAt};
+      const identityData = {competitionId, firstName: first, lastName: last, birthYear: year, playerId};
+      const audit = {matchId, seasonId, teamId, side, adminUid, action: "approve_lineup_guest", guestId, guestName: expectedGuestName, playerId: existingPlayerId ?? (createProfile ? playerId : null), identityResolution: resolution.kind, source: "ludi-control", createdAt: changedAt};
+      const shadow = await prepareShadowIndex(adminDb, tx);
+      stageShadowIndex(adminDb, tx, shadow, [
+        ...(createProfile ? [{path: freshPlayerRef.path, after: profile}, {path: privateRef.path, after: privateData}, {path: identityRef.path, after: identityData}] : []),
+        {path: lineupRef.path, after: {...lineup.data(), [side as string]: {...oldSide, ...patch, lastModifiedAt: changedAt}, updatedAt: changedAt}},
+        ...(request.exists ? [{path: requestRef.path, after: {...request.data(), ...patch, updatedAt: changedAt}}] : []),
+        {path: auditRef.path, after: audit},
+      ]);
+      if (createProfile) { tx.create(freshPlayerRef, profile); tx.create(privateRef, privateData); tx.create(identityRef, identityData); }
+      tx.update(lineupRef, {...Object.fromEntries(Object.entries({...patch, lastModifiedAt: changedAt}).map(([field, value]) => [`${side}.${field}`, value])), updatedAt: changedAt});
+      if (request.exists) tx.update(requestRef, {...patch, updatedAt: changedAt});
+      tx.set(auditRef, audit);
+      resultingPlayerId = existingPlayerId ?? (createProfile ? playerId : "");
+      return;
+    }
     const [identityKey, registryKey, registered, shirts] = await Promise.all([
       tx.get(identityRef), tx.get(keyRef),
-      tx.get(adminDb.collection("seasonPlayers").where("seasonId", "==", seasonId).where("playerId", "==", playerId).limit(1)),
+      tx.get(adminDb.collection("seasonPlayers").where("seasonId", "==", seasonId).where("playerId", "==", playerId).limit(2)),
       number == null ? Promise.resolve(null) : tx.get(adminDb.collection("seasonPlayers")
         .where("seasonId", "==", seasonId).where("teamId", "==", teamId)
         .where("shirtNumber", "==", number).where("status", "==", "active").limit(1)),
     ]);
-    if (identityKey.exists && identityKey.get("playerId") !== playerId)
-      throw new Error("Identità già associata a un altro profilo.");
-    if (registryKey.exists || !registered.empty) throw new Error("Giocatore già iscritto in questa stagione.");
-    if (shirts && !shirts.empty) throw new Error("Numero maglia già utilizzato dalla squadra.");
+    if (!existingPlayerId && identityKey.exists)
+      throw new Error("Identità già associata a un altro profilo: verifica l'archivio.");
+    if (registered.size > 1) throw new Error("Iscrizioni duplicate: verifica la rosa.");
+    const existingRoster = registered.docs[0];
+    if (existingRoster && (!existingPlayerId || existingRoster.get("teamId") !== teamId || existingRoster.get("status") !== "active"))
+      throw new Error("Giocatore già iscritto, svincolato o appartenente a un'altra squadra. Gestisci prima la rosa stagionale.");
+    if (registryKey.exists && (!existingRoster || registryKey.get("seasonPlayerId") !== existingRoster.id ||
+      registryKey.get("seasonId") !== seasonId || registryKey.get("playerId") !== playerId))
+      throw new Error("Registro iscrizioni non coerente: verifica la rosa.");
+    if (!existingRoster && shirts && !shirts.empty) throw new Error("Numero maglia già utilizzato dalla squadra.");
+    const seasonPlayerId = existingRoster?.id ?? rosterRef.id;
     // Un giocatore già approvato come ospite mantiene la presenza, ma il suo ID diventa quello ufficiale.
     const nextGuests = oldGuests.filter(g => g.id !== guestId);
     const nextApproved = idList(oldSide.approvedGuestIds).filter(id => id !== guestId);
@@ -289,6 +405,7 @@ async function registerLineupGuest(body: Record<string, unknown>, adminUid: stri
     const status = nextPlayerIds.length + nextGuests.length >= 5 ? "published" : "needs_review";
     const playerData = {
       competitionId, firstName: first, lastName: last, nationality: "IT",
+      ...(!existingPlayerId ? {publicProfileSlug: buildStablePublicPlayerAlias({playerId, firstName: first, lastName: last})} : {}),
       photoUrl: null, coverImageUrl: null, historicalImportSources: [],
       preferredFoot: null, baseRating: null, achievements: [], createdAt: changedAt, updatedAt: changedAt,
     };
@@ -296,7 +413,7 @@ async function registerLineupGuest(body: Record<string, unknown>, adminUid: stri
     const privateData = {birthYear: year, createdAt: changedAt, updatedAt: changedAt};
     const identityData = {competitionId, firstName: first, lastName: last, birthYear: year, playerId};
     const rosterData = {seasonId, playerId, teamId, role, shirtNumber: number ?? null, status: "active", createdAt: changedAt, updatedAt: changedAt};
-    const keyData = {seasonId, playerId, seasonPlayerId: rosterRef.id};
+    const keyData = {seasonId, playerId, seasonPlayerId};
     const sideData = {
       guestPlayers: nextGuests, approvedGuestIds: nextApproved, playerIds: nextPlayerIds,
       status, ...(isKeeper ? {goalkeeperId: playerId, goalkeeper: {kind: "roster", playerId}} : {}),
@@ -309,26 +426,26 @@ async function registerLineupGuest(body: Record<string, unknown>, adminUid: stri
     };
     const auditData = {
       matchId, seasonId, teamId, side, adminUid, action: "register_lineup_guest",
-      guestId, guestName: expectedGuestName, playerId, seasonPlayerId: rosterRef.id,
+      guestId, guestName: expectedGuestName, playerId, seasonPlayerId, identityResolution: resolution.kind,
       source: "ludi-control", createdAt: changedAt,
     };
     const shadow = await prepareShadowIndex(adminDb, tx);
     stageShadowIndex(adminDb, tx, shadow, [
-      ...(!exact.length ? [{path: freshPlayerRef.path, after: playerData}, {path: privateRef.path, after: privateData}] : []),
-      ...(!identityKey.exists ? [{path: identityRef.path, after: identityData}] : []),
-      {path: rosterRef.path, after: rosterData}, {path: keyRef.path, after: keyData},
+      ...(!existingPlayerId ? [{path: freshPlayerRef.path, after: playerData}, {path: privateRef.path, after: privateData}, {path: identityRef.path, after: identityData}] : []),
+      ...(!existingRoster ? [{path: rosterRef.path, after: rosterData}] : []),
+      ...(!registryKey.exists ? [{path: keyRef.path, after: keyData}] : []),
       {path: lineupRef.path, after: {...lineup.data(), [side as string]: {...oldSide, ...sideData}, updatedAt: changedAt}},
       ...(request.exists ? [{path: requestRef.path, after: {...request.data(), ...requestData,
         ...(isKeeper ? {goalkeeper: {...record(request.get("goalkeeper")),  ...record(requestData.goalkeeper)}} : {})}}] : []),
       {path: auditRef.path, after: auditData},
     ]);
-    if (!exact.length) {
+    if (!existingPlayerId) {
       tx.create(freshPlayerRef, playerData);
       tx.create(privateRef, privateData);
+      tx.create(identityRef, identityData);
     }
-    if (!identityKey.exists) tx.create(identityRef, identityData);
-    tx.create(rosterRef, rosterData);
-    tx.create(keyRef, keyData);
+    if (!existingRoster) tx.create(rosterRef, rosterData);
+    if (!registryKey.exists) tx.create(keyRef, keyData);
     tx.update(lineupRef, {
       ...Object.fromEntries(Object.entries(sideData).map(([field, value]) => [`${side}.${field}`, value])),
       updatedAt: changedAt,
@@ -336,22 +453,27 @@ async function registerLineupGuest(body: Record<string, unknown>, adminUid: stri
     if (request.exists) tx.set(requestRef, requestData, { merge: true });
     tx.set(auditRef, auditData);
     resultingPlayerId = playerId;
-  });
+  }, body.identityPreview === true ? { readOnly: true } : undefined);
   return resultingPlayerId;
 }
 
 export async function POST(request: NextRequest) {
-  // Fail closed: niente scritture da Preview; produzione solo con opt-in esplicito.
-  if (!registryWritesAllowed && !shadowIndexEnabled(adminDb)) return reply({ error: "Registro server non abilitato per questo ambiente." }, 403);
-  if (!(await checkAdmin(request))) return reply({ error: "Amministratore non autorizzato." }, 403);
   let body: Record<string, unknown>;
   try {
     const raw: unknown = await request.json();
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error();
     body = raw as Record<string, unknown>;
   } catch { return reply({ error: "Richiesta JSON non valida." }, 400); }
+  // Only the explicit, authenticated identity lookup is allowed in read-only environments.
+  // registerLineupGuest throws IdentityPreview before any mutation (including no matches).
+  const identityLookup = body.identityPreview === true &&
+    (body.action === "register_lineup_guest" || body.action === "approve_lineup_guest");
+  const writesAllowed = registryWritesAllowed || shadowIndexEnabled(adminDb);
+  if (!identityLookup && !writesAllowed)
+    return reply({ error: "Registro server non abilitato per questo ambiente." }, 403);
+  if (!(await checkAdmin(request))) return reply({ error: "Amministratore non autorizzato." }, 403);
   try {
-    if (body.action === "register_lineup_guest") {
+    if (body.action === "register_lineup_guest" || body.action === "approve_lineup_guest") {
       const token = request.headers.get("authorization")?.match(/^Bearer (\S+)$/i)?.[1] ?? "";
       const uid = (await adminAuth.verifyIdToken(token, true)).uid;
       const playerId = await registerLineupGuest(body, uid);
@@ -375,6 +497,8 @@ export async function POST(request: NextRequest) {
     }
     return reply({ error: "Operazione non riconosciuta." }, 400);
   } catch (err) {
+    if (err instanceof IdentityPreview) return reply({ok: true, code: "IDENTITY_PREVIEW", candidates: err.candidates, writesAllowed}, 200);
+    if (err instanceof IdentityChoiceRequired) return reply({code: "IDENTITY_CHOICE_REQUIRED", error: err.message, candidates: err.candidates, writesAllowed}, 409);
     console.error("Roster registry operation refused:", err);
     const code = err instanceof Error ? err.message : "Operazione negata.";
     return reply({ error: code === PLAYER_MERGE_BUSY ? "Unione o ripristino in corso. Riprovare dopo la conclusione." :

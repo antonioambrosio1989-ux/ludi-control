@@ -256,25 +256,71 @@ describe("Ludi Control â€” API formazioni (emulatore Firestore)", () => {
     expect((await db.collection("seasonPlayers").where("seasonId", "==", seasonId).get()).size).toBe(1);
   });
 
-  it("riusa un profilo esistente con anno di nascita uguale", async () => {
+  it("richiede selezione esplicita anche con anno di nascita uguale", async () => {
     const existingId = `pe_${testId}`;
     await tracked(`players/${existingId}`).set({ competitionId, firstName: "Giovanni", lastName: "Allocca" });
     await tracked(`playerPrivateProfiles/${existingId}`).set({ birthYear: 1998 });
     await seedLineup([guest("g1", "Allocca Giovanni", { firstName: "Giovanni", lastName: "Allocca", birthYear: 1998, role: "Difensore", shirtNumber: 4 })]);
-    const response = await post(registryPost, { action: "register_lineup_guest", ...common(), guestId: "g1", expectedGuestName: "Allocca Giovanni" });
+    const payload = { action: "register_lineup_guest", ...common(), guestId: "g1", expectedGuestName: "Allocca Giovanni" };
+    const choice = await post(registryPost, payload);
+    expect(choice.status).toBe(409);
+    expect(choice.body.code).toBe("IDENTITY_CHOICE_REQUIRED");
+    expect(choice.body.candidates).toEqual(expect.arrayContaining([expect.objectContaining({id: existingId, birthYear: 1998, selectable: true})]));
+    expect((await db.collection("seasonPlayers").where("seasonId", "==", seasonId).get()).empty).toBe(true);
+    const response = await post(registryPost, {...payload, identity: {kind: "existing", playerId: existingId}});
     expect(response.status).toBe(200);
     expect(response.body.playerId).toBe(existingId);
     expect((await db.collection("players").where("competitionId", "==", competitionId).get()).size).toBe(1);
   });
 
-  it("blocca l'omonimo senza anno di nascita verificato", async () => {
+  it("consente un nuovo omonimo senza modificare il precedente privo di anno", async () => {
+    const existingId = `pe_${testId}`;
+    const oldRef = tracked(`players/${existingId}`);
+    await oldRef.set({ competitionId, firstName: "Giovanni", lastName: "Allocca" });
+    const oldBefore = (await oldRef.get()).data();
+    await seedLineup([guest("g1", "Allocca Giovanni", { firstName: "Giovanni", lastName: "Allocca", role: "Portiere", shirtNumber: 1 })]);
+    const payload = { action: "register_lineup_guest", ...common(), guestId: "g1", expectedGuestName: "Allocca Giovanni" };
+    const response = await post(registryPost, payload);
+    expect(response.status).toBe(409);
+    expect(response.body.code).toBe("IDENTITY_CHOICE_REQUIRED");
+    expect((await db.collection("seasonPlayers").where("seasonId", "==", seasonId).get()).empty).toBe(true);
+    const created = await post(registryPost, {...payload, identity: {kind: "new", birthYear: 1998}});
+    expect(created.status).toBe(200);
+    const newId = created.body.playerId as string;
+    expect(newId).not.toBe(existingId);
+    expect((await db.doc(`playerPrivateProfiles/${newId}`).get()).get("birthYear")).toBe(1998);
+    expect((await oldRef.get()).data()).toEqual(oldBefore);
+    expect((await db.doc(`playerPrivateProfiles/${existingId}`).get()).exists).toBe(false);
+    expect((await lineupRef.get()).get("home.playerIds")).toEqual([newId]);
+  });
+
+  it("riusa l'iscrizione attiva della stessa squadra senza duplicare la rosa", async () => {
     const existingId = `pe_${testId}`;
     await tracked(`players/${existingId}`).set({ competitionId, firstName: "Giovanni", lastName: "Allocca" });
-    await seedLineup([guest("g1", "Allocca Giovanni", { firstName: "Giovanni", lastName: "Allocca", birthYear: 1998, role: "Portiere", shirtNumber: 1 })]);
-    const response = await post(registryPost, { action: "register_lineup_guest", ...common(), guestId: "g1", expectedGuestName: "Allocca Giovanni" });
-    expect(response.status).toBe(409);
-    expect((await db.collection("seasonPlayers").where("seasonId", "==", seasonId).get()).empty).toBe(true);
-    expect(((await lineupRef.get()).get("home.guestPlayers") as Guest[])).toHaveLength(1);
+    const roster = tracked(`seasonPlayers/rs_${testId}`);
+    await roster.set({ seasonId, playerId: existingId, teamId, role: "Difensore", shirtNumber: 4, status: "active" });
+    await seedLineup([guest("g1", "Allocca Giovanni", { firstName: "Giovanni", lastName: "Allocca", role: "Difensore", shirtNumber: 4 })]);
+    const payload = { action: "register_lineup_guest", ...common(), guestId: "g1", expectedGuestName: "Allocca Giovanni" };
+    const before = (await roster.get()).data();
+    const selected = await post(registryPost, {...payload, identity: {kind: "existing", playerId: existingId}});
+    expect(selected.status).toBe(200);
+    expect((await roster.get()).data()).toEqual(before);
+    expect((await db.collection("seasonPlayers").where("seasonId", "==", seasonId).get()).size).toBe(1);
+    expect((await lineupRef.get()).get("home.playerIds")).toEqual([existingId]);
+  });
+
+  it("blocca duplicati con anno uguale e iscrizioni a un'altra squadra", async () => {
+    const existingId = `pe_${testId}`;
+    await tracked(`players/${existingId}`).set({ competitionId, firstName: "Giovanni", lastName: "Allocca" });
+    await tracked(`playerPrivateProfiles/${existingId}`).set({ birthYear: 1998 });
+    await tracked(`seasonPlayers/rs_${testId}`).set({ seasonId, playerId: existingId, teamId: opponentId, role: "Difensore", status: "active" });
+    await seedLineup([guest("g1", "Allocca Giovanni", { firstName: "Giovanni", lastName: "Allocca", role: "Difensore" })]);
+    const payload = { action: "register_lineup_guest", ...common(), guestId: "g1", expectedGuestName: "Allocca Giovanni" };
+    for (const identity of [{kind: "new", birthYear: 1998}, {kind: "existing", playerId: existingId}]) {
+      expect((await post(registryPost, {...payload, identity})).status).toBe(409);
+    }
+    expect((await db.collection("players").where("competitionId", "==", competitionId).get()).size).toBe(1);
+    expect((await lineupRef.get()).get("home.guestPlayers")).toHaveLength(1);
   });
 
   it("rifiuta il numero di maglia giÃ  occupato senza cambiare la formazione", async () => {
@@ -286,4 +332,151 @@ describe("Ludi Control â€” API formazioni (emulatore Firestore)", () => {
     expect((await db.collection("seasonPlayers").where("seasonId", "==", seasonId).get()).size).toBe(1);
     expect(((await lineupRef.get()).get("home.guestPlayers") as Guest[])).toHaveLength(1);
   });
+});
+
+describe("Verifica identità nell'approvazione temporanea V2", () => {
+  it("richiede scelta, legge tabellini e approva un omonimo senza iscriverlo", async () => {
+    const id = `existing_${testId}`;
+    await tracked(`players/${id}`).set({competitionId, firstName:"Giovanni",lastName:"Allocca"});
+    await tracked(`seasonPlayers/old_${testId}`).set({seasonId, playerId:id, teamId, status:"inactive"});
+    await tracked(`matchReports/report_${testId}`).set({seasonId,status:"published",matchId,data:{homePresentPlayerIds:[id],goals:[{scorerPlayerId:id,type:"action"}]}});
+    await seedLineup([guest("g1","Allocca Giovanni",{firstName:"Giovanni",lastName:"Allocca",role:"Portiere"})]);
+    const payload = {...common(),action:"approve_lineup_guest",guestId:"g1",expectedGuestName:"Allocca Giovanni"};
+    const legacy = await post(lineupPost,{...payload,action:"approve_guest"});
+    expect(legacy.status).toBe(409);
+    const choice = await post(registryPost,payload);
+    expect(choice.status).toBe(409); expect(choice.body.code).toBe("IDENTITY_CHOICE_REQUIRED");
+    expect(choice.body.candidates).toEqual(expect.arrayContaining([expect.objectContaining({id,history:expect.arrayContaining([expect.objectContaining({appearances:1,goals:1})])})]));
+    expect((await lineupRef.get()).get("home.approvedGuestIds")).toEqual([]);
+    expect((await post(registryPost,{...payload,identity:{kind:"existing",playerId:id}})).status).toBe(200);
+    expect((await lineupRef.get()).get("home.approvedGuestIds")).toEqual(["g1"]);
+    expect((await lineupRef.get()).get("home.playerIds")).toEqual([]);
+    expect((await db.collection("seasonPlayers").where("seasonId","==",seasonId).get()).size).toBe(1);
+  });
+  it("crea un nuovo omonimo esplicito senza rosa e conserva il vecchio", async () => {
+    const id = `existing_${testId}`;
+    const old = tracked(`players/${id}`); await old.set({competitionId,firstName:"Giovanni",lastName:"Allocca"});
+    const before = (await old.get()).data();
+    await seedLineup([guest("g1","Allocca Giovanni",{firstName:"Giovanni",lastName:"Allocca",role:"Portiere"})]);
+    const result = await post(registryPost,{...common(),action:"approve_lineup_guest",guestId:"g1",expectedGuestName:"Allocca Giovanni",identity:{kind:"new",birthYear:1999}});
+    expect(result.status).toBe(200); expect(result.body.playerId).not.toBe(id);
+    expect((await old.get()).data()).toEqual(before);
+    expect((await db.doc(`playerPrivateProfiles/${result.body.playerId}`).get()).get("birthYear")).toBe(1999);
+    expect((await db.collection("seasonPlayers").where("seasonId","==",seasonId).get()).empty).toBe(true);
+    expect((await lineupRef.get()).get("home.guestPlayers")).toEqual([expect.objectContaining({id:"g1",birthYear:1999})]);
+  });
+});
+
+
+describe("Verifica preventiva identità senza scritture V2 FIX2", () => {
+  for (const action of ["register_lineup_guest", "approve_lineup_guest"]) {
+    for (const hasMatch of [false, true]) {
+      it(`${action}: anteprima ${hasMatch ? "con omonimo" : "senza omonimi"} non modifica alcun dato`, async () => {
+        const firstName = `Nome${testId}`;
+        const lastName = "Verifica";
+        const name = `${lastName} ${firstName}`;
+        const playerId = `preview_${testId}`;
+        if (hasMatch) await tracked(`players/${playerId}`).set({competitionId, firstName, lastName});
+        await seedLineup([guest("g1", name, {firstName, lastName, role:"Difensore", birthYear:2002})]);
+        const beforeLineup = (await lineupRef.get()).data();
+        const beforeRequest = (await requestRef.get()).data();
+        const payload = {...common(), action, guestId:"g1", expectedGuestName:name};
+        const result = await post(registryPost, {...payload, identityPreview:true});
+        expect(result.status).toBe(200);
+        expect(result.body.code).toBe("IDENTITY_PREVIEW");
+        expect(result.body.writesAllowed).toBe(true);
+        expect(result.body.candidates).toEqual(hasMatch ? [expect.objectContaining({id:playerId,birthYear:null})] : []);
+        expect((await lineupRef.get()).data()).toEqual(beforeLineup);
+        expect((await requestRef.get()).data()).toEqual(beforeRequest);
+        expect((await db.collection("players").where("competitionId","==",competitionId).get()).size).toBe(hasMatch ? 1 : 0);
+        expect((await db.collection("seasonPlayers").where("seasonId","==",seasonId).get()).empty).toBe(true);
+        expect((await db.collection("lineupAdminEdits").where("matchId","==",matchId).get()).empty).toBe(true);
+        expect((await db.collection("playerIdentityKeys").where("competitionId","==",competitionId).get()).empty).toBe(true);
+        if (hasMatch) {
+          expect((await post(registryPost,payload)).status).toBe(409);
+        } else {
+          expect((await post(registryPost,payload)).status).toBe(200);
+        }
+      });
+    }
+  }
+});
+
+
+describe("Verifica omonimi con registro in sola lettura V2 FIX3", () => {
+  it("consente solo le anteprime autenticate e mantiene bloccate tutte le scritture", async () => {
+    const firstName = `Nome${testId}`;
+    const lastName = "Verifica";
+    const name = `${lastName} ${firstName}`;
+    const playerId = `readonly_${testId}`;
+    await tracked(`players/${playerId}`).set({competitionId, firstName, lastName});
+    await seedLineup([guest("g1", name, {firstName, lastName, role:"Difensore", birthYear:2002})]);
+    const beforeLineup = (await lineupRef.get()).data();
+    const beforeRequest = (await requestRef.get()).data();
+    // Keep emulator host and mocked SDK project unchanged. Reload only to exercise
+    // the same closed write gate as localhost/Preview, without accessing production.
+    vi.stubEnv("FIREBASE_ADMIN_PROJECT_ID", "demo-ludi-readonly-policy-test");
+    vi.stubEnv("VERCEL_ENV", "preview");
+    vi.stubEnv("LUDI_ROSTER_WRITES_ENABLED", "false");
+    vi.stubEnv("LUDI_PLAYER_MERGE_V3_I5_DEMO", "false");
+    try {
+      vi.resetModules();
+      const {POST: readOnlyPost} = await import("@/app/api/admin/season-roster-registry/route");
+      for (const action of ["register_lineup_guest", "approve_lineup_guest"]) {
+        const payload = {...common(), action, guestId:"g1", expectedGuestName:name};
+        const preview = await post(readOnlyPost, {...payload, identityPreview:true});
+        expect(preview.status).toBe(200);
+        expect(preview.body.code).toBe("IDENTITY_PREVIEW");
+        expect(preview.body.writesAllowed).toBe(false);
+        expect(preview.body.candidates).toEqual([expect.objectContaining({id:playerId})]);
+        expect((await post(readOnlyPost, {...payload, identityPreview:true}, false)).status).toBe(403);
+        for (const identity of [undefined, {kind:"existing", playerId}, {kind:"new", birthYear:2002}]) {
+          expect((await post(readOnlyPost, {...payload, identity})).status).toBe(403);
+        }
+        expect((await post(readOnlyPost, {...payload, identityPreview:"true"})).status).toBe(403);
+      }
+      for (const action of ["create", "createMany", "remove"]) {
+        expect((await post(readOnlyPost, {action, identityPreview:true})).status).toBe(403);
+      }
+      expect((await lineupRef.get()).data()).toEqual(beforeLineup);
+      expect((await requestRef.get()).data()).toEqual(beforeRequest);
+      expect((await db.collection("players").where("competitionId","==",competitionId).get()).size).toBe(1);
+      expect((await db.collection("seasonPlayers").where("seasonId","==",seasonId).get()).empty).toBe(true);
+      expect((await db.collection("lineupAdminEdits").where("matchId","==",matchId).get()).empty).toBe(true);
+      expect((await db.collection("playerIdentityKeys").where("competitionId","==",competitionId).get()).empty).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    }
+  });
+});
+
+
+describe("Omonimi limitati alla competizione V2 FIX4", () => {
+  for (const action of ["register_lineup_guest", "approve_lineup_guest"]) {
+    it(`${action}: esclude profili esterni e rifiuta selezioni forzate`, async () => {
+      const firstName = `Nome${testId}`;
+      const lastName = "Verifica";
+      const name = `${lastName} ${firstName}`;
+      const foreignId = `foreign_${testId}`;
+      const localId = `local_${testId}`;
+      await tracked(`players/${foreignId}`).set({competitionId:`other_${testId}`, firstName, lastName});
+      await seedLineup([guest("g1", name, {firstName, lastName, role:"Difensore", birthYear:2002})]);
+      const payload = {...common(), action, guestId:"g1", expectedGuestName:name};
+      const before = (await lineupRef.get()).data();
+      const noLocal = await post(registryPost, {...payload, identityPreview:true});
+      expect(noLocal.status).toBe(200);
+      expect(noLocal.body.candidates).toEqual([]);
+      await tracked(`players/${localId}`).set({competitionId, firstName, lastName});
+      const local = await post(registryPost, {...payload, identityPreview:true});
+      expect(local.status).toBe(200);
+      expect(local.body.candidates).toEqual([expect.objectContaining({id:localId, selectable:true})]);
+      const forced = await post(registryPost, {...payload, identity:{kind:"existing", playerId:foreignId}});
+      expect(forced.status).toBe(409);
+      expect((await lineupRef.get()).data()).toEqual(before);
+      expect((await db.collection("seasonPlayers").where("seasonId","==",seasonId).get()).empty).toBe(true);
+      expect((await db.collection("lineupAdminEdits").where("matchId","==",matchId).get()).empty).toBe(true);
+      expect((await post(registryPost, {...payload, identity:{kind:"existing", playerId:localId}})).status).toBe(200);
+    });
+  }
 });

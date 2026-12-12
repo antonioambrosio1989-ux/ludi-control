@@ -17,6 +17,7 @@ const stringIds = (value: unknown): string[] =>
   Array.isArray(value) ? value.filter((id): id is string => typeof id === "string") : [];
 const sameSet = (a: string[], b: string[]) =>
   a.length === b.length && a.every((id) => b.includes(id));
+const IDENTITY_VERIFICATION_REQUIRED = "Verifica identità richiesta: aggiorna la pagina e usa il nuovo percorso di approvazione.";
 const errorResponse = (message: string, status: number) =>
   NextResponse.json({ error: message }, { status, headers: { "Cache-Control": "no-store" } });
 
@@ -109,6 +110,8 @@ export async function POST(request: NextRequest) {
           throw new Error("Giocatore cambiato da un altro amministratore: aggiorna la schermata.");
         const previousApproved = stringIds(oldSide.approvedGuestIds);
         if (previousApproved.includes(guestId)) return;
+        if (typeof original.firstName === "string" && original.firstName.trim() && typeof original.lastName === "string" && original.lastName.trim())
+          throw new Error(IDENTITY_VERIFICATION_REQUIRED);
         const nextApproved = [...previousApproved, guestId];
         const writes = lineupWrites(tx, new Map([[lineupRef.path, lineupSnap.data()], [requestRef.path, requestSnap.data()]]));
         const changedAt = FieldValue.serverTimestamp();
@@ -369,6 +372,8 @@ export async function POST(request: NextRequest) {
       return errorResponse("Unione o ripristino giocatori in corso: riprovare dopo la conclusione.", 409);
     if (error instanceof Error && error.message === PLAYER_MERGE_MISSING)
       return errorResponse("Profilo giocatore non disponibile: aggiorna la formazione.", 409);
+    if (error instanceof Error && error.message === IDENTITY_VERIFICATION_REQUIRED)
+      return errorResponse(IDENTITY_VERIFICATION_REQUIRED, 409);
     console.error("Admin lineup save error:", error);
     return errorResponse(error instanceof Error ? error.message : "Salvataggio non riuscito.", 400);
   }

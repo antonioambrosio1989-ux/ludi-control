@@ -37,6 +37,8 @@ import {
   FirebaseMatchLifecycleService,
 } from "@/src/services/match/FirebaseMatchLifecycleService";
 
+import { getCalendarMatchweek, hasCalendarOverride } from "@/src/services/calendar/CalendarPlacement";
+import { requiresProtectedCalendar, isRoutinePending } from "@/src/services/calendar/CalendarRoutineOperations";
 import type { Match } from "@/src/types/Match";
 import { auth } from "@/src/lib/firebase";
 import { MANUAL_BYE_TEAM_ID, manualByeDocumentId } from "@/src/services/calendar/LudiManualBye";
@@ -397,6 +399,7 @@ const seasonTeamOptions =
   currentSeasonId,
 );
 
+  const hasReorganizedCalendar = matches.some(requiresProtectedCalendar);
   const [publishedSnapshot, setPublishedSnapshot] = useState<{
     seasonId: string;
     reports: CloudMatchReport[];
@@ -461,7 +464,7 @@ const seasonTeamOptions =
     return Math.max(
       ...matches.map(
         (match) =>
-          match.matchweek,
+          getCalendarMatchweek(match),
       ),
     );
   }, [matches]);
@@ -645,7 +648,7 @@ const createPanelRef =
         new Set(
           matches.map(
             (match) =>
-              match.matchweek,
+              getCalendarMatchweek(match),
           ),
         ),
       ).sort(
@@ -670,7 +673,7 @@ const createPanelRef =
 
       return matches.filter(
         (match) =>
-          match.matchweek ===
+          getCalendarMatchweek(match) ===
           effectiveSelectedMatchweek,
       );
     }, [
@@ -728,6 +731,10 @@ const createPanelRef =
   async function handleDeleteMatch(
     match: Match,
   ) {
+    if (hasReorganizedCalendar) {
+      setActionError("Calendario riorganizzato: operazione ordinaria non abilitata. Usare il flusso di riorganizzazione protetto.");
+      return;
+    }
     if (
       deletingMatchId
     ) {
@@ -824,6 +831,10 @@ const createPanelRef =
   function openEditMatch(
     match: Match,
   ) {
+    if (hasReorganizedCalendar && !isRoutinePending(match)) {
+      setActionError("Partita non programmabile: cronologia sportiva protetta.");
+      return;
+    }
     setIsCreatingMatch(
   false,
 );
@@ -842,9 +853,7 @@ setEditStatus(
     );
 
     setEditMatchweek(
-      String(
-        match.matchweek,
-      ),
+      String(hasReorganizedCalendar ? getCalendarMatchweek(match) : match.matchweek),
     );
 
     setEditDate(
@@ -901,6 +910,10 @@ setEditStatus(
  */
 
 async function handleCreateMatch() {
+    if (hasReorganizedCalendar) {
+      setActionError("Calendario riorganizzato: operazione ordinaria non abilitata. Usare il flusso di riorganizzazione protetto.");
+      return;
+    }
   if (
     !currentSeasonId ||
     isSavingCreate
@@ -1142,7 +1155,16 @@ async function handleCreateMatch() {
       );
 
     try {
-      await FirebaseMatchRepository.update(
+      if (hasReorganizedCalendar) {
+        if (editingMatch.seasonId !== currentSeasonId || !isRoutinePending(editingMatch) || normalizedMatchweek !== getCalendarMatchweek(editingMatch) ||
+            editHomeTeamId !== String(editingMatch.homeTeamId) || editAwayTeamId !== String(editingMatch.awayTeamId) ||
+            (editStatus !== "scheduled" && editStatus !== "postponed")) {
+          throw new Error("Nel calendario riorganizzato puoi modificare solo il programma delle gare non disputate. Per gli accoppiamenti usa la riorganizzazione protetta.");
+        }
+        await FirebaseMatchRepository.updateCalendarSchedule(editingMatch, {
+          status: editStatus, date: editDate, time: editTime, venue: editVenue.trim() || "Centro Sportivo Ludi",
+        });
+      } else await FirebaseMatchRepository.update(
         {
           matchId:
             editingMatch.id,
@@ -1220,7 +1242,7 @@ async function handleCreateMatch() {
 
   const selectedWeekMatches =
     typeof effectiveSelectedMatchweek === "number"
-      ? matches.filter((match) => match.matchweek === effectiveSelectedMatchweek)
+      ? matches.filter((match) => getCalendarMatchweek(match) === effectiveSelectedMatchweek)
       : [];
 
   const isSelectedWeekPublished =
@@ -1239,7 +1261,11 @@ async function handleCreateMatch() {
     }
 
     const week = effectiveSelectedMatchweek;
-    if (!window.confirm(`Pubblicare la Matchweek ${week} sul sito pubblico?`)) {
+    const postponedWithoutSlot = hasReorganizedCalendar && selectedWeekMatches.some(match => !match.published &&
+      String(match.awayTeamId) !== "__ludi_bye__" && match.status === "postponed" && (!match.date || !match.time));
+    const confirmation = `Pubblicare la Matchweek ${week} sul sito pubblico?` +
+      (postponedWithoutSlot ? "\nLe gare rinviate senza data o orario verranno pubblicate come rinviate." : "");
+    if (!window.confirm(confirmation)) {
       return;
     }
 
@@ -1248,12 +1274,14 @@ async function handleCreateMatch() {
     setActionSuccess(null);
 
     try {
-      const count = await FirebaseMatchRepository.setMatchweekPublished({
-        seasonId: currentSeasonId,
-        matchweek: week,
-        published: true,
-      });
-      setActionSuccess(`Matchweek ${week} pubblicata: ${count} partite visibili sul sito.`);
+      const count = hasReorganizedCalendar
+        ? await FirebaseMatchRepository.publishReorganizedMatchweek(currentSeasonId, week, selectedWeekMatches)
+        : await FirebaseMatchRepository.setMatchweekPublished({
+            seasonId: currentSeasonId, matchweek: week, published: true,
+          });
+      setActionSuccess(hasReorganizedCalendar
+        ? `Matchweek ${week} pubblicata: ${count} nuove partite visibili; partite già pubblicate invariate.`
+        : `Matchweek ${week} pubblicata: ${count} partite visibili sul sito.`);
     } catch (currentError) {
       setActionError(
         currentError instanceof Error
@@ -1670,7 +1698,7 @@ async function handleCreateMatch() {
       Rinviata
     </option>
 
-    <option value="cancelled">
+    <option value="cancelled" disabled={hasReorganizedCalendar}>
       Annullata
     </option>
   </select>
@@ -1693,6 +1721,7 @@ async function handleCreateMatch() {
             </button>
           </div>
 
+          {hasReorganizedCalendar && <p className="mt-4 text-xs font-bold text-amber-800">Calendario riorganizzato: giornata sportiva {editingMatch.matchweek} preservata. Squadre e collocazione modificabili solo dalla riorganizzazione protetta.</p>}
           <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             <label className="block">
               <span className="mb-2 block text-xs font-black uppercase text-[#06142E]/50">
@@ -1705,6 +1734,7 @@ async function handleCreateMatch() {
                 value={
                   editMatchweek
                 }
+                disabled={hasReorganizedCalendar}
                 onChange={(
                   event,
                 ) => {
@@ -1760,6 +1790,7 @@ async function handleCreateMatch() {
                 }}
                 className="ludi-input"
               >
+                {editTime === "" && <option value="">Seleziona orario</option>}
                 {MATCH_TIMES.map(
                   (time) => (
                     <option
@@ -1812,11 +1843,7 @@ async function handleCreateMatch() {
                       .value,
                   );
                 }}
-                disabled={
-                  editingMatch
-                    ?.matchType ===
-                  "titlePlayoff"
-                }
+                disabled={hasReorganizedCalendar || editingMatch?.matchType === "titlePlayoff"}
                 className="ludi-input disabled:cursor-not-allowed disabled:opacity-50"
               >
                 <option value="">
@@ -1853,6 +1880,7 @@ async function handleCreateMatch() {
                 value={
                   editAwayTeamId
                 }
+                disabled={hasReorganizedCalendar || editingMatch?.matchType === "titlePlayoff"}
                 onChange={(
                   event,
                 ) => {
@@ -2104,8 +2132,9 @@ async function handleCreateMatch() {
                       <p className="text-xs font-black uppercase tracking-[0.12em] text-[#06142E]/40">
                         Matchweek{" "}
                         {
-                          match.matchweek
+                          getCalendarMatchweek(match)
                         }
+                        {hasCalendarOverride(match) && <span className="ml-2 normal-case tracking-normal">(sportiva: {match.matchweek})</span>}
                       </p>
 
                       <p className="mt-1 text-sm font-bold text-[#06142E]/55">
@@ -2174,7 +2203,7 @@ async function handleCreateMatch() {
                   </div>
 
                   <div className="mt-auto grid grid-cols-3 gap-2 pt-5">
-                    {String(match.awayTeamId) === "__ludi_bye__" ? (<div className="flex min-h-11 items-center justify-center rounded-[12px] bg-amber-50 text-xs font-black uppercase text-amber-800">RIPOSO</div>) : (<button type="button" onClick={() => { openEditMatch(match); }} className="min-h-11 rounded-[12px] border border-[#06142E]/10 text-xs font-black uppercase text-[#06142E]">Modifica</button>)}
+                    {String(match.awayTeamId) === "__ludi_bye__" ? (<div className="flex min-h-11 items-center justify-center rounded-[12px] bg-amber-50 text-xs font-black uppercase text-amber-800">RIPOSO</div>) : (<button type="button" onClick={() => { openEditMatch(match); }} disabled={hasReorganizedCalendar && !isRoutinePending(match)} className="min-h-11 rounded-[12px] border border-[#06142E]/10 text-xs font-black uppercase text-[#06142E] disabled:cursor-not-allowed disabled:opacity-40">Modifica</button>)}
 
                     {technicalBye || match.status ===
                     "cancelled" ? (
@@ -2198,7 +2227,7 @@ async function handleCreateMatch() {
                         );
                       }}
                       disabled={
-  deletingMatchId !==
+  hasReorganizedCalendar || deletingMatchId !==
     null ||
   (!isManualByeRecord(match) &&
     displayStatus !==

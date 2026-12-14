@@ -17,7 +17,9 @@ import {
   type Unsubscribe,
 } from "firebase/firestore";
 
-import { db } from "@/src/lib/firebase";
+import { auth, db } from "@/src/lib/firebase";
+import { requiresProtectedCalendar, routineWeekMatches, makeRoutineScheduleCommand, makeRoutinePublicationCommand,
+  type CalendarRoutineCommand, type RoutineScheduleInput } from "@/src/services/calendar/CalendarRoutineOperations";
 
 import { assertSeasonWritable } from "@/src/services/season/SeasonWriteGuard";
 
@@ -314,7 +316,34 @@ function buildTeamMatchweekKey({
   ].join("|");
 }
 
+/** New routine operations use the same authenticated server boundary as reorganization. */
+async function requestCalendarRoutine(command: CalendarRoutineCommand): Promise<number> {
+  const token = await auth.currentUser?.getIdToken();
+  if (!token) throw new Error("Accesso amministratore richiesto.");
+  const response = await fetch("/api/admin/calendar-reorganization/routine", {
+    method: "POST", cache: "no-store",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify(command),
+  });
+  const result = await response.json() as { status?: string; changedMatchIds?: string[]; issues?: string[] };
+  if (!response.ok || result.status !== "saved" || !Array.isArray(result.changedMatchIds) ||
+      !result.changedMatchIds.every(id => typeof id === "string")) {
+    throw new Error(Array.isArray(result.issues) ? result.issues.join(" ") : "Esito non verificabile: aggiornare il calendario.");
+  }
+  return result.changedMatchIds.length;
+}
+function assertOrdinaryCalendar(matches: readonly Match[]) {
+  if (matches.some(requiresProtectedCalendar)) throw new Error("Calendario riorganizzato: usare il flusso di calendario protetto.");
+}
+
 export const FirebaseMatchRepository = {
+  async updateCalendarSchedule(match: Match, input: RoutineScheduleInput): Promise<void> {
+    await requestCalendarRoutine(makeRoutineScheduleCommand(match, input));
+  },
+
+  async publishReorganizedMatchweek(seasonId: string, matchweek: number, reviewedMatches: readonly Match[]): Promise<number> {
+    return requestCalendarRoutine(makeRoutinePublicationCommand(seasonId, matchweek, reviewedMatches));
+  },
   subscribeBySeason(
     seasonId: string,
     onChange: (matches: Match[]) => void,
@@ -430,7 +459,9 @@ export const FirebaseMatchRepository = {
         seasonId,
       );
 
-    const matchweekMatches = matches.filter((match) => match.matchweek === matchweek && String(match.awayTeamId) !== "__ludi_bye__");
+    // A stale ordinary panel must not publish the sporting week of a reorganized calendar.
+    assertOrdinaryCalendar(matches);
+    const matchweekMatches = routineWeekMatches(matches, matchweek);
 
     if (
       matchweekMatches.length ===
@@ -554,6 +585,7 @@ const existingMatches =
     .getBySeason(
       input.seasonId,
     );
+assertOrdinaryCalendar(existingMatches);
 
 const currentKey =
   buildMatchKey({
@@ -766,6 +798,7 @@ if (
       await FirebaseMatchRepository.getBySeason(
         seasonId,
       );
+    assertOrdinaryCalendar(existingMatches);
 
     const existingKeys = new Set(
       existingMatches.map((match) =>
@@ -1109,6 +1142,7 @@ const seasonMatches =
     .getBySeason(
       existingMatch.seasonId,
     );
+assertOrdinaryCalendar(seasonMatches);
 
 const otherMatches =
   seasonMatches.filter(
@@ -1312,6 +1346,8 @@ if (
     await assertSeasonWritable(
       existingMatch.seasonId,
     );
+
+    assertOrdinaryCalendar(await FirebaseMatchRepository.getBySeason(existingMatch.seasonId));
 
     await deleteDoc(
       doc(

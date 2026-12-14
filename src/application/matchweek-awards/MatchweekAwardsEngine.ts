@@ -130,6 +130,39 @@ export type MatchweekAwardsResult = {
 };
 
 export class MatchweekAwardsEngine {
+  /** Editorial selection only: no suggested formation or winner. */
+  static manualTopFive({ players }: MatchweekAwardsInput) {
+    const all = buildRankedCandidates(players).sort((a, b) =>
+      b.averageVote - a.averageVote ||
+      a.playerName.localeCompare(b.playerName, "it") ||
+      a.playerId.localeCompare(b.playerId),
+    );
+    return {
+      all,
+      mvps: all.filter((candidate) => candidate.mvp > 0),
+      goalkeepers: all.filter((candidate) => candidate.role === "Portiere").slice(0, 5),
+      outfield: all.filter((candidate) => candidate.role !== "Portiere").slice(0, 10),
+    };
+  }
+
+  static isManualTopFiveComplete(
+    candidates: ReturnType<typeof MatchweekAwardsEngine.manualTopFive>,
+    goalkeeperId: string,
+    outfieldIds: string[],
+  ): boolean {
+    const available = new Map(
+      [...candidates.mvps, ...candidates.goalkeepers, ...candidates.outfield]
+        .map((candidate) => [candidate.playerId, candidate]),
+    );
+    return available.get(goalkeeperId)?.role === "Portiere" &&
+      outfieldIds.length === 4 &&
+      new Set([goalkeeperId, ...outfieldIds]).size === 5 &&
+      outfieldIds.every((id) => {
+        const role = available.get(id)?.role;
+        return role === "Difensore" || role === "Attaccante";
+      });
+  }
+
   static generate({
     players,
   }: MatchweekAwardsInput): MatchweekAwardsResult {

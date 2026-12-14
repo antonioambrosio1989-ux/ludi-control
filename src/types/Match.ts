@@ -17,6 +17,8 @@ export type Match = {
   matchType?: MatchType;
   matchweek: number;
   matchweekId: string;
+  /** Optional organizational placement; sporting matchweek remains unchanged. */
+  calendarMatchweek?: number;
 
   homeTeamId: string | number;
   awayTeamId: string | number;

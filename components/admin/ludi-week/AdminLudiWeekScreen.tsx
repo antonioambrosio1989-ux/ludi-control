@@ -291,136 +291,27 @@ export default function MatchweekAdmin() {
       seasonPlayers,
     ]);
 
-  /*
-   * ==========================================================
-   * SUGGERIMENTI
-   * ==========================================================
-   */
+  // The lists share a single identity selection, even when an MVP is also ranked by role.
+  const manualCandidates = useMemo(() => MatchweekAwardsEngine.manualTopFive({
+    players: matchweekData?.players ?? [],
+  }), [matchweekData?.players]);
+  const mvpCandidates = manualCandidates.all;
+  const outfieldCandidates = manualCandidates.all.filter((candidate) => candidate.role !== "Portiere");
+  const goalkeeperCandidates = manualCandidates.all.filter((candidate) => candidate.role === "Portiere");
 
-  const suggestions =
-    useMemo(() => {
-      return MatchweekAwardsEngine.generate({
-        players:
-          matchweekData
-            ?.players ??
-          [],
-      });
-    }, [
-      matchweekData
-        ?.players,
-    ]);
+  // Keep the historical metadata of already confirmed publications; new selections
+  // never create a suggested lineup or suggested MVP.
+  const [legacySuggestions, setLegacySuggestions] = useState<{
+    suggestedLineup: MatchweekAwardsLineup;
+    suggestedMvpPlayerId?: string;
+  }>({ suggestedLineup: { defenderPlayerIds: [], forwardPlayerIds: [], outfieldPlayerIds: [] } });
 
-  /*
-   * ==========================================================
-   * CANDIDATI MVP
-   *
-   * Mostriamo solo i 3 papabili migliori.
-   * La selezione editoriale deve coincidere con il post Instagram:
-   * è un supporto alla decisione editoriale per Instagram.
-   * ==========================================================
-   */
-
-  const mvpCandidates =
-    useMemo(() => {
-      const candidates: MatchweekAwardCandidate[] = [
-        ...suggestions
-          .rankingsByRole
-          .goalkeepers,
-
-        ...suggestions
-          .rankingsByRole
-          .defenders,
-
-        ...suggestions
-          .rankingsByRole
-          .forwards,
-      ];
-
-      return candidates
-        .sort(
-          (
-            first,
-            second,
-          ) =>
-            compareCandidates(
-              first,
-              second,
-            ),
-        );
-    }, [
-      suggestions,
-    ]);
-
-  /*
-   * ==========================================================
-   * TOP FIVE SUGGERITA
-   * ==========================================================
-   *
-   * 1 Portiere
-   * 2 Difensori
-   * 2 Attaccanti
-   *
-   * Alternative:
-   * - Portiere: fino a 2
-   * - Difensori: fino a 2
-   * - Attaccanti: fino a 2
-   * ==========================================================
-   */
-
-  const suggestedLineup =
-    useMemo<
-      MatchweekAwardsLineup
-    >(() => {
-      const suggestedTeam =
-        suggestions
-          .suggestedTeamOfTheWeek;
-
-      return {
-        goalkeeperPlayerId:
-          suggestedTeam
-            .goalkeeper
-            ?.playerId,
-
-        defenderPlayerIds:
-          suggestedTeam
-            .defenders
-            .map(
-              (
-                player,
-              ) =>
-                player.playerId,
-            ),
-
-        forwardPlayerIds:
-          suggestedTeam
-            .forwards
-            .map(
-              (
-                player,
-              ) =>
-                player.playerId,
-            ),
-      };
-    }, [
-      suggestions,
-    ]);
-
-
-  const outfieldCandidates =
-    useMemo(() => {
-      return [
-        ...suggestions.rankingsByRole.defenders,
-        ...suggestions.rankingsByRole.forwards,
-      ].sort(compareCandidates);
-    }, [suggestions]);
-
-  const confirmedTopFiveIsComplete =
-    Boolean(confirmedGoalkeeperPlayerId) &&
-    confirmedOutfieldPlayerIds.length === 4 &&
-    new Set([
-      confirmedGoalkeeperPlayerId,
-      ...confirmedOutfieldPlayerIds,
-    ]).size === 5;
+  const confirmedTopFiveIsComplete = topFiveConfirmed
+    ? Boolean(confirmedGoalkeeperPlayerId) && confirmedOutfieldPlayerIds.length === 4 &&
+      new Set([confirmedGoalkeeperPlayerId, ...confirmedOutfieldPlayerIds]).size === 5
+    : MatchweekAwardsEngine.isManualTopFiveComplete(
+      manualCandidates, confirmedGoalkeeperPlayerId, confirmedOutfieldPlayerIds,
+    );
 
   const confirmedTopFivePlayerIds = [
     confirmedGoalkeeperPlayerId,
@@ -474,16 +365,6 @@ export default function MatchweekAdmin() {
   }
 
   /*
-   * Conserviamo gli ultimi suggerimenti in un ref. Il caricamento da
-   * Firestore dipende SOLO dalla stagione e dalla giornata selezionata:
-   * i nuovi dati dei tabellini non devono cancellare le immagini caricate.
-   */
-  const suggestedLineupRef = useRef(suggestedLineup);
-  useEffect(() => {
-    suggestedLineupRef.current = suggestedLineup;
-  }, [suggestedLineup]);
-
-  /*
    * ==========================================================
    * STATO PUBBLICAZIONE
    * ==========================================================
@@ -518,6 +399,7 @@ export default function MatchweekAdmin() {
       setIsLoadingPublication(
         true,
       );
+      setLoadedSelectionKey("");
 
       setPublicationMessage(
         null,
@@ -542,7 +424,7 @@ export default function MatchweekAdmin() {
         setPublicationStatus(publication?.ludiWeekPublished ? "published" : null);
 
         setConfirmedMvpPlayerId(
-          publication?.confirmedMvpPlayerId ?? "",
+          publication?.topFiveConfirmed ? publication.confirmedMvpPlayerId ?? "" : "",
         );
 
         setTopFiveConfirmed(publication?.topFiveConfirmed === true);
@@ -552,28 +434,19 @@ export default function MatchweekAdmin() {
         setTopFiveImage(publication?.topFiveImageUrl ? { url: publication.topFiveImageUrl, key: publication.topFiveImageKey ?? "" } : null);
         setPlayerOfTheWeekImage(publication?.playerOfTheWeekImageUrl ? { url: publication.playerOfTheWeekImageUrl, key: publication.playerOfTheWeekImageKey ?? "" } : null);
 
-        setConfirmedGoalkeeperPlayerId(
-          publication?.confirmedLineup.goalkeeperPlayerId ??
-            suggestedLineupRef.current.goalkeeperPlayerId ??
-            "",
-        );
-
-        const savedOutfieldPlayerIds =
-          publication?.confirmedLineup.outfieldPlayerIds?.length
-            ? publication.confirmedLineup.outfieldPlayerIds
-            : [
-                ...(publication?.confirmedLineup.defenderPlayerIds ?? []),
-                ...(publication?.confirmedLineup.forwardPlayerIds ?? []),
-              ];
-
-        setConfirmedOutfieldPlayerIds(
-          savedOutfieldPlayerIds.length > 0
-            ? savedOutfieldPlayerIds.slice(0, 4)
-            : [
-                ...suggestedLineupRef.current.defenderPlayerIds,
-                ...suggestedLineupRef.current.forwardPlayerIds,
-              ].slice(0, 4),
-        );
+        const alreadyConfirmed = publication?.topFiveConfirmed === true;
+        setLegacySuggestions(alreadyConfirmed && publication ? {
+          suggestedLineup: publication.suggestedLineup,
+          suggestedMvpPlayerId: publication.suggestedMvpPlayerId,
+        } : { suggestedLineup: { defenderPlayerIds: [], forwardPlayerIds: [], outfieldPlayerIds: [] } });
+        setConfirmedGoalkeeperPlayerId(alreadyConfirmed ? publication?.confirmedLineup.goalkeeperPlayerId ?? "" : "");
+        const savedOutfieldPlayerIds = publication?.confirmedLineup.outfieldPlayerIds?.length
+          ? publication.confirmedLineup.outfieldPlayerIds
+          : [
+              ...(publication?.confirmedLineup.defenderPlayerIds ?? []),
+              ...(publication?.confirmedLineup.forwardPlayerIds ?? []),
+            ];
+        setConfirmedOutfieldPlayerIds(alreadyConfirmed ? savedOutfieldPlayerIds : []);
       } catch (
         error
       ) {
@@ -624,6 +497,7 @@ export default function MatchweekAdmin() {
       !currentSeasonId ||
       effectiveMatchweek === null ||
       !confirmedTopFiveIsComplete ||
+      isLoadingPublication || loadedSelectionKey !== selectionKey ||
       isSavingTopFive ||
       topFiveConfirmed
     ) {
@@ -631,7 +505,7 @@ export default function MatchweekAdmin() {
     }
 
     const allCandidates = [
-      ...suggestions.rankingsByRole.goalkeepers,
+      ...goalkeeperCandidates,
       ...outfieldCandidates,
     ];
 
@@ -663,9 +537,8 @@ export default function MatchweekAdmin() {
       await FirebaseMatchweekAwardsRepository.save({
         seasonId: currentSeasonId,
         matchweek: effectiveMatchweek,
-        suggestedMvpPlayerId:
-          suggestions.suggestedMvp?.playerId,
-        suggestedLineup,
+        suggestedMvpPlayerId: legacySuggestions.suggestedMvpPlayerId,
+        suggestedLineup: legacySuggestions.suggestedLineup,
         confirmedLineup: {
           goalkeeperPlayerId:
             confirmedGoalkeeperPlayerId,
@@ -699,6 +572,7 @@ export default function MatchweekAdmin() {
         status: "published",
       });
 
+      if (selectionKeyRef.current !== selectionKey) return;
       setTopFiveConfirmed(true);
       setPlayerOfTheWeekConfirmed(false);
       setConfirmedMvpPlayerId("");
@@ -721,6 +595,7 @@ export default function MatchweekAdmin() {
       !currentSeasonId ||
       effectiveMatchweek === null ||
       !topFiveConfirmed ||
+      isLoadingPublication || loadedSelectionKey !== selectionKey ||
       playerOfTheWeekConfirmed ||
       !confirmedMvpPlayerId ||
       isSavingPlayerOfTheWeek
@@ -740,7 +615,7 @@ export default function MatchweekAdmin() {
     }
 
     const allCandidates = [
-      ...suggestions.rankingsByRole.goalkeepers,
+      ...goalkeeperCandidates,
       ...outfieldCandidates,
     ];
 
@@ -779,12 +654,11 @@ export default function MatchweekAdmin() {
       await FirebaseMatchweekAwardsRepository.save({
         seasonId: currentSeasonId,
         matchweek: effectiveMatchweek,
-        suggestedMvpPlayerId:
-          suggestions.suggestedMvp?.playerId,
+        suggestedMvpPlayerId: legacySuggestions.suggestedMvpPlayerId,
         confirmedMvpPlayerId,
         confirmedMvpPlayer:
           candidateSnapshot(mvpCandidate),
-        suggestedLineup,
+        suggestedLineup: legacySuggestions.suggestedLineup,
         confirmedLineup: {
           goalkeeperPlayerId:
             confirmedGoalkeeperPlayerId,
@@ -818,6 +692,7 @@ export default function MatchweekAdmin() {
         status: "published",
       });
 
+      if (selectionKeyRef.current !== selectionKey) return;
       setPlayerOfTheWeekConfirmed(true);
       setPublicationMessage(
         "Player of the Week confermato definitivamente e reso pubblico. Ora puoi caricare le immagini.",
@@ -883,7 +758,7 @@ export default function MatchweekAdmin() {
     }
 
     const goalkeeperCandidate =
-      suggestions.rankingsByRole.goalkeepers.find(
+      goalkeeperCandidates.find(
         (candidate) =>
           candidate.playerId === confirmedGoalkeeperPlayerId,
       );
@@ -969,12 +844,11 @@ export default function MatchweekAdmin() {
       await FirebaseMatchweekAwardsRepository.save({
         seasonId: currentSeasonId,
         matchweek: effectiveMatchweek,
-        suggestedMvpPlayerId:
-          suggestions.suggestedMvp?.playerId,
+        suggestedMvpPlayerId: legacySuggestions.suggestedMvpPlayerId,
         confirmedMvpPlayerId,
         confirmedMvpPlayer:
           candidateSnapshot(mvpCandidate),
-        suggestedLineup,
+        suggestedLineup: legacySuggestions.suggestedLineup,
         confirmedLineup,
         confirmedTeamOfWeekPlayers,
         topFiveConfirmed: true,
@@ -1070,7 +944,7 @@ export default function MatchweekAdmin() {
           </h1>
 
           <p className="mt-1 max-w-2xl text-sm font-bold leading-6 text-[#06142E]/50">
-            Il sistema analizza i tabellini e propone i candidati migliori.
+            Il sistema raccoglie i dati dei tabellini; la scelta della Top Five è manuale.
           </p>
         </header>
 
@@ -1168,42 +1042,32 @@ export default function MatchweekAdmin() {
             <InstagramInfoCard />
 
             {/* =================================================
-                TOP FIVE SUGGERITA
+                TOP FIVE MANUALE
                 ================================================= */}
 
-            <SuggestedTopFiveCard
-              goalkeepers={
-                suggestions
-                  .rankingsByRole
-                  .goalkeepers
-              }
-              outfieldCandidates={
-                outfieldCandidates
-              }
-              selectedGoalkeeperPlayerId={
-                confirmedGoalkeeperPlayerId
-              }
-              selectedOutfieldPlayerIds={
-                confirmedOutfieldPlayerIds
-              }
-              suggestedOutfieldPlayerIds={[
-                ...suggestedLineup.defenderPlayerIds,
-                ...suggestedLineup.forwardPlayerIds,
-              ]}
-              onSelectGoalkeeper={(playerId) => { if (!topFiveConfirmed) setConfirmedGoalkeeperPlayerId(playerId); }}
+            <ManualTopFiveCard
+              candidates={manualCandidates}
+              selectedGoalkeeperPlayerId={confirmedGoalkeeperPlayerId}
+              selectedOutfieldPlayerIds={confirmedOutfieldPlayerIds}
               confirmed={topFiveConfirmed}
+              disabled={isLoadingPublication || loadedSelectionKey !== selectionKey}
               isSaving={isSavingTopFive}
+              isComplete={confirmedTopFiveIsComplete}
               onConfirm={() => { void confirmTopFive(); }}
-              onToggleOutfield={(playerId) => {
-                if (topFiveConfirmed) return;
+              onClear={() => {
+                if (topFiveConfirmed || isSavingTopFive || loadedSelectionKey !== selectionKey) return;
+                setConfirmedGoalkeeperPlayerId("");
+                setConfirmedOutfieldPlayerIds([]);
+              }}
+              onSelect={(candidate) => {
+                if (topFiveConfirmed || isSavingTopFive || loadedSelectionKey !== selectionKey) return;
+                if (candidate.role === "Portiere") {
+                  setConfirmedGoalkeeperPlayerId((current) => current === candidate.playerId ? "" : candidate.playerId);
+                  return;
+                }
                 setConfirmedOutfieldPlayerIds((current) => {
-                  if (current.includes(playerId)) {
-                    return current.filter((id) => id !== playerId);
-                  }
-                  if (current.length >= 4) {
-                    return current;
-                  }
-                  return [...current, playerId];
+                  if (current.includes(candidate.playerId)) return current.filter((id) => id !== candidate.playerId);
+                  return current.length < 4 ? [...current, candidate.playerId] : current;
                 });
               }}
             />
@@ -1215,7 +1079,7 @@ export default function MatchweekAdmin() {
 
             <SuggestedMvpCandidatesCard
               candidates={topFiveConfirmed ? mvpCandidates.filter((candidate) => confirmedTopFivePlayerIds.includes(candidate.playerId)) : []}
-              disabled={!topFiveConfirmed}
+              disabled={!topFiveConfirmed || loadedSelectionKey !== selectionKey}
               confirmed={
                 playerOfTheWeekConfirmed
               }
@@ -1543,7 +1407,7 @@ function SuggestedMvpCandidatesCard({
   return (
     <section className="rounded-[22px] bg-white p-5 shadow-[0_10px_24px_rgba(6,20,46,0.08)]">
       <p className="text-[10px] font-black uppercase tracking-[0.17em] text-[#0B5FFF]">
-        Suggerimento sistema
+        Scelta manuale
       </p>
 
       <h2 className="mt-1 text-xl font-black text-[#06142E]">
@@ -1577,7 +1441,7 @@ function SuggestedMvpCandidatesCard({
               {candidates.map((candidate) => <option key={candidate.playerId} value={candidate.playerId}>{candidate.playerName} · {candidate.teamName}</option>)}
             </select>
           </label>
-          {candidates.slice(0, 3).map((candidate, index) => {
+          {candidates.map((candidate, index) => {
             const selected =
               candidate.playerId === selectedPlayerId;
             return (
@@ -1646,109 +1510,85 @@ function SuggestedMvpCandidatesCard({
 
 /*
  * ============================================================
- * TOP FIVE SUGGERITA
+ * TOP FIVE MANUALE
  * ============================================================
  */
 
-function SuggestedTopFiveCard({
-  goalkeepers,
-  outfieldCandidates,
+function ManualTopFiveCard({
+  candidates,
   selectedGoalkeeperPlayerId,
   selectedOutfieldPlayerIds,
-  suggestedOutfieldPlayerIds,
-  onSelectGoalkeeper,
-  onToggleOutfield,
+  onSelect,
+  onClear,
   confirmed,
+  disabled,
   isSaving,
+  isComplete,
   onConfirm,
 }: {
-  goalkeepers: MatchweekAwardCandidate[];
-  outfieldCandidates: MatchweekAwardCandidate[];
+  candidates: ReturnType<typeof MatchweekAwardsEngine.manualTopFive>;
   selectedGoalkeeperPlayerId: string;
   selectedOutfieldPlayerIds: string[];
-  suggestedOutfieldPlayerIds: string[];
-  onSelectGoalkeeper: (playerId: string) => void;
-  onToggleOutfield: (playerId: string) => void;
+  onSelect: (candidate: MatchweekAwardCandidate) => void;
+  onClear: () => void;
   confirmed: boolean;
+  disabled: boolean;
   isSaving: boolean;
+  isComplete: boolean;
   onConfirm: () => void;
 }) {
+  const selectedIds = new Set([selectedGoalkeeperPlayerId, ...selectedOutfieldPlayerIds].filter(Boolean));
+  const groups = [
+    { title: "MVP della settimana", players: candidates.mvps },
+    { title: "Portieri", players: candidates.goalkeepers },
+    { title: "Giocatori di movimento", players: candidates.outfield },
+  ];
+  const rankedIds = new Set(groups.flatMap((group) => group.players.map((candidate) => candidate.playerId)));
+  const selectedOutsideLists = candidates.all.filter((candidate) => selectedIds.has(candidate.playerId) && !rankedIds.has(candidate.playerId));
+  const unavailableIds = [...selectedIds].filter((id) => !candidates.all.some((candidate) => candidate.playerId === id));
+  const locked = confirmed || disabled || isSaving;
   return (
     <section className="rounded-[22px] bg-white p-5 shadow-[0_10px_24px_rgba(6,20,46,0.08)]">
-      <p className="text-[10px] font-black uppercase tracking-[0.17em] text-[#0B5FFF]">
-        Team of the Week
-      </p>
-
-      <h2 className="mt-1 text-xl font-black text-[#06142E]">
-        Seleziona la Top Five
-      </h2>
-
+      <p className="text-[10px] font-black uppercase tracking-[0.17em] text-[#0B5FFF]">Team of the Week</p>
+      <h2 className="mt-1 text-xl font-black text-[#06142E]">Seleziona la Top Five</h2>
       <p className="mt-2 text-xs font-bold leading-5 text-[#06142E]/40">
-        Il sistema continua a suggerire una formazione 1-2-2, ma è solo un
-        consiglio. Il portiere deve essere un portiere; gli altri quattro posti
-        sono liberi tra difensori e attaccanti. Dopo la conferma la scelta è definitiva.
+        Scegli 1 portiere e 4 giocatori di movimento, in qualsiasi combinazione di difensori e attaccanti.
+        Nessuna preselezione automatica. Dopo la conferma la scelta è definitiva.
       </p>
-
-      <div className="mt-5 rounded-[16px] bg-[#F3F6FB] p-4">
-        <h3 className="text-sm font-black uppercase text-[#06142E]">
-          1 · Portiere obbligatorio
-        </h3>
-        <div className="mt-3 space-y-2">
-          {goalkeepers.map((candidate, index) => {
-            const selected =
-              candidate.playerId === selectedGoalkeeperPlayerId;
-            return (
-              <SelectionCandidateRow
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs font-black text-[#06142E]">
+        <span>Portieri {selectedGoalkeeperPlayerId ? 1 : 0}/1</span>
+        <span>Movimento {selectedOutfieldPlayerIds.length}/4</span>
+        {!confirmed && <button type="button" className="text-[#0B5FFF] disabled:opacity-35" onClick={onClear} disabled={locked || selectedIds.size === 0}>Azzera</button>}
+      </div>
+      {groups.map((group) => (
+        <div key={group.title} className="mt-4 rounded-[16px] bg-[#F3F6FB] p-4">
+          <h3 className="text-sm font-black uppercase text-[#06142E]">{group.title}</h3>
+          <div className="mt-3 space-y-2">
+            {group.players.length === 0 && <p className="text-xs font-bold text-[#06142E]/45">Nessun giocatore disponibile.</p>}
+            {group.players.map((candidate) => {
+              const selected = selectedIds.has(candidate.playerId);
+              return <SelectionCandidateRow
                 key={candidate.playerId}
                 candidate={candidate}
                 selected={selected}
-                suggested={index === 0}
-                disabled={confirmed}
-                onClick={() => onSelectGoalkeeper(candidate.playerId)}
-              />
-            );
-          })}
+                disabled={locked || (candidate.role !== "Portiere" && !selected && selectedOutfieldPlayerIds.length >= 4)}
+                onClick={() => onSelect(candidate)}
+              />;
+            })}
+          </div>
         </div>
-      </div>
-
-      <div className="mt-4 rounded-[16px] bg-[#F3F6FB] p-4">
-        <div className="flex items-center justify-between gap-3">
-          <h3 className="text-sm font-black uppercase text-[#06142E]">
-            4 · Giocatori di movimento
-          </h3>
-          <span className="rounded-full bg-white px-3 py-1 text-[9px] font-black text-[#06142E]">
-            {selectedOutfieldPlayerIds.length}/4
-          </span>
+      ))}
+      {(selectedOutsideLists.length > 0 || unavailableIds.length > 0) && (
+        <div className="mt-4 rounded-[16px] bg-[#F3F6FB] p-4">
+          <h3 className="text-xs font-black uppercase text-[#06142E]">Selezione salvata o fuori elenco</h3>
+          <div className="mt-3 space-y-2">
+            {selectedOutsideLists.map((candidate) => <SelectionCandidateRow key={candidate.playerId} candidate={candidate} selected disabled onClick={() => undefined} />)}
+            {unavailableIds.length > 0 && <p className="text-xs font-bold text-[#06142E]/60">{unavailableIds.length} giocatori selezionati non sono più disponibili nei dati correnti.</p>}
+            {!confirmed && <p className="text-xs font-bold text-[#06142E]/60">Azzera la selezione per scegliere nuovamente dai tre elenchi.</p>}
+          </div>
         </div>
-
-        <p className="mt-2 text-[10px] font-bold leading-4 text-[#06142E]/40">
-          Puoi scegliere qualsiasi combinazione di difensori e attaccanti.
-        </p>
-
-        <div className="mt-3 space-y-2">
-          {outfieldCandidates.map((candidate) => {
-            const selected =
-              selectedOutfieldPlayerIds.includes(candidate.playerId);
-            const suggested =
-              suggestedOutfieldPlayerIds.includes(candidate.playerId);
-            return (
-              <SelectionCandidateRow
-                key={candidate.playerId}
-                candidate={candidate}
-                selected={selected}
-                suggested={suggested}
-                disabled={
-                  confirmed ||
-                  (!selected &&
-                    selectedOutfieldPlayerIds.length >= 4)
-                }
-                onClick={() => onToggleOutfield(candidate.playerId)}
-              />
-            );
-          })}
-        </div>
-      </div>
-      <button type="button" onClick={onConfirm} disabled={confirmed || isSaving || !selectedGoalkeeperPlayerId || selectedOutfieldPlayerIds.length !== 4} className="mt-4 min-h-12 w-full rounded-[13px] bg-[#06142E] px-4 text-xs font-black uppercase text-white disabled:opacity-35">{confirmed ? "Top Five confermata" : isSaving ? "Salvataggio..." : "Conferma Top Five"}</button>
+      )}
+      <button type="button" onClick={onConfirm} disabled={locked || !isComplete} className="mt-4 min-h-12 w-full rounded-[13px] bg-[#06142E] px-4 text-xs font-black uppercase text-white disabled:opacity-35">{confirmed ? "Top Five confermata" : isSaving ? "Salvataggio..." : "Conferma Top Five"}</button>
     </section>
   );
 }
@@ -1756,13 +1596,11 @@ function SuggestedTopFiveCard({
 function SelectionCandidateRow({
   candidate,
   selected,
-  suggested,
   disabled = false,
   onClick,
 }: {
   candidate: MatchweekAwardCandidate;
   selected: boolean;
-  suggested: boolean;
   disabled?: boolean;
   onClick: () => void;
 }) {
@@ -1770,6 +1608,7 @@ function SelectionCandidateRow({
     <button
       type="button"
       disabled={disabled}
+      aria-pressed={selected}
       onClick={onClick}
       className={`w-full rounded-[12px] px-3 py-3 text-left transition disabled:cursor-not-allowed disabled:opacity-35 ${
         selected
@@ -1790,11 +1629,7 @@ function SelectionCandidateRow({
             }`}>
               {candidate.role}
             </span>
-            {suggested ? (
-              <span className="rounded-full bg-emerald-50 px-2 py-1 text-[8px] font-black uppercase text-emerald-700">
-                Suggerito
-              </span>
-            ) : null}
+
           </div>
           <p className={`mt-1 text-[10px] font-bold ${
             selected ? "text-white/50" : "text-[#06142E]/35"
@@ -1807,7 +1642,7 @@ function SelectionCandidateRow({
             ? "bg-white text-[#06142E]"
             : "bg-[#F3F6FB] text-[#06142E]/45"
         }`}>
-          {selected ? "Scelto" : `Voto ${formatVote(candidate.averageVote)}`}
+          {`Voto ${formatVote(candidate.averageVote)}`}
         </span>
       </div>
     </button>
@@ -1919,87 +1754,6 @@ function MessageCard({
         }
       </p>
     </section>
-  );
-}
-
-/*
- * ============================================================
- * ORDINAMENTO CANDIDATI
- * ============================================================
- */
-
-function compareCandidates(
-  first:
-    MatchweekAwardCandidate,
-
-  second:
-    MatchweekAwardCandidate,
-): number {
-  if (
-    second.mvp !==
-    first.mvp
-  ) {
-    return (
-      second.mvp -
-      first.mvp
-    );
-  }
-
-  if (
-    second.averageVote !==
-    first.averageVote
-  ) {
-    return (
-      second.averageVote -
-      first.averageVote
-    );
-  }
-
-  if (
-    second.matchImportance !==
-    first.matchImportance
-  ) {
-    return (
-      second.matchImportance -
-      first.matchImportance
-    );
-  }
-
-  const firstPerformance =
-    first.role ===
-    "Portiere"
-      ? first.cleanSheets
-      : first.goals;
-
-  const secondPerformance =
-    second.role ===
-    "Portiere"
-      ? second.cleanSheets
-      : second.goals;
-
-  if (
-    secondPerformance !==
-    firstPerformance
-  ) {
-    return (
-      secondPerformance -
-      firstPerformance
-    );
-  }
-
-  if (
-    second.assists !==
-    first.assists
-  ) {
-    return (
-      second.assists -
-      first.assists
-    );
-  }
-
-  return first.playerName.localeCompare(
-    second.playerName,
-    "it",
   );
 }
 

@@ -1,3 +1,4 @@
+import { parseCalendarMatchweek } from "@/src/services/calendar/CalendarPlacement";
 import type { Match, MatchStatus, MatchType } from "@/src/types/Match";
 
 export function mapMatch(
@@ -28,6 +29,9 @@ export function mapMatch(
       ? data.matchweek
       : 1;
 
+  const calendarMatchweek = matchType === "regularSeason"
+    ? parseCalendarMatchweek(data.calendarMatchweek) : undefined;
+
   return {
     id: documentId,
 
@@ -39,6 +43,7 @@ export function mapMatch(
     matchType,
 
     matchweek,
+    ...(calendarMatchweek === undefined ? {} : { calendarMatchweek }),
 
     matchweekId:
       typeof data.matchweekId === "string"

@@ -3,6 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import AppShell from "@/components/ui/AppShell";
+import CalendarReorganizationPreview, { type ReorganizationPreviewSnapshot } from "./CalendarReorganizationPreview";
+import { getCalendarMatchweek } from "@/src/services/calendar/CalendarPlacement";
+import { requiresProtectedCalendar } from "@/src/services/calendar/CalendarRoutineOperations";
 import { optimizeLudiSchedule, LUDI_BYE_TEAM_ID, type OptimizedCalendar } from "@/src/services/calendar/LudiScheduleOptimizer";
 import { getHistoricalByeHistory } from "@/src/services/calendar/LudiHistoricalByes";
 import type { MissingFixturePlan } from "@/src/services/calendar/LudiMissingFixtures";
@@ -25,6 +28,8 @@ import { useTeams } from "@/src/hooks/useTeams";
 import { FirebaseMatchRepository } from "@/src/services/match/FirebaseMatchRepository";
 
 import type { Match } from "@/src/types/Match";
+import type { Season } from "@/src/types/Season";
+import { FirebaseSeasonRepository } from "@/src/services/season/FirebaseSeasonRepository";
 
 type MatchImportPanelProps = {
   seasonId?: string;
@@ -36,6 +41,7 @@ type EditorMode =
   | "manual"
   | "generator"
   | "board"
+  | "reorganization"
   | null;
 
 type DraftMatch = {
@@ -741,6 +747,12 @@ export default function MatchImportPanel({
     >([]);
 
   const [missingFixturePlan, setMissingFixturePlan] = useState<MissingFixturePlan | null>(null);
+  const [reorganization, setReorganization] = useState<{ key: string; scope: string; snapshot: ReorganizationPreviewSnapshot } | null>(null);
+  const [reorganizationLoading, setReorganizationLoading] = useState(false);
+  const reorganizationRequest = useRef(0);
+  const reorganizationScope = JSON.stringify([targetSeasonId,
+    targetSeasonTeams.map(t => String(t.id)).sort(), [...historicallyWithdrawnTeamIds].sort()]);
+
 
   const generationHistory = useRef<{
     key: string;
@@ -820,6 +832,9 @@ export default function MatchImportPanel({
     );
 
   function invalidateGeneratedPreview() {
+    reorganizationRequest.current += 1;
+    setReorganization(null);
+    setReorganizationLoading(false);
     generationRequest.current += 1;
     generationHistory.current = null;
     setIsGenerating(false);
@@ -870,7 +885,7 @@ export default function MatchImportPanel({
       Math.max(
         ...matches.map(
           (match) =>
-            match.matchweek,
+            getCalendarMatchweek(match),
         ),
       ) + 1
     );
@@ -1229,6 +1244,41 @@ export default function MatchImportPanel({
     invalidateGeneratedPreview();
   }
 
+  function makeReorganizationInput(matches: Match[], target: number, season: Season | undefined) {
+    if (!season || season.status === "completed" || season.regularSeasonClosed) throw new Error("Stagione non modificabile o regular season chiusa.");
+    return {
+      teamIds: targetSeasonTeams.map(t => String(t.id)),
+      withdrawnTeamIds: historicallyWithdrawnTeamIds,
+      matches: [...matches, ...getKnownLegacyByeMatches(matches)],
+      targetMatchweek: target,
+      format: season.format,
+      firstReturnMatchweek: season.firstReturnMatchweek,
+    };
+  }
+
+  async function openReorganization() {
+    if (!targetSeasonId || targetSeasonTeams.length < 2 || reorganizationLoading) return;
+    const request = ++reorganizationRequest.current;
+    setReorganizationLoading(true);
+    resetMessages();
+    try {
+      const [existing, season] = await Promise.all([
+        FirebaseMatchRepository.getBySeason(targetSeasonId),
+        FirebaseSeasonRepository.getById(targetSeasonId),
+      ]);
+      if (request !== reorganizationRequest.current) return;
+      const latest = Math.max(0, ...existing.filter(m => !m.matchType || m.matchType === "regularSeason").map(getCalendarMatchweek));
+      const input = makeReorganizationInput(existing, latest + 1, season);
+      invalidateGeneratedPreview();
+      setReorganization({ key: `manual-${request}`, scope: reorganizationScope, snapshot: { input, mode: "manual" } });
+      setEditorMode("reorganization");
+    } catch (error) {
+      if (request === reorganizationRequest.current) setImportError(error instanceof Error ? error.message : "Impossibile leggere il calendario.");
+    } finally {
+      if (request === reorganizationRequest.current) setReorganizationLoading(false);
+    }
+  }
+
   async function handleGenerate(regenerate = false) {
     if (!targetSeasonId || isGenerating || isSavingMatchweek) return;
     const normalizedMatchweek = Number(matchweek);
@@ -1246,6 +1296,7 @@ export default function MatchImportPanel({
     }
 
     const request = ++generationRequest.current;
+    setReorganization(null);
     resetMessages();
     setIsGenerating(true);
     setGeneratedScope(generationScope);
@@ -1257,7 +1308,17 @@ export default function MatchImportPanel({
     try {
       const existingMatches = await FirebaseMatchRepository.getBySeason(targetSeasonId);
       if (request !== generationRequest.current) return;
-      if (existingMatches.some(match => match.matchweek === normalizedMatchweek && match.status !== "cancelled")) {
+      if (existingMatches.some(requiresProtectedCalendar)) {
+        generationHistory.current = null;
+        setGeneratorMessage(null);
+        const season = await FirebaseSeasonRepository.getById(targetSeasonId);
+        if (request !== generationRequest.current) return;
+        const input = makeReorganizationInput(existingMatches, normalizedMatchweek, season);
+        setReorganization({ key: `reorganized-${request}`, scope: reorganizationScope, snapshot: { input, mode: "assisted" } });
+        setEditorMode("reorganization");
+        return;
+      }
+      if (existingMatches.some(match => getCalendarMatchweek(match) === normalizedMatchweek && match.status !== "cancelled")) {
         generationHistory.current = null;
         setGeneratorMessage(null);
         setImportError(`La Matchweek ${normalizedMatchweek} esiste già. Scegli una nuova giornata.`);
@@ -1298,6 +1359,10 @@ export default function MatchImportPanel({
           setGeneratorMessage((generated.searchTruncated
             ? "Nessuna giornata completa trovata entro il limite di ricerca."
             : "Impossibile comporre una Matchweek completa: non esiste un abbinamento valido per tutte le squadre con gli incroci e i riposi consentiti.") + searchLimitNotice);
+          const season = await FirebaseSeasonRepository.getById(targetSeasonId);
+          if (request !== generationRequest.current) return;
+          const input = makeReorganizationInput(existingMatches, normalizedMatchweek, season);
+          setReorganization({ key: `assisted-${request}`, scope: reorganizationScope, snapshot: { input, mode: "assisted" } });
         }
         return;
       }
@@ -1358,6 +1423,9 @@ export default function MatchImportPanel({
           targetSeasonId,
         );
 
+      if (existingMatches.some(requiresProtectedCalendar)) {
+        throw new Error("Calendario riorganizzato: salvataggio ordinario non abilitato. Usare il flusso protetto.");
+      }
       const errors =
         validateMatchweekDraft({
           matches:
@@ -1448,7 +1516,7 @@ export default function MatchImportPanel({
     seasonTeamsLoading ||
     (!seasonId &&
       competitionLoading) ||
-    isSavingMatchweek || isGenerating;
+    isSavingMatchweek || isGenerating || reorganizationLoading;
 
   const messages = (
     <>
@@ -1544,6 +1612,11 @@ export default function MatchImportPanel({
             Genera giornata automaticamente
           </button>
 
+          <button type="button" onClick={() => { void openReorganization(); }}
+            disabled={isLoading || !targetSeasonId || targetSeasonTeams.length < 2}
+            className="min-h-14 w-full rounded-[13px] border border-[#06142E]/15 bg-white px-5 py-3 text-sm font-black uppercase text-[#06142E] disabled:opacity-40 sm:col-span-2">
+            {reorganizationLoading ? "Caricamento calendario..." : "Riorganizza Matchweek (anteprima)"}
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -1701,6 +1774,18 @@ export default function MatchImportPanel({
         )}
 
 
+        {(editorMode === "reorganization" || editorMode === "generator") && reorganization?.scope === reorganizationScope && (
+          <CalendarReorganizationPreview
+            key={reorganization.key}
+            snapshot={reorganization.snapshot}
+            seasonId={targetSeasonId}
+            teamNameById={teamNameById}
+            onClose={() => {
+              setReorganization(null);
+              if (editorMode === "reorganization") closeEditor();
+            }}
+          />
+        )}
         {messages}
         {calendarOfficialWithdrawals?.seasonId === targetSeasonId && calendarOfficialWithdrawals.error && (
           <p role="alert" className="mt-4 rounded-lg bg-red-50 p-4 text-sm font-bold text-red-700">

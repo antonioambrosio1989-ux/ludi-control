@@ -1,6 +1,8 @@
 export type GalleryMatch = {
   id: string;
   phase: "regular" | "final";
+  publicMatchSlug?: string;
+  publicCompetitionSlug?: string;
   date: string;
   time: string;
   homeTeamId: string;
@@ -12,6 +14,7 @@ export type GalleryMatch = {
 };
 export type GalleryAlbum = GalleryMatch & {
   albumId: string;
+  href?: string;
   competitionId: string;
   seasonId: string;
   status: "draft" | "published" | "publishing" | "withdrawing" | "deleting";

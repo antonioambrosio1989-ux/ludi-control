@@ -1,4 +1,5 @@
 import "server-only";
+import { buildGalleryMatchSlug, galleryLinksForSeason, galleryRouteCompetition } from "@/src/lib/gallery/publicLinks";
 import { NextRequest } from "next/server";
 import { FieldValue, type DocumentData } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
@@ -12,13 +13,15 @@ async function allowedSeason(seasonId: string, competitionId: string) {
   const season = await adminDb.collection("seasons").doc(seasonId).get();
   return season.exists && season.get("competitionId") === competitionId && season.get("status") === "active";
 }
-async function resolveMatch(id: string, phase: GalleryMatch["phase"], data: DocumentData): Promise<GalleryMatch | null> {
+async function resolveMatch(id: string, phase: GalleryMatch["phase"], data: DocumentData, competitionId: string): Promise<GalleryMatch | null> {
   const homeTeamId = String(data.homeTeamId ?? "");
   const awayTeamId = String(data.awayTeamId ?? "");
   if (!valid(homeTeamId) || !valid(awayTeamId) || homeTeamId === awayTeamId) return null;
   const [home, away] = await adminDb.getAll(adminDb.collection("teams").doc(homeTeamId), adminDb.collection("teams").doc(awayTeamId));
   if (!home.exists || !away.exists) return null;
-  return { id, phase, date: String(data.date ?? ""), time: String(data.time ?? ""), homeTeamId, awayTeamId,
+  const publicMatchSlug=buildGalleryMatchSlug({shortName:home.get("shortName"),name:home.get("name")},{shortName:away.get("shortName"),name:away.get("name")});
+  const publicCompetitionSlug=galleryRouteCompetition(phase,competitionId,data.competition);
+  return { ...(publicMatchSlug&&publicCompetitionSlug?{publicMatchSlug,publicCompetitionSlug}:{}), id, phase, date: String(data.date ?? ""), time: String(data.time ?? ""), homeTeamId, awayTeamId,
     homeName: String(home.get("name") ?? homeTeamId), awayName: String(away.get("name") ?? awayTeamId),
     homeLogo: String(home.get("logoUrl") ?? ""), awayLogo: String(away.get("logoUrl") ?? "") };
 }
@@ -37,17 +40,19 @@ export async function GET(request: NextRequest) {
     const candidates = [...regular.docs.map(doc=>({doc,phase:"regular" as const})), ...final.docs.map(doc=>({doc,phase:"final" as const}))].filter(({doc})=>doc.get("published") === true && !["cancelled","walkover"].includes(String(doc.get("status"))));
     const matches: GalleryMatch[] = [];
     for (let i=0;i<candidates.length;i+=20) {
-      const batch = await Promise.all(candidates.slice(i,i+20).map(({doc,phase})=>resolveMatch(doc.id,phase,doc.data())));
+      const batch = await Promise.all(candidates.slice(i,i+20).map(({doc,phase})=>resolveMatch(doc.id,phase,doc.data(),competitionId)));
       matches.push(...batch.filter((m): m is GalleryMatch => m !== null));
     }
     matches.sort((a,b)=>`${b.date} ${b.time}`.localeCompare(`${a.date} ${a.time}`));
+    const currentSeason=await adminDb.collection("seasons").doc(seasonId).get();
+    const links = currentSeason.get("isCurrent")===true ? await galleryLinksForSeason(albums.docs,seasonId,competitionId) : new Map<string,string>();
     return reply({matches, albums: albums.docs.filter(d=>d.get("competitionId")===competitionId).map(d=>{
       const prefix=d.get("publicPrefix"), cover=d.get("coverPhotoId"), base=process.env.R2_PUBLIC_BASE_URL;
       let publicCoverUrl: string | null = null;
       if (d.get("status")==="published" && typeof prefix==="string" && prefix.startsWith(`gallery/published/${d.id}/`) && typeof cover==="string" && /^[a-f0-9]{64}$/.test(cover) && base) {
         try { const url=new URL(base); if(url.protocol==="https:") publicCoverUrl=`${url.origin}/${prefix}${cover}/preview.webp`; } catch { /* Invalid public URL; keep the album manageable. */ }
       }
-      return {...d.data(),albumId:d.id,publicCoverUrl};
+      return {...d.data(),albumId:d.id,publicCoverUrl,href:links.get(d.id)};
     })});
   } catch (error) { console.error("Gallery list",error); return reply({error:"Impossibile caricare la Fotogallery."},500); }
 }
@@ -60,14 +65,14 @@ export async function POST(request: NextRequest) {
     if (!await allowedSeason(seasonId,competitionId)) return reply({error:"Stagione attiva non valida."},409);
     const match = await adminDb.collection(phase==="regular"?"matches":"finalStageMatches").doc(matchId).get();
     if (!match.exists || match.get("seasonId")!==seasonId || match.get("published")!==true || ["cancelled","walkover"].includes(String(match.get("status")))) return reply({error:"Partita non disponibile."},404);
-    const metadata = await resolveMatch(match.id,phase,match.data()!);
+    const metadata = await resolveMatch(match.id,phase,match.data()!,competitionId);
     if (!metadata) return reply({error:"Squadre non disponibili."},409);
     const albumId = galleryAlbumId(seasonId,phase,matchId);
     const ref = adminDb.collection("galleryAlbums").doc(albumId);
     await adminDb.runTransaction(async tx=>{
       const [existing, season, currentMatch, retired] = await Promise.all([tx.get(ref),tx.get(adminDb.collection("seasons").doc(seasonId)),tx.get(match.ref),tx.get(adminDb.collection("galleryMaintenanceTombstones").doc(albumId))]);
       if (retired.exists) throw new Error("Album scaduto definitivamente");
-      if (season.get("status")!=="active" || season.get("competitionId")!==competitionId || currentMatch.get("seasonId")!==seasonId || currentMatch.get("published")!==true || ["cancelled","walkover"].includes(String(currentMatch.get("status"))) || String(currentMatch.get("homeTeamId"))!==metadata.homeTeamId || String(currentMatch.get("awayTeamId"))!==metadata.awayTeamId) throw new Error("Contesto cambiato");
+      if (season.get("status")!=="active" || season.get("competitionId")!==competitionId || currentMatch.get("seasonId")!==seasonId || currentMatch.get("published")!==true || ["cancelled","walkover"].includes(String(currentMatch.get("status"))) || String(currentMatch.get("homeTeamId"))!==metadata.homeTeamId || String(currentMatch.get("awayTeamId"))!==metadata.awayTeamId || (phase==="final" && currentMatch.get("competition")!==match.get("competition"))) throw new Error("Contesto cambiato");
       if (!existing.exists) tx.create(ref,{...metadata, matchId, competitionId,seasonId,status:"draft",photoCount:0,coverPhotoId:null,createdAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
     });
     return reply({albumId});

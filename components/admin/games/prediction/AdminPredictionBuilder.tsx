@@ -1,5 +1,6 @@
 "use client";
 
+import { gameWeekLabel } from "@/src/services/games/WeeklyGameSession";
 import { useCallback, useEffect, useState } from "react";
 import { Save, Target, Eye, Send } from "lucide-react";
 import { useAuth } from "@/src/hooks/useAuth";
@@ -95,7 +96,7 @@ export default function AdminPredictionBuilder({ gameId }: { gameId: string }) {
 
   async function publish() {
     if (!preview || working || preview.isClosed || preview.alreadyPublished || preview.matches.length === 0) return;
-    if (!window.confirm(`Pubblicare la schedina della Matchweek ${preview.matchweek} con ${preview.matches.length} incontri?`)) return;
+    if (!window.confirm(`Pubblicare la schedina della settimana ${gameWeekLabel(preview.matchweek)} con ${preview.matches.length} incontri?`)) return;
     setWorking(true); setError(null); setMessage(null);
     try {
       await request("", { method: "POST", body: JSON.stringify({
@@ -103,7 +104,7 @@ export default function AdminPredictionBuilder({ gameId }: { gameId: string }) {
       }) });
       setActiveWeek(preview.matchweek);
       setPreview({ ...preview, alreadyPublished: true });
-      setMessage(`Matchweek ${preview.matchweek} pubblicata. La schedina è ora quella attiva per gli utenti.`);
+      setMessage(`settimana ${gameWeekLabel(preview.matchweek)} pubblicata. La schedina è ora quella attiva per gli utenti.`);
     } catch (e) { setError(e instanceof Error ? e.message : "Pubblicazione non riuscita."); }
     finally { setWorking(false); }
   }
@@ -118,12 +119,12 @@ export default function AdminPredictionBuilder({ gameId }: { gameId: string }) {
         </div>
       </div>
       <p className="mt-3 text-xs font-bold text-[#06142E]/55">
-        Scegli la competizione, seleziona una Matchweek e controlla tutte le partite settimanali dei campionati attivi prima di pubblicarle.
+        Scegli la competizione, seleziona la settimana corrente e controlla tutte le partite settimanali dei campionati attivi prima di pubblicarle.
         La schedina si chiude all&apos;inizio della prima gara.
       </p>
       {activeWeek !== null && (
         <p className="mt-3 rounded-xl bg-blue-50 p-3 text-xs font-black text-blue-800">
-          Schedina attiva: Matchweek {activeWeek}
+          Schedina attiva: {gameWeekLabel(activeWeek)}
         </p>
       )}
       <label className="mt-4 block text-xs font-black">Competizione sorgente</label>
@@ -143,9 +144,9 @@ export default function AdminPredictionBuilder({ gameId }: { gameId: string }) {
           <label className="mt-5 block text-xs font-black">Giornata da pubblicare</label>
           <select value={matchweek} onChange={(event) => { setMatchweek(event.target.value); setPreview(null); }}
             className="mt-2 min-h-12 w-full rounded-[13px] bg-white px-4 text-sm font-bold">
-            <option value="">Seleziona Matchweek...</option>
+            <option value="">Seleziona settimana...</option>
             {matchweeks.map((week) =>
-              <option key={week} value={String(week)}>Matchweek {week}</option>)}
+              <option key={week} value={String(week)}>{gameWeekLabel(week)}</option>)}
           </select>
           <button type="button" onClick={() => void loadPreview()} disabled={!matchweek || working}
             className="mt-3 flex min-h-12 w-full items-center justify-center gap-2 rounded-[13px] bg-white text-xs font-black uppercase disabled:opacity-40">
@@ -156,7 +157,7 @@ export default function AdminPredictionBuilder({ gameId }: { gameId: string }) {
       {preview && (
         <div className="mt-5 space-y-3">
           <div className="rounded-xl bg-white p-4">
-            <h3 className="font-black uppercase">Matchweek {preview.matchweek} · {preview.matches.length} partite</h3>
+            <h3 className="font-black uppercase">{gameWeekLabel(preview.matchweek)} · {preview.matches.length} partite</h3>
             <p className="mt-1 text-xs text-[#06142E]/55">Chiusura: {preview.closesAt}</p>
             {preview.isClosed && <p className="mt-2 text-xs font-black text-red-600">La prima gara è già iniziata.</p>}
             {preview.alreadyPublished && <p className="mt-2 text-xs font-black text-emerald-700">Schedina già pubblicata.</p>}

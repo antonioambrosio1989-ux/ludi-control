@@ -19,6 +19,8 @@ import { selectAllWeeklyFixtures } from "@/src/services/games/prediction/Predict
 import { isPerfectPredictionTicket } from "@/src/services/games/prediction/PredictionPerfectTicket";
 import { buildPerfectTicketNotification, perfectTicketNotificationId } from "@/src/services/games/prediction/PredictionWinnerNotification";
 
+import { gameWeekNumber, gameWeekDate, gameRoundKey, isCurrentGameWeek, romeGameDate, belongsToGameWindow, weeklyGameWindow } from "@/src/services/games/WeeklyGameSession";
+
 const CONFIGS = "gamesPredictionConfigs";
 const SUBMISSIONS = "gamesPredictionSubmissions";
 const ROUNDS = "gamesPredictionRounds";
@@ -67,99 +69,21 @@ export async function syncPerfectPredictionWinnerNotifications(
           .where("gameId", "==", filter.gameId)
       : adminDb.collection(SUBMISSIONS);
 
-  const [submissionsSnapshot, reportsSnapshot, roundsSnapshot] =
+  const [submissionsSnapshot, reportsSnapshot, roundsSnapshot, matchesSnapshot] =
     await Promise.all([
       submissionsReference.get(),
       adminDb.collection("matchReports").get(),
       adminDb.collection(ROUNDS).get(),
+      adminDb.collection("matches").get(),
     ]);
   const publishedMatchIds = new Map(roundsSnapshot.docs
     .filter((document) => document.data().status === "published")
     .map((document) => [document.id, normalizeStringArray(document.data().selectedMatchIds)]));
 
-  const resultByMatchId =
-    new Map<string, PredictionResolvedResult>();
-
-  for (const reportDocument of reportsSnapshot.docs) {
-    const wrapper =
-      asRecord(
-        reportDocument.data(),
-      );
-
-    if (
-      wrapper.status !==
-      "published"
-    ) {
-      continue;
-    }
-
-    const reportData =
-      predictionReportData(
-        wrapper,
-      );
-
-    const status =
-      predictionResultStatus(
-        reportData.status,
-      );
-
-    if (!status) {
-      continue;
-    }
-
-    const matchId =
-      String(
-        wrapper.matchId ??
-          reportData.matchId ??
-          reportDocument.id,
-      ).trim();
-
-    if (!matchId) {
-      continue;
-    }
-
-    if (
-      status ===
-      "postponed"
-    ) {
-      resultByMatchId.set(
-        matchId,
-        {
-          matchId,
-          status,
-        },
-      );
-
-      continue;
-    }
-
-    const homeScore =
-      finiteNumber(
-        reportData.homeScore,
-      );
-
-    const awayScore =
-      finiteNumber(
-        reportData.awayScore,
-      );
-
-    if (
-      homeScore === null ||
-      awayScore === null
-    ) {
-      continue;
-    }
-
-    resultByMatchId.set(
-      matchId,
-      {
-        matchId,
-        status,
-        homeScore,
-        awayScore,
-      },
-    );
-  }
+  const allMatchesById = new Map(matchesSnapshot.docs.map(d => [d.id, normalizeRawMatch(d)]));
+  const rawReportsById = new Map(reportsSnapshot.docs
+    .filter(d => d.data().status === "published")
+    .map(d => [String(d.data().matchId ?? predictionReportData(d.data()).matchId ?? d.id), d.data()]));
 
   const perfectCandidates:
     PerfectTicketCandidate[] = [];
@@ -288,7 +212,7 @@ export async function syncPerfectPredictionWinnerNotifications(
       continue;
     }
 
-    const requiredMatchIds = publishedMatchIds.get(`${gameId}_${seasonId}_mw${matchweek}`);
+    const requiredMatchIds = publishedMatchIds.get(`${gameId}_${seasonId}_${gameRoundKey(matchweek)}`);
     if (!requiredMatchIds?.length ||
       requiredMatchIds.length !== selectedMatchIds.length ||
       requiredMatchIds.some((matchId) => !selectedMatchIds.includes(matchId))) {
@@ -302,11 +226,8 @@ export async function syncPerfectPredictionWinnerNotifications(
       true;
 
     for (const matchId of selectedMatchIds) {
-      const result =
-        resultByMatchId.get(
-          matchId,
-        );
-
+      const report = scopePredictionReport(matchweek, allMatchesById.get(matchId), rawReportsById.get(matchId));
+      const result = resolveScopedPredictionResult(matchId, report);
       if (!result) {
         complete =
           false;
@@ -590,10 +511,16 @@ async function loadPredictionAdminContext(competitionId: string) {
 
 export async function getPredictionAdminMatchweeks(competitionId: string) {
   const context = await loadPredictionAdminContext(competitionId);
-  const matchweeks = [...new Set(context.allMatches
-    .filter((match) => match.seasonId === context.season.id && match.matchweek > 0)
-    .map((match) => match.matchweek))].sort((a, b) => a - b);
-  return matchweeks;
+  const referenceDate = romeGameDate();
+  const matchweek = gameWeekNumber(referenceDate);
+  if (matchweek === null || !isCurrentGameWeek(matchweek)) return [];
+  const matches = selectAllWeeklyFixtures({
+    matches: context.allMatches,
+    activeSeasonIds: [...context.activeCompetitionBySeason.keys()],
+    anchorMatches: [],
+    referenceDate,
+  });
+  return matches.length ? [matchweek] : [];
 }
 
 async function buildPredictionAdminPreview(
@@ -603,13 +530,9 @@ async function buildPredictionAdminPreview(
 ): Promise<PredictionAdminPreview & { matchIds: string[]; competitionMatchIds: Record<string, string[]> }> {
   if (!Number.isInteger(matchweek) || matchweek <= 0) throw new Error("INVALID_MATCHWEEK");
   const context = await loadPredictionAdminContext(competitionId);
-  const anchorMatches = context.allMatches.filter(
-    (match) => match.seasonId === context.season.id && match.matchweek === matchweek &&
-      match.status !== "cancelled" && match.homeTeamId !== "__ludi_bye__" && match.awayTeamId !== "__ludi_bye__",
-  ).sort(compareMatchKickoff);
-  if (!anchorMatches.length) throw new Error("NO_MATCHWEEK_AVAILABLE");
-
-  const roundRef = adminDb.collection(ROUNDS).doc(`${gameId}_${context.season.id}_mw${matchweek}`);
+  const referenceDate = gameWeekDate(matchweek);
+  if (!referenceDate || !isCurrentGameWeek(matchweek)) throw new Error("INVALID_MATCHWEEK");
+  const roundRef = adminDb.collection(ROUNDS).doc(`${gameId}_${context.season.id}_${gameRoundKey(matchweek)}`);
   const round = await roundRef.get();
   const alreadyPublished = round.exists && round.data()?.status === "published";
   // Una schedina pubblicata è immutabile: preserviamo i suoi ID, anche per i vecchi turni da 10.
@@ -617,7 +540,8 @@ async function buildPredictionAdminPreview(
   const weekly = selectAllWeeklyFixtures({
     matches: context.allMatches,
     activeSeasonIds: [...context.activeCompetitionBySeason.keys()],
-    anchorMatches,
+    anchorMatches: [],
+    referenceDate,
   });
   const byId = new Map(context.allMatches.map((match) => [match.id, match]));
   const selected = alreadyPublished
@@ -631,7 +555,9 @@ async function buildPredictionAdminPreview(
     const matchCompetitionId = context.activeCompetitionBySeason.get(match.seasonId) ?? competitionId;
     (competitionMatchIds[matchCompetitionId] ??= []).push(match.id);
   }
-  const closesAt = selected.map(matchDateTimeKey).sort()[0];
+  const computedCutoff = selected.map(matchDateTimeKey).sort()[0];
+  const storedCutoff = alreadyPublished ? String(round.data()?.closesAt ?? "") : "";
+  const closesAt = storedCutoff && storedCutoff < computedCutoff ? storedCutoff : computedCutoff;
   return {
     seasonId: context.season.id, matchweek,
     matches: selected.map((match) => ({
@@ -674,7 +600,7 @@ export async function publishPredictionRound(input: {
   const preview = await buildPredictionAdminPreview(input.gameId, input.competitionId, input.matchweek);
   if (preview.isClosed) throw new Error("TICKET_LOCKED");
   const roundRef = adminDb.collection(ROUNDS)
-    .doc(`${input.gameId}_${preview.seasonId}_mw${input.matchweek}`);
+    .doc(`${input.gameId}_${preview.seasonId}_${gameRoundKey(input.matchweek)}`);
   const configRef = adminDb.collection(CONFIGS).doc(input.gameId);
   await adminDb.runTransaction(async (transaction) => {
     const [existingRound, currentConfig] = await Promise.all([
@@ -683,7 +609,26 @@ export async function publishPredictionRound(input: {
     if (!currentConfig.exists || currentConfig.data()?.competitionId !== input.competitionId) {
       throw new Error("PREDICTION_NOT_CONFIGURED");
     }
-    if (isPredictionTicketClosedAt(preview.closesAt)) throw new Error("TICKET_LOCKED");
+    if (!isCurrentGameWeek(input.matchweek) || isPredictionTicketClosedAt(preview.closesAt)) throw new Error("TICKET_LOCKED");
+    // Never replace a legacy ticket already published for the same civil week.
+    const previous = Number(currentConfig.data()?.activeMatchweek ?? 0);
+    if (previous > 0 && !gameWeekDate(previous) && currentConfig.data()?.activeSeasonId === preview.seasonId) {
+      const legacy = await transaction.get(adminDb.collection(ROUNDS).doc(
+        `${input.gameId}_${preview.seasonId}_${gameRoundKey(previous)}`,
+      ));
+      if (legacy.exists && legacy.data()?.status === "published") {
+        const publishedAt = legacy.data()?.publishedAt;
+        const publishedDate = publishedAt && typeof publishedAt.toDate === "function"
+          ? romeGameDate(publishedAt.toDate()) : null;
+        const legacyIds = normalizeStringArray(legacy.data()?.selectedMatchIds);
+        // Missing historical timestamp: fail closed if a selected match overlaps.
+        if ((publishedDate && gameWeekNumber(publishedDate) === input.matchweek) ||
+          (!publishedDate && legacyIds.some((id) => preview.matchIds.includes(id))) ||
+          (legacyIds.length > 0 && legacyIds.every((id) => preview.matchIds.includes(id)))) {
+          throw new Error("LEGACY_ROUND_ACTIVE");
+        }
+      }
+    }
     if (existingRound.exists) {
       const oldIds = normalizeStringArray(existingRound.data()?.selectedMatchIds);
       if (oldIds.length !== preview.matchIds.length ||
@@ -697,6 +642,9 @@ export async function publishPredictionRound(input: {
       competitionId: input.competitionId,
       championshipSeasonId: preview.seasonId,
       matchweek: input.matchweek,
+      sessionId: gameRoundKey(input.matchweek),
+      weekStart: gameWeekDate(input.matchweek),
+      closesAt: preview.closesAt,
       targetMatchCount: preview.matchIds.length,
       competitionMatchIds: preview.competitionMatchIds,
       selectedMatchIds: preview.matchIds,
@@ -708,6 +656,7 @@ export async function publishPredictionRound(input: {
     }
     transaction.update(configRef, {
       activeMatchweek: input.matchweek,
+      activeSessionId: gameRoundKey(input.matchweek),
       activeSeasonId: preview.seasonId,
       updatedBy: input.adminUid,
       updatedAt: FieldValue.serverTimestamp(),
@@ -742,7 +691,7 @@ export async function getPredictionTicket(gameId: string, uid: string): Promise<
 
   const matchweek = Number(config.activeMatchweek ?? 0);
   if (config.activeSeasonId !== season.id) throw new Error("PREDICTION_NOT_PUBLISHED");
-  if (!Number.isInteger(matchweek) || matchweek <= 0) {
+  if (!Number.isInteger(matchweek) || matchweek <= 0 || (matchweek >= 10000000 && !gameWeekDate(matchweek))) {
     throw new Error("PREDICTION_NOT_PUBLISHED");
   }
 
@@ -753,7 +702,7 @@ export async function getPredictionTicket(gameId: string, uid: string): Promise<
   const competitionNames = new Map(competitionSnapshot.docs.map((document) => [
     document.id, String(document.data().name ?? document.id),
   ]));
-  const ticketMatches = await resolvePredictionRoundMatches({
+  const { matches: ticketMatches, storedCutoff } = await resolvePredictionRoundMatches({
     gameId,
     championshipSeasonId: season.id,
     matchweek,
@@ -764,19 +713,20 @@ export async function getPredictionTicket(gameId: string, uid: string): Promise<
     fallbackCompetitionName: competitionName,
   });
 
-  const closesAtKey = ticketMatches
+  const computedCutoff = ticketMatches
     .map(({ match }) => matchDateTimeKey(match))
     .toSorted()[0];
 
-  if (!closesAtKey) throw new Error("NO_MATCHWEEK_AVAILABLE");
+  if (!computedCutoff) throw new Error("NO_MATCHWEEK_AVAILABLE");
+  const closesAtKey = storedCutoff && storedCutoff < computedCutoff ? storedCutoff : computedCutoff;
 
   const teamsById = new Map(teams.docs.map((document) => [document.id, document.data()]));
   const reportsByMatchId = new Map(reports.docs
     .filter((document) => document.data().status === "published")
     .map((document) => [String(document.data().matchId ?? document.id), document.data()]));
 
-  const timeLocked = isPredictionTicketClosedAt(closesAtKey);
-  const submissionId = `${gameId}_${season.id}_mw${matchweek}_${uid}`;
+  const timeLocked = isPredictionTicketClosedAt(closesAtKey) || (gameWeekDate(matchweek) !== null && !isCurrentGameWeek(matchweek));
+  const submissionId = `${gameId}_${season.id}_${gameRoundKey(matchweek)}_${uid}`;
   const submission = await adminDb.collection(SUBMISSIONS).doc(submissionId).get();
   const selections = submission.exists && Array.isArray(submission.data()?.selections)
     ? submission.data()?.selections as PredictionSelection[]
@@ -791,7 +741,7 @@ export async function getPredictionTicket(gameId: string, uid: string): Promise<
   }> = [];
 
   const mappedMatches = ticketMatches.map(({ match, sourceCompetitionId, sourceCompetitionName }) => {
-    const report = reportsByMatchId.get(match.id);
+    const report = scopePredictionReport(matchweek, match, reportsByMatchId.get(match.id));
     const reportData =
       predictionReportData(
         report,
@@ -859,6 +809,7 @@ export async function getPredictionTicket(gameId: string, uid: string): Promise<
     gameId,
     seasonId: season.id,
     reportsByMatchId,
+    matchesById: new Map(matches.docs.map(d => [d.id, normalizeRawMatch(d)])),
   });
 
   return {
@@ -868,7 +819,7 @@ export async function getPredictionTicket(gameId: string, uid: string): Promise<
     seasonId: season.id,
     seasonName: String(season.data().name ?? season.id),
     matchweek,
-    matchweekId: `mw${matchweek}`,
+    matchweekId: gameRoundKey(matchweek),
     closesAtLabel: closesAtKey,
     isLocked,
     matches: mappedMatches,
@@ -900,7 +851,7 @@ async function resolvePredictionRoundMatches({
   fallbackCompetitionId: string;
   fallbackCompetitionName: string;
 }) {
-  const roundId = `${gameId}_${championshipSeasonId}_mw${matchweek}`;
+  const roundId = `${gameId}_${championshipSeasonId}_${gameRoundKey(matchweek)}`;
   const round = await adminDb.collection(ROUNDS).doc(roundId).get();
   if (!round.exists || round.data()?.status !== "published") {
     throw new Error("PREDICTION_NOT_PUBLISHED");
@@ -910,7 +861,7 @@ async function resolvePredictionRoundMatches({
     throw new Error("PREDICTION_ROUND_INVALID");
   }
   const allMatchesById = new Map(allPublishedMatches.map((match) => [match.id, match]));
-  return storedIds.map((matchId) => {
+  const matches = storedIds.map((matchId) => {
     const match = allMatchesById.get(matchId);
     if (!match) throw new Error("PREDICTION_ROUND_INVALID");
     const sourceCompetitionId = competitionIdBySeason.get(match.seasonId) ?? fallbackCompetitionId;
@@ -921,16 +872,19 @@ async function resolvePredictionRoundMatches({
         (sourceCompetitionId === fallbackCompetitionId ? fallbackCompetitionName : sourceCompetitionId),
     };
   });
+  return { matches, storedCutoff: String(round.data()?.closesAt ?? "") };
 }
 
 async function getPredictionSeasonLeaderboard({
   gameId,
   seasonId,
   reportsByMatchId,
+  matchesById,
 }: {
   gameId: string;
   seasonId: string;
   reportsByMatchId: Map<string, DocumentData>;
+  matchesById: Map<string, RawPredictionMatch>;
 }): Promise<PredictionLeaderboardEntry[]> {
   const submissionsSnapshot = await adminDb
     .collection(SUBMISSIONS)
@@ -957,10 +911,7 @@ async function getPredictionSeasonLeaderboard({
     const results: PredictionResolvedResult[] = [];
 
     for (const selection of selections) {
-      const report =
-        reportsByMatchId.get(
-          selection.matchId,
-        );
+      const report = scopePredictionReport(Number(submission.matchweek), matchesById.get(selection.matchId), reportsByMatchId.get(selection.matchId));
 
       if (!report) {
         continue;
@@ -1118,7 +1069,7 @@ export async function savePredictionTicket(gameId: string, uid: string, selectio
     adminDb
       .collection(SUBMISSIONS)
       .doc(
-        `${gameId}_${ticket.seasonId}_mw${ticket.matchweek}_${uid}`,
+        `${gameId}_${ticket.seasonId}_${gameRoundKey(ticket.matchweek)}_${uid}`,
       );
 
   await adminDb.runTransaction(
@@ -1127,6 +1078,13 @@ export async function savePredictionTicket(gameId: string, uid: string, selectio
         await transaction.get(
           reference,
         );
+
+      const currentConfig = await transaction.get(adminDb.collection(CONFIGS).doc(gameId));
+      if (currentConfig.data()?.activeSeasonId !== ticket.seasonId ||
+          Number(currentConfig.data()?.activeMatchweek) !== ticket.matchweek ||
+          (gameWeekDate(ticket.matchweek) !== null && !isCurrentGameWeek(ticket.matchweek))) {
+        throw new Error("TICKET_LOCKED");
+      }
 
       if (existing.exists) {
         throw new Error("ALREADY_SUBMITTED");
@@ -1196,9 +1154,7 @@ function normalizeRawMatch(document: QueryDocumentSnapshot<DocumentData>): RawPr
   };
 }
 
-function compareMatchKickoff(first: RawPredictionMatch, second: RawPredictionMatch) {
-  return matchDateTimeKey(first).localeCompare(matchDateTimeKey(second)) || first.id.localeCompare(second.id);
-}
+
 
 function matchDateTimeKey(match: Pick<RawPredictionMatch, "date" | "time">) {
   return `${match.date} ${match.time || "00:00"}`;
@@ -1260,4 +1216,32 @@ function predictionResultStatus(value: unknown): PredictionResultStatus | null {
   if (value === "postponed" || value === "walkover") return value;
   if (value === "played" || value === "finished") return "played";
   return null;
+}
+
+// Results are evaluated for the civil session in which the fixture was picked.
+// A report from an earlier postponed fixture must not settle its recovery.
+function scopePredictionReport(matchweek: number, match: RawPredictionMatch | undefined, report: DocumentData | undefined): DocumentData | undefined {
+  const monday = gameWeekDate(matchweek);
+  if (!monday) return report; // never reinterpret historic sporting rounds
+  const window = weeklyGameWindow(monday);
+  if (!window || !match) return undefined;
+  if (!belongsToGameWindow(match.date, window) || ["cancelled", "postponed"].includes(match.status)) {
+    return { status: "published", data: { status: "postponed" } };
+  }
+  if (!report) return undefined;
+  const raw = report.publishedAt;
+  const timestamp = raw && typeof raw.toDate === "function" ? raw.toDate() : typeof raw === "string" ? new Date(raw) : null;
+  const publishedDate = timestamp && Number.isFinite(timestamp.getTime()) ? romeGameDate(timestamp) : null;
+  if (publishedDate && publishedDate < monday) return undefined;
+  // Older missing timestamps cannot prove that a scheduled recovery was postponed again.
+  if (!publishedDate && predictionReportData(report).status === "postponed") return undefined;
+  return report;
+}
+function resolveScopedPredictionResult(matchId: string, report: DocumentData | undefined): PredictionResolvedResult | undefined {
+  const data = predictionReportData(report);
+  const status = predictionResultStatus(data.status);
+  if (status === "postponed") return { matchId, status };
+  const homeScore = finiteNumber(data.homeScore), awayScore = finiteNumber(data.awayScore);
+  if (!status || homeScore === null || awayScore === null) return undefined;
+  return { matchId, status, homeScore, awayScore };
 }

@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Clock3, LockKeyhole, ShieldCheck, Skull, Trophy } from "lucide-react";
 import Image from "next/image";
 import AppShell from "@/components/ui/AppShell";
+import { gameWeekLabel } from "@/src/services/games/WeeklyGameSession";
 import { currentRomeDateTimeKey } from "@/src/services/games/survivor/SurvivorTime";
 import TeamLogo from "@/components/common/TeamLogo";
 import { useAuth } from "@/src/hooks/useAuth";
@@ -35,6 +36,7 @@ export default function SurvivorGameScreen({ gameId, demoMode = false }: { gameI
   const { user } = useAuth();
   const [runtime, setRuntime] = useState<SurvivorRuntime | null>(demoMode ? DEMO_SURVIVOR_RUNTIME : null);
   const [selectedTeamId, setSelectedTeamId] = useState<string | null>(null);
+  const [selectedMatchId, setSelectedMatchId] = useState<string | null>(null);
   const [loading, setLoading] = useState(!demoMode);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -82,6 +84,7 @@ export default function SurvivorGameScreen({ gameId, demoMode = false }: { gameI
       if (value.runtime) {
         setRuntime(value.runtime);
         setSelectedTeamId(value.runtime.choice?.teamId ?? null);
+        setSelectedMatchId(value.runtime.choice?.matchId ?? null);
       }
     } catch (current) { setError(current instanceof Error ? current.message : "Impossibile caricare il Survivor."); }
     finally { if (!silent) setLoading(false); }
@@ -140,25 +143,26 @@ export default function SurvivorGameScreen({ gameId, demoMode = false }: { gameI
   }, [demoMode, load, runtime?.isLocked, runtime?.status]);
 
   async function saveChoice() {
-    if (!runtime || !selectedTeamId || !effectiveCanEdit || saving) return;
+    if (!runtime || !selectedTeamId || !selectedMatchId || !effectiveCanEdit || saving) return;
     setSaving(true); setError(null);
     try {
       if (demoMode) {
-        const match = runtime.matches.find((item) => item.homeTeamId === selectedTeamId || item.awayTeamId === selectedTeamId);
+        const match = runtime.matches.find((item) => item.id === selectedMatchId && (item.homeTeamId === selectedTeamId || item.awayTeamId === selectedTeamId));
+        if (!match) throw new Error("Seleziona un incontro valido.");
         const teamName = match?.homeTeamId === selectedTeamId ? match.homeTeamName : match?.awayTeamName ?? "Squadra";
         setRuntime((current) => current ? {
           ...current,
-          choice: { matchweek: current.matchweek, matchId: match?.id ?? "demo", teamId: selectedTeamId, teamName },
+          choice: { matchweek: current.matchweek, matchId: match.id, teamId: selectedTeamId, teamName },
         } : current);
         return;
       }
-      await request({ method: "POST", body: JSON.stringify({ teamId: selectedTeamId }) });
+      await request({ method: "POST", body: JSON.stringify({ teamId: selectedTeamId, matchId: selectedMatchId, sessionId: runtime.sessionId }) });
       await load(true);
     } catch (current) { setError(current instanceof Error ? current.message : "Salvataggio non riuscito."); }
     finally { setSaving(false); }
   }
 
-  const hasChanges = selectedTeamId !== (runtime?.choice?.teamId ?? null);
+  const hasChanges = selectedTeamId !== (runtime?.choice?.teamId ?? null) || selectedMatchId !== (runtime?.choice?.matchId ?? null);
   return <AppShell>
     <main className="min-h-screen bg-white pb-28">
     <p className="text-xs font-black uppercase tracking-[0.18em] text-[#06142E]/40">
@@ -176,7 +180,8 @@ export default function SurvivorGameScreen({ gameId, demoMode = false }: { gameI
       <div className="mt-4 flex items-justify gap-3 rounded-[18px] bg-[#F5F5F2] p-3">
         <Clock3 size={20} className="shrink-0 text-[#0B5FFF]" />
         <div>
-            <p className="mt-1 text-[10px] font-black text-[#06142E]/45">Scelta modificabile fino al {formatKickoff(runtime.closesAtLabel)}
+            <p className="text-xs font-black text-[#06142E]">{gameWeekLabel(runtime.matchweek)}</p>
+            <p className="mt-1 text-[10px] font-black text-[#06142E]/45">{runtime.matches.length ? `Scelta modificabile fino al ${formatKickoff(runtime.closesAtLabel)}` : "Nessuna partita in programma"}
             </p>
             </div>
             </div>
@@ -193,14 +198,14 @@ export default function SurvivorGameScreen({ gameId, demoMode = false }: { gameI
       <StatusCard runtime={runtime} />
       {error ? <Message error>{error}</Message> : null}
       <div className="mt-5 space-y-4">{runtime.matches.map((match) => <article key={match.id} className="rounded-[21px] border border-[#06142E]/10 bg-white p-4 shadow-[0_10px_28px_rgba(6,20,46,0.07)]">
-        <p className="text-[9px] font-black uppercase text-[#06142E]/30">{formatMatchDate(match.date, match.time)}</p>
+        <p className="text-[9px] font-black uppercase text-[#06142E]/30">{formatMatchDate(match.date, match.time)}{match.selectable === false ? " · Rinviata / annullata" : ""}</p>
         <div className="mt-3 grid grid-cols-2 gap-2">
-          <TeamChoice name={match.homeTeamName} logoUrl={match.homeTeamLogoUrl} used={runtime.usedTeamIds.includes(match.homeTeamId)} selected={selectedTeamId === match.homeTeamId} disabled={!effectiveCanEdit} onClick={() => setSelectedTeamId(match.homeTeamId)} />
-          <TeamChoice name={match.awayTeamName} logoUrl={match.awayTeamLogoUrl} used={runtime.usedTeamIds.includes(match.awayTeamId)} selected={selectedTeamId === match.awayTeamId} disabled={!effectiveCanEdit} onClick={() => setSelectedTeamId(match.awayTeamId)} />
+          <TeamChoice name={match.homeTeamName} logoUrl={match.homeTeamLogoUrl} used={runtime.usedTeamIds.includes(match.homeTeamId)} selected={selectedMatchId === match.id && selectedTeamId === match.homeTeamId} disabled={!effectiveCanEdit || match.selectable === false} onClick={() => { setSelectedTeamId(match.homeTeamId); setSelectedMatchId(match.id); }} />
+          <TeamChoice name={match.awayTeamName} logoUrl={match.awayTeamLogoUrl} used={runtime.usedTeamIds.includes(match.awayTeamId)} selected={selectedMatchId === match.id && selectedTeamId === match.awayTeamId} disabled={!effectiveCanEdit || match.selectable === false} onClick={() => { setSelectedTeamId(match.awayTeamId); setSelectedMatchId(match.id); }} />
         </div>
       </article>)}</div>
-      {effectiveCanEdit ? <button type="button" disabled={!selectedTeamId || !hasChanges || saving || runtime.usedTeamIds.includes(selectedTeamId)} onClick={() => void saveChoice()} className="mt-5 min-h-14 w-full rounded-[15px] bg-[#0B5FFF] px-4 text-sm font-black uppercase text-white disabled:opacity-35">{saving ? "Salvataggio..." : runtime.choice ? "Aggiorna scelta" : "Conferma scelta"}</button> : null}
-      <section className="mt-6 rounded-[22px] bg-[#F5F5F2] p-3"><h2 className="text-xl font-black uppercase text-[#06142E]">Regolamento</h2><div className="mt-3 space-y-3 text-sm font-bold leading-5 text-[#06142E]/55"><p>Scegli una squadra che pensi possa vincere questo turno: se vince passi al turno successivo, se perde o pareggia vieni eliminato.</p><p>Non puoi utilizzare due volte la stessa squadra.</p><p>Puoi cambiare scelta fino all’inizio della prima partita della Matchweek.</p><p>Una gara rinviata o annullata ti fa superare il turno senza consumare la squadra.</p><p>ATTENZIONE! Se non scegli entro la scadenza vieni eliminato.</p></div></section>
+      {effectiveCanEdit ? <button type="button" disabled={!selectedTeamId || !selectedMatchId || !hasChanges || saving || runtime.usedTeamIds.includes(selectedTeamId)} onClick={() => void saveChoice()} className="mt-5 min-h-14 w-full rounded-[15px] bg-[#0B5FFF] px-4 text-sm font-black uppercase text-white disabled:opacity-35">{saving ? "Salvataggio..." : runtime.choice ? "Aggiorna scelta" : "Conferma scelta"}</button> : null}
+      <section className="mt-6 rounded-[22px] bg-[#F5F5F2] p-3"><h2 className="text-xl font-black uppercase text-[#06142E]">Regolamento</h2><div className="mt-3 space-y-3 text-sm font-bold leading-5 text-[#06142E]/55"><p>Scegli una squadra che pensi possa vincere questo turno: se vince passi al turno successivo, se perde o pareggia vieni eliminato.</p><p>Non puoi utilizzare due volte la stessa squadra.</p><p>Puoi cambiare scelta fino all’inizio della prima partita della settimana.</p><p>Una gara rinviata o annullata ti fa superare il turno senza consumare la squadra.</p><p>ATTENZIONE! Se non scegli entro la scadenza vieni eliminato.</p></div></section>
     </> : null}
   </main></AppShell>;
 }
@@ -219,6 +224,7 @@ function StatusCard({ runtime }: { runtime: SurvivorRuntime }) {
   if (runtime.status === "winner") return <div className="mt-3 flex items-start gap-3 rounded-[18px] bg-amber-50 p-4 text-amber-800"><Trophy size={21} /><p className="text-sm font-bold">Hai vinto questa edizione del Survivor!</p></div>;
   if (runtime.status === "eliminated") return <div className="mt-3 flex items-start gap-3 rounded-[18px] bg-red-50 p-4 text-red-700"><Skull size={21} /><p className="text-sm font-bold">Sei stato eliminato dal Survivor.</p></div>;
   if (runtime.status === "waiting_result") return <div className="mt-3 flex items-start gap-3 rounded-[18px] bg-amber-50 p-4 text-amber-800"><LockKeyhole size={21} /><p className="text-sm font-bold">Scelta definitiva. In attesa del risultato della squadra selezionata.</p></div>;
+  if (!runtime.matches.length) return <Message>Nessun turno disponibile questa settimana.</Message>;
   if (runtime.choice) return <div className="mt-3 flex items-start gap-3 rounded-[18px] bg-emerald-50 p-4 text-emerald-800"><CheckCircle2 size={21} /><p className="text-sm font-bold">Scelta registrata: {runtime.choice.teamName}. Puoi cambiarla fino alla scadenza.</p></div>;
   return <div className="mt-3 flex items-start gap-3 rounded-[18px] bg-blue-50 p-4 text-blue-800"><ShieldCheck size={21} /><p className="text-sm font-bold">Sei ancora in gioco. Seleziona una squadra per questo turno.</p></div>;
 }

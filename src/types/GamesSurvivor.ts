@@ -13,6 +13,7 @@ export type SurvivorPlayerStatus =
 
 export type SurvivorChoice = {
   matchweek: number;
+  sessionId?: string;
   matchId: string;
   teamId: string;
   teamName: string;
@@ -28,6 +29,7 @@ export type SurvivorMatch = {
   awayTeamLogoUrl?: string;
   date: string;
   time: string;
+  selectable?: boolean;
 };
 
 export type SurvivorRuntime = {
@@ -37,6 +39,7 @@ export type SurvivorRuntime = {
   seasonId: string;
   seasonName: string;
   matchweek: number;
+  sessionId?: string;
   closesAtLabel: string;
   isLocked: boolean;
   canEdit: boolean;

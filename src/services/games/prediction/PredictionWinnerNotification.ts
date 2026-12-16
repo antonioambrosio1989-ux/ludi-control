@@ -1,3 +1,4 @@
+import { gameRoundKey } from "../WeeklyGameSession";
 import {
   createHash,
 } from "node:crypto";
@@ -28,7 +29,7 @@ export function perfectTicketNotificationId(
         PERFECT_TICKET_NOTIFICATION_TYPE,
         candidate.gameId,
         candidate.seasonId,
-        `mw${candidate.matchweek}`,
+        gameRoundKey(candidate.matchweek),
         candidate.userId,
       ].join(
         ":",

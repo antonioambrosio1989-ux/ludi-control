@@ -34,14 +34,14 @@ export default function AdminSurvivorBuilder({ gameId }: { gameId: string }) {
     setSaving(true); setError(null); setMessage(null);
     try {
       await request({ method: "POST", body: JSON.stringify({ competitionId }) });
-      setMessage("Survivor configurato. La Matchweek pubblicata diventerà automaticamente il turno disponibile.");
+      setMessage("Survivor configurato. Turni automatici dal lunedì al venerdì, recuperi inclusi.");
     } catch (current) { setError(current instanceof Error ? current.message : "Salvataggio non riuscito."); }
     finally { setSaving(false); }
   }
 
   return <section className="rounded-[22px] bg-[#F5F5F2] p-5">
     <div className="flex items-start gap-3"><div className="flex h-11 w-11 items-center justify-center rounded-[13px] bg-white text-[#0B5FFF]"><ShieldCheck size={21} /></div><div><p className="text-[9px] font-black uppercase tracking-[0.14em] text-[#06142E]/35">League One Survivor</p><h2 className="mt-1 text-xl font-black uppercase text-[#06142E]">Competizione sorgente</h2></div></div>
-    <p className="mt-4 text-xs font-bold leading-5 text-[#06142E]/45">Ogni Matchweek pubblicata apre un turno. La scelta resta modificabile fino all’inizio della prima gara e ogni squadra può essere utilizzata una sola volta.</p>
+    <p className="mt-4 text-xs font-bold leading-5 text-[#06142E]/45">Le partite pubblicate dal lunedì al venerdì aprono un turno, anche se appartengono a Matchweek differenti. La scelta resta modificabile fino all’inizio della prima gara e ogni squadra può essere utilizzata una sola volta.</p>
     <select value={competitionId} onChange={(event) => setCompetitionId(event.target.value)} className="mt-4 min-h-12 w-full rounded-[13px] bg-white px-4 text-sm font-bold text-[#06142E] outline-none"><option value="">Seleziona competizione...</option>{activeCompetitions.map((competition) => <option key={competition.id} value={competition.id}>{competition.name}</option>)}</select>
     <div className="mt-4 space-y-2 text-xs font-bold text-[#06142E]/55"><p>✓ Vittoria: qualificazione</p><p>✓ Pareggio o sconfitta: eliminazione</p><p>✓ Partita rinviata: turno superato senza consumare la squadra</p><p>✓ Mancata scelta: eliminazione</p></div>
     {error || message ? <p className={`mt-4 rounded-[13px] p-3 text-xs font-bold ${error ? "bg-red-50 text-red-700" : "bg-emerald-50 text-emerald-700"}`}>{error ?? message}</p> : null}

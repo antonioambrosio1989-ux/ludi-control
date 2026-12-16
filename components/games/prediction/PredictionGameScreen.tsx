@@ -221,7 +221,7 @@ export default function PredictionGameScreen({ gameId, demoMode = false }: { gam
       {effectiveLocked ? 
       <div className={`mt-3 flex items-start gap-3 rounded-[18px] p-4 ${alreadySubmitted ? "bg-emerald-50 text-emerald-800" : "bg-amber-50 text-amber-800"}`}>
         <LockKeyhole size={20} className="shrink-0" />
-        <p className="text-sm font-bold">{alreadySubmitted ? "Schedina inviata. Le scelte sono definitive e visibili in sola lettura." : "Schedina chiusa: la prima partita della Matchweek è già iniziata."}
+        <p className="text-sm font-bold">{alreadySubmitted ? "Schedina inviata. Le scelte sono definitive e visibili in sola lettura." : "Schedina chiusa: la prima partita della settimana è già iniziata."}
         </p>
       </div> : null}
       {ticket.isScored && alreadySubmitted ? <div className="mt-3 flex items-center justify-between rounded-[18px] bg-[#06142E] p-4 text-white"><div><p className="text-[9px] font-black uppercase text-white/45">Punteggio ottenuto</p><p className="mt-1 text-2xl font-black">{ticket.score ?? 0} / {ticket.maxScore}</p></div><Trophy className="text-[#FFD45A]" /></div> : null}

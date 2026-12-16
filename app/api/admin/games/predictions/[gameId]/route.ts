@@ -15,12 +15,13 @@ function failure(error: unknown) {
   const labels: Record<string, string> = {
     ACTIVE_COMPETITION_REQUIRED: "Seleziona una competizione attiva.",
     ACTIVE_SEASON_REQUIRED: "Non esiste una stagione attiva per la competizione.",
-    INVALID_MATCHWEEK: "Seleziona una giornata valida.",
-    NO_MATCHWEEK_AVAILABLE: "Nessuna partita pubblicata per questa giornata.",
+    LEGACY_ROUND_ACTIVE: "Esiste già una schedina pubblicata per questa settimana. Resta valida quella già attiva.",
+    INVALID_MATCHWEEK: "Seleziona la settimana corrente (lunedì–venerdì).",
+    NO_MATCHWEEK_AVAILABLE: "Nessuna partita pubblicata per questa settimana.",
     TOO_MANY_CHAMPIONSHIP_MATCHES: "Questa giornata contiene più di 10 partite.",
     NOT_ENOUGH_PREDICTION_MATCHES: "Non ci sono abbastanza incontri pubblicati della stessa giornata in League One per raggiungere 10 partite.",
     PREDICTION_NOT_CONFIGURED: "Salva prima la competizione sorgente.",
-    PREDICTION_ROUND_ALREADY_EXISTS: "Esiste già una schedina diversa per questa giornata: non può essere sovrascritta.",
+    PREDICTION_ROUND_ALREADY_EXISTS: "Esiste già una schedina diversa per questa settimana: non può essere sovrascritta.",
     TICKET_LOCKED: "La prima partita è già iniziata: pubblicazione bloccata.",
   };
   return NextResponse.json({ error: labels[code] ?? "Operazione non riuscita." }, { status: 400 });

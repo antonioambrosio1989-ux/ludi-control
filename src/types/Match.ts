@@ -22,6 +22,9 @@ export type Match = {
   /** New fixture added by recovery: numeric matchweek is compatibility storage, not historical membership. */
   calendarRecovery?: true;
 
+  /** Visual orientation only; canonical team IDs and scores are never swapped. */
+  displayInverted?: boolean;
+
   homeTeamId: string | number;
   awayTeamId: string | number;
 

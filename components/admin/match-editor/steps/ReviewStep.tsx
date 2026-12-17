@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import { displayMatchPair } from "@/src/services/match/MatchDisplayOrientation";
 
 import TeamLogo from "@/components/common/TeamLogo";
 import { usePlayers } from "@/src/hooks/usePlayers";
@@ -295,6 +296,13 @@ const awayRedCards =
     );
   }
 
+  const inverted = match.displayInverted === true;
+  const [displayHomeTeam, displayAwayTeam] = displayMatchPair(inverted, homeTeam, awayTeam);
+  const [displayHomeScore, displayAwayScore] = displayMatchPair(inverted, data.homeScore, data.awayScore);
+  const [displayHomeGoals, displayAwayGoals] = displayMatchPair(inverted, homeGoals, awayGoals);
+  const [displayHomeYellow, displayAwayYellow] = displayMatchPair(inverted, homeYellowCards, awayYellowCards);
+  const [displayHomeRed, displayAwayRed] = displayMatchPair(inverted, homeRedCards, awayRedCards);
+
   return (
     <div>
     {data.status === "postponed" && (
@@ -322,8 +330,8 @@ const awayRedCards =
 
         <div className="mt-5 grid grid-cols-[1fr_auto_1fr] items-center gap-3">
           <TeamResult
-            team={homeTeam}
-            score={data.homeScore}
+            team={displayHomeTeam}
+            score={displayHomeScore}
           />
 
           <span className="text-2xl font-black text-white/25">
@@ -331,8 +339,8 @@ const awayRedCards =
           </span>
 
           <TeamResult
-            team={awayTeam}
-            score={data.awayScore}
+            team={displayAwayTeam}
+            score={displayAwayScore}
           />
         </div>
 
@@ -406,17 +414,17 @@ const awayRedCards =
         <div className="mt-4 grid grid-cols-2 gap-4">
           <GoalsSummary
             teamName={
-              homeTeam?.aliasName ?? homeTeam?.name ?? "Casa"
+              displayHomeTeam?.aliasName ?? displayHomeTeam?.name ?? "Casa"
             }
-            goals={homeGoals}
+            goals={displayHomeGoals}
             players={reviewPlayers}
           />
 
           <GoalsSummary
             teamName={
-              awayTeam?.aliasName ?? awayTeam?.name ?? "Ospite"
+              displayAwayTeam?.aliasName ?? displayAwayTeam?.name ?? "Ospite"
             }
-            goals={awayGoals}
+            goals={displayAwayGoals}
             players={reviewPlayers}
           />
         </div>
@@ -484,16 +492,16 @@ const awayRedCards =
     <DisciplinarySummary
       title="Ammoniti"
       homeTeamName={
-        homeTeam?.aliasName ?? homeTeam?.name ?? "Casa"
+        displayHomeTeam?.aliasName ?? displayHomeTeam?.name ?? "Casa"
       }
       awayTeamName={
-        awayTeam?.aliasName ?? awayTeam?.name ?? "Ospite"
+        displayAwayTeam?.aliasName ?? displayAwayTeam?.name ?? "Ospite"
       }
       homePerformances={
-        homeYellowCards
+        displayHomeYellow
       }
       awayPerformances={
-        awayYellowCards
+        displayAwayYellow
       }
       players={reviewPlayers}
       type="yellow"
@@ -502,16 +510,16 @@ const awayRedCards =
     <DisciplinarySummary
       title="Espulsi"
       homeTeamName={
-        homeTeam?.aliasName ?? homeTeam?.name ?? "Casa"
+        displayHomeTeam?.aliasName ?? displayHomeTeam?.name ?? "Casa"
       }
       awayTeamName={
-        awayTeam?.aliasName ?? awayTeam?.name ?? "Ospite"
+        displayAwayTeam?.aliasName ?? displayAwayTeam?.name ?? "Ospite"
       }
       homePerformances={
-        homeRedCards
+        displayHomeRed
       }
       awayPerformances={
-        awayRedCards
+        displayAwayRed
       }
       players={reviewPlayers}
       type="red"

@@ -41,6 +41,7 @@ export function mapMatch(
         : "",
 
     matchType,
+    ...(matchType === "regularSeason" && data.displayInverted === true ? { displayInverted: true } : {}),
 
     matchweek,
     ...(calendarMatchweek === undefined ? {} : { calendarMatchweek }),

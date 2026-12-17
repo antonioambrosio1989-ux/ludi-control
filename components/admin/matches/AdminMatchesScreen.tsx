@@ -39,6 +39,7 @@ import {
 
 import { getCalendarMatchweek, hasCalendarOverride } from "@/src/services/calendar/CalendarPlacement";
 import { requiresProtectedCalendar, isRoutinePending } from "@/src/services/calendar/CalendarRoutineOperations";
+import { displayMatchPair } from "@/src/services/match/MatchDisplayOrientation";
 import type { Match } from "@/src/types/Match";
 import { auth } from "@/src/lib/firebase";
 import { MANUAL_BYE_TEAM_ID, manualByeDocumentId } from "@/src/services/calendar/LudiManualBye";
@@ -828,10 +829,38 @@ const createPanelRef =
     }
   }
 
+  function canInvertMatch(match: Match) {
+    return match.matchType !== "titlePlayoff" && match.status !== "live" &&
+      String(match.homeTeamId) !== MANUAL_BYE_TEAM_ID && String(match.awayTeamId) !== MANUAL_BYE_TEAM_ID;
+  }
+
+  async function handleInvertMatch() {
+    const match = editingMatch;
+    if (!match || isSavingEdit || !canInvertMatch(match)) return;
+    if (!window.confirm("Invertire la visualizzazione casa/ospite? Risultato, voti e dati sportivi resteranno invariati.")) return;
+    setIsSavingEdit(true);
+    setActionError(null);
+    try {
+      const token = await auth.currentUser?.getIdToken();
+      if (!token) throw new Error("Accesso amministratore richiesto.");
+      const inverted = match.displayInverted !== true;
+      const response = await fetch("/api/admin/calendar-reorganization/invert", {
+        method: "POST", cache: "no-store", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({ matchId: match.id, seasonId: match.seasonId, homeTeamId: String(match.homeTeamId), awayTeamId: String(match.awayTeamId), expectedInverted: !inverted, inverted }),
+      });
+      const result = await response.json();
+      if (!response.ok || result.ok !== true || result.inverted !== inverted) throw new Error(result.error || "Inversione non confermata.");
+      setEditingMatch(null);
+      setActionSuccess("Visualizzazione incontro invertita. Dati sportivi invariati.");
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Inversione non riuscita.");
+    } finally { setIsSavingEdit(false); }
+  }
+
   function openEditMatch(
     match: Match,
   ) {
-    if (hasReorganizedCalendar && !isRoutinePending(match)) {
+    if (hasReorganizedCalendar && !isRoutinePending(match) && !canInvertMatch(match)) {
       setActionError("Partita non programmabile: cronologia sportiva protetta.");
       return;
     }
@@ -1688,6 +1717,7 @@ async function handleCreateMatch() {
           | "cancelled",
       );
     }}
+    disabled={hasReorganizedCalendar && !isRoutinePending(editingMatch)}
     className="ludi-input"
   >
     <option value="scheduled">
@@ -1721,8 +1751,9 @@ async function handleCreateMatch() {
             </button>
           </div>
 
+          {editingMatch.displayInverted && <p className="mt-3 text-xs font-bold">Incontro invertito nella visualizzazione; i campi squadra mantengono l’ordine sportivo originale.</p>}
           {hasReorganizedCalendar && <p className="mt-4 text-xs font-bold text-amber-800">Calendario riorganizzato: giornata sportiva {editingMatch.matchweek} preservata. Squadre e collocazione modificabili solo dalla riorganizzazione protetta.</p>}
-          <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+          <fieldset disabled={hasReorganizedCalendar && !isRoutinePending(editingMatch)} className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
             <label className="block">
               <span className="mb-2 block text-xs font-black uppercase text-[#06142E]/50">
                 Matchweek
@@ -1915,7 +1946,7 @@ async function handleCreateMatch() {
                 )}
               </select>
             </label>
-          </div>
+          </fieldset>
 
           <button
             type="button"
@@ -1923,7 +1954,7 @@ async function handleCreateMatch() {
               void handleSaveEdit();
             }}
             disabled={
-              isSavingEdit
+              isSavingEdit || (hasReorganizedCalendar && !isRoutinePending(editingMatch))
             }
             className="ludi-button-primary mt-5 w-full sm:w-auto sm:min-w-[220px] disabled:opacity-40"
           >
@@ -1931,6 +1962,7 @@ async function handleCreateMatch() {
               ? "Salvataggio..."
               : "Salva modifiche"}
           </button>
+          {canInvertMatch(editingMatch) && <button type="button" onClick={() => void handleInvertMatch()} disabled={isSavingEdit} className="mt-5 w-full rounded-[12px] border border-[#06142E]/20 px-5 py-3 text-xs font-black uppercase text-[#06142E] sm:ml-3 sm:w-auto disabled:opacity-40">⇄ Inverti incontro</button>}
         </section>
       )}
 
@@ -2096,17 +2128,7 @@ async function handleCreateMatch() {
             (
               match,
             ) => {
-              const homeTeam =
-                getTeam(
-                  match,
-                  "home",
-                );
-
-              const awayTeam =
-                getTeam(
-                  match,
-                  "away",
-                );
+              const [homeTeam, awayTeam] = displayMatchPair(match.displayInverted, getTeam(match, "home"), getTeam(match, "away"));
 
               const publishedReport = publishedReportsByMatchId.get(match.id);
               const displayStatus = resolveDisplayStatus(match);
@@ -2203,7 +2225,7 @@ async function handleCreateMatch() {
                   </div>
 
                   <div className="mt-auto grid grid-cols-3 gap-2 pt-5">
-                    {String(match.awayTeamId) === "__ludi_bye__" ? (<div className="flex min-h-11 items-center justify-center rounded-[12px] bg-amber-50 text-xs font-black uppercase text-amber-800">RIPOSO</div>) : (<button type="button" onClick={() => { openEditMatch(match); }} disabled={hasReorganizedCalendar && !isRoutinePending(match)} className="min-h-11 rounded-[12px] border border-[#06142E]/10 text-xs font-black uppercase text-[#06142E] disabled:cursor-not-allowed disabled:opacity-40">Modifica</button>)}
+                    {String(match.awayTeamId) === "__ludi_bye__" ? (<div className="flex min-h-11 items-center justify-center rounded-[12px] bg-amber-50 text-xs font-black uppercase text-amber-800">RIPOSO</div>) : (<button type="button" onClick={() => { openEditMatch(match); }} disabled={hasReorganizedCalendar && !isRoutinePending(match) && !canInvertMatch(match)} className="min-h-11 rounded-[12px] border border-[#06142E]/10 text-xs font-black uppercase text-[#06142E] disabled:cursor-not-allowed disabled:opacity-40">Modifica</button>)}
 
                     {technicalBye || match.status ===
                     "cancelled" ? (

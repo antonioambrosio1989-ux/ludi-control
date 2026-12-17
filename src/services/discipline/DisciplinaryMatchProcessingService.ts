@@ -1,3 +1,4 @@
+import { FirebaseMatchRepository } from "@/src/services/match/FirebaseMatchRepository";
 import {
   DisciplinaryEngine,
   type MatchweekDisciplinaryPlayer,
@@ -186,6 +187,9 @@ export const DisciplinaryMatchProcessingService =
        * ======================================================
        */
 
+      const seasonMatches = matchweek === undefined ? [] : await FirebaseMatchRepository.getBySeason(normalizedSeasonId);
+      const calendarMatches = seasonMatches.some(m => m.calendarRecovery || (m.calendarMatchweek !== undefined && m.calendarMatchweek !== m.matchweek)) &&
+        seasonMatches.some(m => m.id === normalizedMatchId && m.matchType !== "titlePlayoff") ? seasonMatches : undefined;
       const suspensionServingResult =
         await DisciplinarySuspensionService
           .serveForMatch({
@@ -198,6 +202,7 @@ export const DisciplinaryMatchProcessingService =
             matchweek,
 
             playedTeamIds,
+            calendarMatches,
           });
 
       /*

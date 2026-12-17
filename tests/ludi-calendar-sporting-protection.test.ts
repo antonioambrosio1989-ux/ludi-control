@@ -77,6 +77,18 @@ describe("C3C.2 - sporting projection and historical safeguards", () => {
   it("protects Survivor choices for the sporting week regardless of calendar placement", () => {
     assertBlocked(add(base(), "gamesSurvivorEntries", { choices: { mw3: { matchweek: 3, matchId: "ab", teamId: "A" } } }), undefined, "MW sportiva protetta 3");
   });
+  it("accepts Games V3 civil session references without treating dates as sporting weeks", () => {
+    const s = add(base(), "gamesSurvivorEntries", { choices: { "week_2026-12-14": { matchweek: 20261214, sessionId: "week_2026-12-14", matchId: "ab", teamId: "A" } } });
+    s.sporting = { ...s.sporting!, predictionRounds: [{ id: "modern", data: { championshipSeasonId: seasonId, matchweek: 20261214, sessionId: "week_2026-12-14", weekStart: "2026-12-14", selectedMatchIds: ["ab", "outside"] } }] };
+    const before = JSON.stringify(s), r = validateProtectedCalendar(s, command(s));
+    assert.equal(r.status, "valid", r.issues.join(" ")); assert.equal(r.sporting?.protectedThrough, 2);
+    assert.equal(JSON.stringify(s), before);
+  });
+  it("rejects malformed or mismatched Games V3 evidence", () => {
+    assertBlocked(add(base(), "gamesSurvivorEntries", { choices: { "week_2026-12-21": { matchweek: 20261214, sessionId: "week_2026-12-21", matchId: "ab", teamId: "A" } } }), undefined, "Survivor non verificabile");
+    const s = base(); s.sporting = { ...s.sporting!, predictionRounds: [{ id: "modern", data: { championshipSeasonId: seasonId, matchweek: 20261214, sessionId: "week_2026-12-14", weekStart: "2026-12-21", selectedMatchIds: ["ab"] } }] };
+    assertBlocked(s, undefined, "Prediction non verificabile");
+  });
   it("preserves cross-competition Prediction match IDs without confusing the Championship round with their source week", () => {
     const s = base(); s.sporting = { ...s.sporting!, predictionRounds: [{ id: "other_mw8", data: { championshipSeasonId: "other", matchweek: 8, selectedMatchIds: ["ab", "outside"], competitionMatchIds: { championship: ["ab"], other: ["outside"] } } }] };
     const r = validateProtectedCalendar(s, command(s)); assert.equal(r.status, "valid", r.issues.join(" ")); assert.equal(r.sporting?.protectedThrough, 2);

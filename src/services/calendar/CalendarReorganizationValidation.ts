@@ -22,7 +22,7 @@ export type CalendarSportingProjection = {
   version: "sporting-v1";
   protectedThrough: number;
   moves: { matchId: string; sportingMatchweek: number; fromCalendarMatchweek: number; calendarMatchweek: number }[];
-  fixtures: { homeTeamId: string; awayTeamId: string; calendarMatchweek: number; sportingMatchweek: number; sportingMatchweekId: string }[];
+  fixtures: { homeTeamId: string; awayTeamId: string; calendarMatchweek: number; sportingMatchweek: number; sportingMatchweekId: string; calendarRecovery?: true }[];
   replacements: string[];
 };
 

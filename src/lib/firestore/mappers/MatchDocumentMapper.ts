@@ -44,6 +44,7 @@ export function mapMatch(
 
     matchweek,
     ...(calendarMatchweek === undefined ? {} : { calendarMatchweek }),
+    ...(matchType === "regularSeason" && data.calendarRecovery === true ? { calendarRecovery: true as const } : {}),
 
     matchweekId:
       typeof data.matchweekId === "string"

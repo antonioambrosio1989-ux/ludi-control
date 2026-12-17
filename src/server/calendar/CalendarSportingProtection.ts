@@ -1,5 +1,7 @@
+import { projectCalendarRecovery } from "../../services/calendar/CalendarRecoveryProjection";
 import { LUDI_HISTORICAL_BYE_TEAM_ID as BYE } from "../../services/calendar/LudiHistoricalByes";
 import { validCalendarId, validCalendarWeek, validationResult, type CalendarValidationCommand, type CalendarValidationResult, type CalendarSportingProjection } from "../../services/calendar/CalendarReorganizationValidation";
+import { gameWeekDate, gameRoundKey } from "../../services/games/WeeklyGameSession";
 import { buildAuthoritativeCalendarInput, CalendarValidationBlocked, validateAuthoritativeCalendar, type CalendarRow, type CalendarValidationSnapshot } from "./CalendarReorganizationValidator";
 
 /** C3C.2: no writes. This is a conservative projection, not permission to commit. */
@@ -101,8 +103,14 @@ export function projectSportingCalendar(snapshot: ProtectedCalendarSnapshot, com
     if (choices == null) continue;
     if (!isRecord(choices)) return block("Giocate Survivor non verificabili.");
     for (const [key, choice] of Object.entries(choices)) {
-      if (!isRecord(choice) || !validCalendarWeek(choice.matchweek) || key !== `mw${choice.matchweek}` || !validCalendarId(choice.matchId)) return block("Giocata Survivor non verificabile.");
-      mark(choice.matchweek, "Survivor");
+      if (!isRecord(choice) || !validCalendarId(choice.matchId) || typeof choice.matchweek !== "number") return block("Giocata Survivor non verificabile.");
+      const civilDate = gameWeekDate(choice.matchweek);
+      if (civilDate) {
+        if (key !== gameRoundKey(choice.matchweek) || choice.sessionId !== key || !sportingById.has(choice.matchId)) return block("Giocata settimanale Survivor non verificabile.");
+      } else {
+        if (!validCalendarWeek(choice.matchweek) || key !== `mw${choice.matchweek}` || (choice.sessionId != null && choice.sessionId !== key)) return block("Giocata Survivor non verificabile.");
+        mark(choice.matchweek, "Survivor");
+      }
       markMatch(choice.matchId, "Survivor");
     }
   }
@@ -110,7 +118,10 @@ export function projectSportingCalendar(snapshot: ProtectedCalendarSnapshot, com
   for (const row of e.predictionRounds) {
     const d = row.data;
     if (!Array.isArray(d.selectedMatchIds) || d.selectedMatchIds.some((id: unknown) => !validCalendarId(id))) return block("Round Prediction non verificabile.");
-    if (d.championshipSeasonId === seasonId) mark(d.matchweek, "Prediction");
+    const civilDate = typeof d.matchweek === "number" ? gameWeekDate(d.matchweek) : null;
+    if (civilDate) {
+      if (d.sessionId !== gameRoundKey(d.matchweek as number) || d.weekStart !== civilDate) return block("Round settimanale Prediction non verificabile.");
+    } else if (d.championshipSeasonId === seasonId) mark(d.matchweek, "Prediction");
     for (const matchId of d.selectedMatchIds) markMatch(matchId, "Prediction intercampionato");
     if (isRecord(d.competitionMatchIds)) for (const ids of Object.values(d.competitionMatchIds)) markRefs(ids, "Prediction intercampionato");
   }
@@ -207,6 +218,26 @@ export function projectSportingCalendar(snapshot: ProtectedCalendarSnapshot, com
   }
   if (!assign(0)) {
     if (truncated) throw new CalendarSportingSearchLimited("Ricerca collocazione sportiva non conclusa entro il limite di sicurezza.");
+    // Recovery V2: allow only a complete even, single-round-robin reorganization,
+    // with no removals, withdrawals, or historical membership changes.
+    if (!replaced.size && input.format === "single_round_robin" && command.targetMatchweek === active.size - 1 &&
+        command.targetMatchweek > protectedThrough && !snapshot.withdrawals.length &&
+        snapshot.matches.every(row => row.data.matchType !== "titlePlayoff" && row.data.calendarRecovery !== true)) {
+      try {
+        projectCalendarRecovery({
+          format: input.format, activeTeams: input.teamIds, withdrawnTeams: input.withdrawnTeamIds ?? [],
+          protectedThrough,
+          seasonMatches: regular.map(m => ({ id: m.id, home: String(m.homeTeamId), away: String(m.awayTeamId),
+            sportingWeek: m.matchweek, calendarWeek: m.calendarMatchweek ?? m.matchweek, status: m.status, published: m.published === true })),
+          moves: moves.map(m => ({ matchId: m.matchId, toCalendarWeek: m.calendarMatchweek })),
+          newFixtures: fixtures.map(f => ({ home: f.homeTeamId, away: f.awayTeamId, calendarWeek: f.matchweek })),
+        });
+        return { version: "sporting-v1", protectedThrough, moves, replacements: [], fixtures: fixtures.map(f => ({
+          homeTeamId: f.homeTeamId, awayTeamId: f.awayTeamId, calendarMatchweek: f.matchweek,
+          sportingMatchweek: command.targetMatchweek, sportingMatchweekId: `mw${command.targetMatchweek}`, calendarRecovery: true,
+        })) };
+      } catch { /* No relaxation for an incomplete or invalid organizational schedule. */ }
+    }
     return rejectCandidate("La bozza non consente giornate sportive future complete e senza duplicazioni. Modificare la proposta.");
   }
   return { version: "sporting-v1", protectedThrough, moves, replacements: [...replaced], fixtures: fixtures.map((f, i) => ({

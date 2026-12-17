@@ -89,7 +89,7 @@ export function buildCalendarApplyWriteSet(snapshot: ProtectedCalendarSnapshot, 
     const data: Data = {
       seasonId: c.seasonId, matchType: "regularSeason", matchweek: f.sportingMatchweek,
       matchweekId: f.sportingMatchweekId, homeTeamId: f.homeTeamId, awayTeamId: f.awayTeamId,
-      ...(f.calendarMatchweek !== f.sportingMatchweek ? { calendarMatchweek: f.calendarMatchweek } : {}),
+      ...(f.calendarRecovery ? { calendarRecovery: true, calendarMatchweek: f.calendarMatchweek } : f.calendarMatchweek !== f.sportingMatchweek ? { calendarMatchweek: f.calendarMatchweek } : {}),
       // A new pairing has no approved slot yet. Do not invent dates, times or results.
       date: "", time: isBye ? "00:00" : "", venue: isBye ? "RIPOSO" : "Centro Sportivo Ludi",
       status: isBye ? "cancelled" : "postponed", published: false, ...(isBye ? { isBye: true } : {}),

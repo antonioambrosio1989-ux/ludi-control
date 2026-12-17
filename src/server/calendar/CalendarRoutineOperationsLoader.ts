@@ -8,7 +8,8 @@ import { CalendarRoutineRejected, parseCalendarRoutineCommand, planRoutineChange
 import type { CalendarRoutineCommand, CalendarRoutinePatch } from "../../services/calendar/CalendarRoutineOperations";
 import { validCalendarId, validCalendarWeek } from "../../services/calendar/CalendarReorganizationValidation";
 import { containsId } from "./CalendarSportingProtection";
-import { assertPredictionCutoffUnchanged, assertSurvivorRoundsPreserved } from "./CalendarRoutineGameProtection";
+import { gameWeekDate, gameRoundKey, romeGameDate } from "../../services/games/WeeklyGameSession";
+import { assertPredictionCutoffUnchanged, assertSurvivorRoundsPreserved, assertWeeklyPredictionCutoffPreserved } from "./CalendarRoutineGameProtection";
 import type { CalendarValidationSnapshot } from "./CalendarReorganizationValidator";
 
 const reject = (message: string): never => { throw new CalendarRoutineRejected(message); };
@@ -44,22 +45,36 @@ async function verifyGameAndWithdrawalEvidence(db: Firestore, tx: Transaction, s
     const ids = round.selectedMatchIds as string[];
     const documents = await tx.getAll(...ids.map(id => db.collection("matches").doc(id)));
     const rows = documents.flatMap(doc => doc.exists ? [{ id: doc.id, data: doc.data()! }] : []);
-    assertPredictionCutoffUnchanged(roundId, ids, rows, changes);
+    const civilDate = typeof round.matchweek === "number" ? gameWeekDate(round.matchweek) : null;
+    if (civilDate) {
+      if (round.weekStart !== civilDate || round.sessionId !== gameRoundKey(round.matchweek as number)) reject("Round Prediction settimanale incoerente.");
+      assertWeeklyPredictionCutoffPreserved(roundId, ids, round.closesAt, rows, changes);
+    } else assertPredictionCutoffUnchanged(roundId, ids, rows, changes);
   }
-  const configs = await tx.get(db.collection("gamesSurvivorConfigs").where("seasonId", "==", snapshot.seasonId).limit(1));
+  const configs = await tx.get(db.collection("gamesSurvivorConfigs").where("seasonId", "==", snapshot.seasonId).limit(EVIDENCE_LIMIT + 1));
   const competition = snapshot.season?.competitionId;
   const competitionConfigs = validCalendarId(competition)
-    ? await tx.get(db.collection("gamesSurvivorConfigs").where("competitionId", "==", competition).limit(1)) : undefined;
+    ? await tx.get(db.collection("gamesSurvivorConfigs").where("competitionId", "==", competition).limit(EVIDENCE_LIMIT + 1)) : undefined;
   const entries = await tx.get(db.collection("gamesSurvivorEntries").where("seasonId", "==", snapshot.seasonId).limit(1));
-  if (!configs.empty || (competitionConfigs && !competitionConfigs.empty) || !entries.empty)
-    assertSurvivorRoundsPreserved(snapshot.matches, changes);
+  if (configs.size > EVIDENCE_LIMIT || (competitionConfigs?.size ?? 0) > EVIDENCE_LIMIT) reject("Configurazioni Survivor oltre il limite.");
+  const allConfigs = new Map([...configs.docs, ...(competitionConfigs?.docs ?? [])].map(doc => [doc.id, doc.data()]));
+  const today = romeGameDate();
+  // Only fully migrated, frozen editions may bypass the old dynamic sporting-week guard.
+  const frozen = allConfigs.size > 0 && [...allConfigs.values()].every(config =>
+    config.weeklyState?.seasonId === snapshot.seasonId && Array.isArray(config.weeklyState.legacyRounds) &&
+    Array.isArray(config.weeklyState.rounds) && typeof config.weeklyState.startDate === "string" && config.weeklyState.startDate <= today);
+  if (!frozen && (allConfigs.size > 0 || !entries.empty)) assertSurvivorRoundsPreserved(snapshot.matches, changes);
 }
 
 /** Do not make a late, previously invisible fixture enter an already processed sporting week. */
 async function verifyPublicationHistory(db: Firestore, tx: Transaction, snapshot: CalendarValidationSnapshot, changes: readonly CalendarRoutinePatch[]) {
   const newIds = new Set(changes.filter(change => "published" in change.patch).map(change => change.matchId));
   if (!newIds.size) return;
-  const weeks = snapshot.matches.filter(row => newIds.has(row.id)).map(row => row.data.matchweek as number);
+  const newRows = snapshot.matches.filter(row => newIds.has(row.id));
+  // Recovery additions have no historical sporting membership. Pending evidence and
+  // scheduled kickoff are still verified by the transaction before publication.
+  const weeks = newRows.filter(row => row.data.calendarRecovery !== true).map(row => row.data.matchweek as number);
+  if (!weeks.length) return;
   const minWeek = Math.min(...weeks);
   if (snapshot.matches.some(row => row.data.matchType !== "titlePlayoff" && validCalendarWeek(row.data.matchweek) &&
       row.data.matchweek >= minWeek && (["played", "finished", "walkover"].includes(String(row.data.status)) ||

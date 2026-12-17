@@ -19,6 +19,8 @@ export type Match = {
   matchweekId: string;
   /** Optional organizational placement; sporting matchweek remains unchanged. */
   calendarMatchweek?: number;
+  /** New fixture added by recovery: numeric matchweek is compatibility storage, not historical membership. */
+  calendarRecovery?: true;
 
   homeTeamId: string | number;
   awayTeamId: string | number;

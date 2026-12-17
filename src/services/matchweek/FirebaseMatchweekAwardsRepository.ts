@@ -150,6 +150,7 @@ function mapPublication(
 ): MatchweekAwardsPublication {
   return {
     id: documentId,
+    ...(data.calendarAwardMatchIds === undefined ? {} : { calendarAwardMatchIds: data.calendarAwardMatchIds as string[] }),
     goalOfTheWeek: (() => {
       const value = data.goalOfTheWeek;
       if (!value || typeof value !== "object") return undefined;

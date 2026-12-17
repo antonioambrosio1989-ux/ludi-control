@@ -220,8 +220,7 @@ export const DisciplinaryEngine = {
             lastProcessedMatchweek:
               round.phase ===
                 "regularSeason"
-                ? round
-                    .matchweek
+                ? Math.max(round.matchweek, currentRecord.lastProcessedMatchweek ?? 0)
                 : currentRecord
                     .lastProcessedMatchweek,
           };

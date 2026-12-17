@@ -92,7 +92,7 @@ export async function readCalendarSportingEvidenceInTransaction(db: Firestore, t
       return [key, await boundedRows(tx, q, SEASON_LIMIT, key)] as const;
     })),
     // Round IDs belong to the Championship, but selected matches can belong to any competition.
-    boundedRows(tx, db.collection("gamesPredictionRounds").select("championshipSeasonId", "matchweek", "selectedMatchIds", "competitionMatchIds", "status"), PREDICTION_LIMIT, "Prediction"),
+    boundedRows(tx, db.collection("gamesPredictionRounds").select("championshipSeasonId", "matchweek", "sessionId", "weekStart", "selectedMatchIds", "competitionMatchIds", "status"), PREDICTION_LIMIT, "Prediction"),
     readCalendarReplacementReferences(db, tx, base, replacementIds),
   ]);
   const rows = Object.fromEntries(entries) as unknown as CalendarSportingEvidence["rows"];

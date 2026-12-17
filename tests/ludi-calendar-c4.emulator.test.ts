@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { generateKeyPairSync } from "node:crypto";
 import assert from "node:assert/strict";
 import { beforeAll, beforeEach, afterAll, describe, it, vi } from "vitest";
@@ -551,4 +552,40 @@ describe("FINAL.2 – production opt-in cannot authorize the actual demo SDK dat
     } finally { for (const [key, value] of Object.entries(previous)) vi.stubEnv(key, value); }
     guard(); assert.deepEqual(await state(), before);
   });
+});
+
+describe("Calendar recovery final - full League One proposal", () => {
+  it("writes only moves and new fixtures; historical awards and communications remain byte-for-byte unchanged", async () => {
+    const data = JSON.parse(readFileSync("tests/fixtures/ludi-league-one-recovery.json","utf8"));
+    const team = (name: string) => "team-" + data.activeTeams.indexOf(name);
+    const rows: Row[] = data.seasonMatches.map((m: {id:string;home:string;away:string;sportingWeek:number;calendarWeek:number;status:string;published:boolean}) => ({
+      id:m.id,data:{seasonId,matchType:"regularSeason",date:"2026-12-01",time:"21:30",venue:"Ludi",status:m.status,published:m.published,
+        matchweek:m.sportingWeek,matchweekId:"mw"+m.sportingWeek,calendarMatchweek:m.calendarWeek,homeTeamId:team(m.home),awayTeamId:team(m.away)}
+    }));
+    await seed(data.activeTeams.map((n:string)=>team(n)),rows);
+    await db.doc("matchweekAwards/historic12").set({seasonId,matchweek:12,status:"published",topFiveConfirmed:true,confirmedMvpPlayerId:"old-player"});
+    await db.doc("officialCommunications/historic11").set({seasonId,matchweek:11,status:"published",title:"Historic"});
+    const before=await state();
+    const plan: ReorganizationPlan = {moves:data.moves.map((m:{matchId:string;toCalendarWeek:number})=>({matchId:m.matchId,toMatchweek:m.toCalendarWeek})),
+      fixtures:data.newFixtures.map((m:{home:string;away:string;calendarWeek:number})=>({matchweek:m.calendarWeek,homeTeamId:team(m.home),awayTeamId:team(m.away)})),replacedMatchIds:[]};
+    const c=await review(await validation(plan,13,true));
+    const receipt=await apply(c); const after=await state();
+    verifyWrites(before,after,receipt);
+    assert.equal(receipt.movedMatchIds.length,5);assert.equal(receipt.createdMatchIds.length,8);
+    assert.equal((await db.collection("matches").get()).size,91);
+    for(const id of receipt.movedMatchIds) {
+      const expected=plan.moves.find(m=>m.matchId===id)!;
+      assert.deepEqual(after.get("matches/"+id)?.data,{...before.get("matches/"+id)?.data,calendarMatchweek:expected.toMatchweek});
+    }
+    const created=receipt.createdMatchIds.filter(id=>after.get("matches/"+id)?.data.calendarMatchweek===11);
+    assert.equal(created.length,2);
+    for(const id of created) {
+      assert.equal(after.get("matches/"+id)?.data.calendarRecovery,true);
+      assert.equal(after.get("matches/"+id)?.data.published,false);
+      await savedRoutine(await routineSchedule(id),[id]);
+    }
+    await savedRoutine(await routinePublication(11),created);
+    assert.deepEqual((await state()).get("matchweekAwards/historic12"),before.get("matchweekAwards/historic12"));
+    assert.deepEqual((await state()).get("officialCommunications/historic11"),before.get("officialCommunications/historic11"));
+  }, 90000);
 });

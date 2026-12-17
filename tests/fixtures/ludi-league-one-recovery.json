@@ -1,0 +1,834 @@
+{
+  "format": "single_round_robin",
+  "activeTeams": [
+    "Doncaster",
+    "Bradford",
+    "Wigan",
+    "Wimbledon",
+    "Sheffield Wed",
+    "Notts",
+    "Leicester",
+    "Oxford",
+    "Milton Keynes",
+    "Reading",
+    "Stockport",
+    "Blackpool",
+    "Southampton",
+    "Wycombe"
+  ],
+  "withdrawnTeams": [],
+  "seasonMatches": [
+    {
+      "id": "5ORbJshr2Pris98UR8VT",
+      "home": "Southampton",
+      "away": "Oxford",
+      "sportingWeek": 2,
+      "calendarWeek": 2,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "6OZ4cnN617ehMlbcAlmn",
+      "home": "Leicester",
+      "away": "Reading",
+      "sportingWeek": 11,
+      "calendarWeek": 11,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "im7Bwsd3AmvldGyTAVzt",
+      "home": "Southampton",
+      "away": "Leicester",
+      "sportingWeek": 8,
+      "calendarWeek": 8,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "aeFc9s8VLFEVEgrN6qJS",
+      "home": "Bradford",
+      "away": "Wigan",
+      "sportingWeek": 1,
+      "calendarWeek": 1,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "99lhhJphgQKo8mp635OC",
+      "home": "Bradford",
+      "away": "Wimbledon",
+      "sportingWeek": 8,
+      "calendarWeek": 8,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "xchhLDfqyGBW5f1RdzV1",
+      "home": "Blackpool",
+      "away": "Wimbledon",
+      "sportingWeek": 4,
+      "calendarWeek": 4,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "GfF3WTp3iVATN2KBNjKB",
+      "home": "Reading",
+      "away": "Wimbledon",
+      "sportingWeek": 12,
+      "calendarWeek": 12,
+      "status": "walkover",
+      "published": true
+    },
+    {
+      "id": "YYUgPsdI2zfsbOhVNGoR",
+      "home": "Oxford",
+      "away": "Doncaster",
+      "sportingWeek": 8,
+      "calendarWeek": 8,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "9rOmfwsH8TC5iJUs6R8U",
+      "home": "Stockport",
+      "away": "Bradford",
+      "sportingWeek": 6,
+      "calendarWeek": 6,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "gNJ8G391NUFz45tNkSbk",
+      "home": "Reading",
+      "away": "Blackpool",
+      "sportingWeek": 5,
+      "calendarWeek": 5,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "hA9lxklw015X72lDIZnb",
+      "home": "Wycombe",
+      "away": "Leicester",
+      "sportingWeek": 4,
+      "calendarWeek": 4,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "W9JDqAROZGepUC0xWpTV",
+      "home": "Oxford",
+      "away": "Wycombe",
+      "sportingWeek": 5,
+      "calendarWeek": 5,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "axXA2KI2Q7XGLRfabme5",
+      "home": "Wigan",
+      "away": "Reading",
+      "sportingWeek": 8,
+      "calendarWeek": 8,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "3uaqG17SxWm2wdOT0ZeA",
+      "home": "Southampton",
+      "away": "Notts",
+      "sportingWeek": 4,
+      "calendarWeek": 4,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "YOZGCShjUZOk9pGtevTr",
+      "home": "Bradford",
+      "away": "Reading",
+      "sportingWeek": 3,
+      "calendarWeek": 3,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "zWO0AKSNZEYvx6HryMxZ",
+      "home": "Oxford",
+      "away": "Leicester",
+      "sportingWeek": 1,
+      "calendarWeek": 1,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "SjfKdPdzCbiM7LMXDJji",
+      "home": "Leicester",
+      "away": "Wigan",
+      "sportingWeek": 9,
+      "calendarWeek": 9,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "9S15hANQlHpBpTco2cAv",
+      "home": "Oxford",
+      "away": "Stockport",
+      "sportingWeek": 11,
+      "calendarWeek": 11,
+      "status": "walkover",
+      "published": true
+    },
+    {
+      "id": "ckZAAbGoMQ62aQvVeX64",
+      "home": "Oxford",
+      "away": "Notts",
+      "sportingWeek": 10,
+      "calendarWeek": 10,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "5Fj9VpGtkqraeP2hDyrV",
+      "home": "Blackpool",
+      "away": "Stockport",
+      "sportingWeek": 3,
+      "calendarWeek": 3,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "5E2Ye2PJFq3xnHHFvIXc",
+      "home": "Bradford",
+      "away": "Southampton",
+      "sportingWeek": 11,
+      "calendarWeek": 11,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "h8nQlgxqfortriXR1XpM",
+      "home": "Milton Keynes",
+      "away": "Sheffield Wed",
+      "sportingWeek": 1,
+      "calendarWeek": 1,
+      "status": "postponed",
+      "published": true
+    },
+    {
+      "id": "kRdcbRoA4zOHEmv0QdQC",
+      "home": "Wimbledon",
+      "away": "Southampton",
+      "sportingWeek": 1,
+      "calendarWeek": 1,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "5chtXsroMNdE7OsDcajn",
+      "home": "Milton Keynes",
+      "away": "Stockport",
+      "sportingWeek": 2,
+      "calendarWeek": 2,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "S9pbg5uoS4XSZBaIBrwP",
+      "home": "Stockport",
+      "away": "Leicester",
+      "sportingWeek": 10,
+      "calendarWeek": 10,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "05cAjCf6IibZOEE0SkZw",
+      "home": "Blackpool",
+      "away": "Bradford",
+      "sportingWeek": 9,
+      "calendarWeek": 9,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "DBXNI0ZWcH9btyEnBvws",
+      "home": "Sheffield Wed",
+      "away": "Southampton",
+      "sportingWeek": 9,
+      "calendarWeek": 9,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "Lq4U1iPEf6JG1zz8Jkll",
+      "home": "Milton Keynes",
+      "away": "Bradford",
+      "sportingWeek": 4,
+      "calendarWeek": 4,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "HflbHo7BVh0YUFVXmSEH",
+      "home": "Wigan",
+      "away": "Southampton",
+      "sportingWeek": 6,
+      "calendarWeek": 6,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "sJsWlRBA3asg2e2RR84e",
+      "home": "Stockport",
+      "away": "Reading",
+      "sportingWeek": 1,
+      "calendarWeek": 1,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "sjPo69PN1gR5kFWOCUHg",
+      "home": "Sheffield Wed",
+      "away": "Bradford",
+      "sportingWeek": 2,
+      "calendarWeek": 2,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "jov5VWYXT6iCDtvWmGaD",
+      "home": "Doncaster",
+      "away": "Milton Keynes",
+      "sportingWeek": 3,
+      "calendarWeek": 3,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "MhKZExrXLFKm1EDpNoGE",
+      "home": "Southampton",
+      "away": "Doncaster",
+      "sportingWeek": 12,
+      "calendarWeek": 12,
+      "status": "scheduled",
+      "published": true
+    },
+    {
+      "id": "OpBMtK2RujjwILZOLVV1",
+      "home": "Wycombe",
+      "away": "Reading",
+      "sportingWeek": 6,
+      "calendarWeek": 6,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "iHmVO6AVgQ0oaQDnjsaT",
+      "home": "Stockport",
+      "away": "Notts",
+      "sportingWeek": 8,
+      "calendarWeek": 8,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "hTaYcU7TjgRmd71BOqRZ",
+      "home": "Wigan",
+      "away": "Milton Keynes",
+      "sportingWeek": 12,
+      "calendarWeek": 12,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "EzYIpDVjsPrw3zmVA2Oq",
+      "home": "Doncaster",
+      "away": "Notts",
+      "sportingWeek": 6,
+      "calendarWeek": 6,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "dGIE8avJX6ju0Es3F4EH",
+      "home": "Wimbledon",
+      "away": "Wigan",
+      "sportingWeek": 11,
+      "calendarWeek": 11,
+      "status": "postponed",
+      "published": true
+    },
+    {
+      "id": "2XWO1HJuL2sZ7rGZuPh0",
+      "home": "Leicester",
+      "away": "Sheffield Wed",
+      "sportingWeek": 3,
+      "calendarWeek": 3,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "7xGiWtEfUQLh2Pt1YwkD",
+      "home": "Milton Keynes",
+      "away": "Notts",
+      "sportingWeek": 11,
+      "calendarWeek": 11,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "AdKsuBaV4IwcygHLSKHL",
+      "home": "Bradford",
+      "away": "Doncaster",
+      "sportingWeek": 5,
+      "calendarWeek": 5,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "uSwH8JKCrMeeWnwtXKtZ",
+      "home": "Wimbledon",
+      "away": "Milton Keynes",
+      "sportingWeek": 10,
+      "calendarWeek": 10,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "UWFeEHqFglrH7Er2xkrS",
+      "home": "Reading",
+      "away": "Oxford",
+      "sportingWeek": 9,
+      "calendarWeek": 9,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "tkWvuXlNx0sza7f95FOi",
+      "home": "Notts",
+      "away": "Wimbledon",
+      "sportingWeek": 9,
+      "calendarWeek": 9,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "UbriGWcuD6VFYBz01ZDU",
+      "home": "Notts",
+      "away": "Wigan",
+      "sportingWeek": 3,
+      "calendarWeek": 3,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "IYEbYXGJwr4O0PbAlb5h",
+      "home": "Wimbledon",
+      "away": "Stockport",
+      "sportingWeek": 5,
+      "calendarWeek": 5,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "tX9g6qtHFPZsJ5XhLPaZ",
+      "home": "Doncaster",
+      "away": "Stockport",
+      "sportingWeek": 9,
+      "calendarWeek": 9,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "cQ0BowtWUzOB87L1vCyK",
+      "home": "Blackpool",
+      "away": "Wycombe",
+      "sportingWeek": 12,
+      "calendarWeek": 12,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "AZ7n3KjvZBmkyUavgpRD",
+      "home": "Southampton",
+      "away": "Blackpool",
+      "sportingWeek": 10,
+      "calendarWeek": 10,
+      "status": "walkover",
+      "published": true
+    },
+    {
+      "id": "8q9FXTdFisOyZyYqu1iD",
+      "home": "Wigan",
+      "away": "Wycombe",
+      "sportingWeek": 2,
+      "calendarWeek": 2,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "VgKQH76UVZBHUVUbSvNB",
+      "home": "Doncaster",
+      "away": "Leicester",
+      "sportingWeek": 7,
+      "calendarWeek": 7,
+      "status": "postponed",
+      "published": true
+    },
+    {
+      "id": "XSnDDfytJblN7D70PyJd",
+      "home": "Reading",
+      "away": "Sheffield Wed",
+      "sportingWeek": 10,
+      "calendarWeek": 10,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "FDm3iAV7mixvqsFnYKX6",
+      "home": "Doncaster",
+      "away": "Wycombe",
+      "sportingWeek": 11,
+      "calendarWeek": 11,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "gYGVDi3HotpGz1E4dEfA",
+      "home": "Oxford",
+      "away": "Sheffield Wed",
+      "sportingWeek": 4,
+      "calendarWeek": 4,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "wWAC8nlwJ1Dj83lNnAhR",
+      "home": "Doncaster",
+      "away": "Wimbledon",
+      "sportingWeek": 2,
+      "calendarWeek": 2,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "jJF0KRvAR7BfS9Akrvai",
+      "home": "Wycombe",
+      "away": "Milton Keynes",
+      "sportingWeek": 9,
+      "calendarWeek": 9,
+      "status": "walkover",
+      "published": true
+    },
+    {
+      "id": "ZNicJ6ZdENdokCX8icxC",
+      "home": "Wycombe",
+      "away": "Notts",
+      "sportingWeek": 1,
+      "calendarWeek": 1,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "l7qbxSCv64ZtsgWhupL9",
+      "home": "Notts",
+      "away": "Bradford",
+      "sportingWeek": 7,
+      "calendarWeek": 7,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "y4C3RhdqM8dGnh3cxKaB",
+      "home": "Reading",
+      "away": "Doncaster",
+      "sportingWeek": 4,
+      "calendarWeek": 4,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "2KHmVR33pZom8laV7phf",
+      "home": "Reading",
+      "away": "Notts",
+      "sportingWeek": 2,
+      "calendarWeek": 2,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "19gJzDE1GjGZ3zrj3QyA",
+      "home": "Southampton",
+      "away": "Milton Keynes",
+      "sportingWeek": 5,
+      "calendarWeek": 5,
+      "status": "walkover",
+      "published": true
+    },
+    {
+      "id": "2JC7ru0WjU5Mqx18KCdC",
+      "home": "Sheffield Wed",
+      "away": "Wimbledon",
+      "sportingWeek": 6,
+      "calendarWeek": 6,
+      "status": "walkover",
+      "published": true
+    },
+    {
+      "id": "kzS5L7Ag794OHtBtOaJU",
+      "home": "Wycombe",
+      "away": "Sheffield Wed",
+      "sportingWeek": 8,
+      "calendarWeek": 8,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "jveoqajgxjHbMPxKG7MX",
+      "home": "Leicester",
+      "away": "Blackpool",
+      "sportingWeek": 2,
+      "calendarWeek": 2,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "2OSzXqYo3mCRX7iEwaOh",
+      "home": "Wigan",
+      "away": "Sheffield Wed",
+      "sportingWeek": 5,
+      "calendarWeek": 5,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "bMnwy5u80kt6LcFbfHp0",
+      "home": "Wigan",
+      "away": "Doncaster",
+      "sportingWeek": 10,
+      "calendarWeek": 10,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "umTItgDdwEVfOzt8Vatg",
+      "home": "Sheffield Wed",
+      "away": "Stockport",
+      "sportingWeek": 7,
+      "calendarWeek": 7,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "jivngPWF1fietQfuvSvW",
+      "home": "Blackpool",
+      "away": "Doncaster",
+      "sportingWeek": 1,
+      "calendarWeek": 1,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "NraLWHF5y2ZCLUGurGzD",
+      "home": "Blackpool",
+      "away": "Oxford",
+      "sportingWeek": 6,
+      "calendarWeek": 6,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "4RkrOq06L2jqDx5OpJGk",
+      "home": "Blackpool",
+      "away": "Wigan",
+      "sportingWeek": 7,
+      "calendarWeek": 7,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "m5RD6NGt73XFfy2vcsa3",
+      "home": "Notts",
+      "away": "Sheffield Wed",
+      "sportingWeek": 12,
+      "calendarWeek": 12,
+      "status": "scheduled",
+      "published": true
+    },
+    {
+      "id": "3u4QuyEtM433zdlR6PnB",
+      "home": "Milton Keynes",
+      "away": "Blackpool",
+      "sportingWeek": 8,
+      "calendarWeek": 8,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "DA4SYAEw7KC5f2TyF7l3",
+      "home": "Wycombe",
+      "away": "Southampton",
+      "sportingWeek": 3,
+      "calendarWeek": 3,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "LohNKopdZCoj0nxB19CC",
+      "home": "Reading",
+      "away": "Southampton",
+      "sportingWeek": 7,
+      "calendarWeek": 7,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "IEndn0x1e8qun8kAZUnj",
+      "home": "Leicester",
+      "away": "Milton Keynes",
+      "sportingWeek": 6,
+      "calendarWeek": 6,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "JpeAq6NfDGUWoAO2SCW7",
+      "home": "Wimbledon",
+      "away": "Oxford",
+      "sportingWeek": 3,
+      "calendarWeek": 3,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "LbaiEaoAooKey4unu8yc",
+      "home": "Notts",
+      "away": "Leicester",
+      "sportingWeek": 5,
+      "calendarWeek": 5,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "eoM36TyhXOjLjweqR9oZ",
+      "home": "Leicester",
+      "away": "Bradford",
+      "sportingWeek": 12,
+      "calendarWeek": 12,
+      "status": "scheduled",
+      "published": true
+    },
+    {
+      "id": "fmOPPSZI2ajnLEMRvEkB",
+      "home": "Milton Keynes",
+      "away": "Oxford",
+      "sportingWeek": 7,
+      "calendarWeek": 7,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "q9miNcSd9ghjvCGFkBn4",
+      "home": "Wimbledon",
+      "away": "Wycombe",
+      "sportingWeek": 7,
+      "calendarWeek": 7,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "b1RMoQ1jAsZMNTWiMUSY",
+      "home": "Stockport",
+      "away": "Wigan",
+      "sportingWeek": 4,
+      "calendarWeek": 4,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "N7p7bIBYcnwJOoBjTFuu",
+      "home": "Sheffield Wed",
+      "away": "Blackpool",
+      "sportingWeek": 11,
+      "calendarWeek": 11,
+      "status": "played",
+      "published": true
+    },
+    {
+      "id": "ulHNvRTOgDW1Ptxdfhgw",
+      "home": "Bradford",
+      "away": "Wycombe",
+      "sportingWeek": 10,
+      "calendarWeek": 10,
+      "status": "played",
+      "published": true
+    }
+  ],
+  "moves": [
+    {
+      "matchId": "9S15hANQlHpBpTco2cAv",
+      "toCalendarWeek": 12
+    },
+    {
+      "matchId": "FDm3iAV7mixvqsFnYKX6",
+      "toCalendarWeek": 2
+    },
+    {
+      "matchId": "dGIE8avJX6ju0Es3F4EH",
+      "toCalendarWeek": 2
+    },
+    {
+      "matchId": "8q9FXTdFisOyZyYqu1iD",
+      "toCalendarWeek": 13
+    },
+    {
+      "matchId": "wWAC8nlwJ1Dj83lNnAhR",
+      "toCalendarWeek": 11
+    }
+  ],
+  "protectedThrough": 12,
+  "newFixtures": [
+    {
+      "home": "Oxford",
+      "away": "Wigan",
+      "calendarWeek": 11
+    },
+    {
+      "home": "Wycombe",
+      "away": "Stockport",
+      "calendarWeek": 11
+    },
+    {
+      "home": "Notts",
+      "away": "Blackpool",
+      "calendarWeek": 13
+    },
+    {
+      "home": "Bradford",
+      "away": "Oxford",
+      "calendarWeek": 13
+    },
+    {
+      "home": "Sheffield Wed",
+      "away": "Doncaster",
+      "calendarWeek": 13
+    },
+    {
+      "home": "Wimbledon",
+      "away": "Leicester",
+      "calendarWeek": 13
+    },
+    {
+      "home": "Milton Keynes",
+      "away": "Reading",
+      "calendarWeek": 13
+    },
+    {
+      "home": "Southampton",
+      "away": "Stockport",
+      "calendarWeek": 13
+    }
+  ]
+}

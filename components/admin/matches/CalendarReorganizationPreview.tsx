@@ -274,7 +274,7 @@ export default function CalendarReorganizationPreview({ snapshot, seasonId, team
           {visibleServerCheck.result.status === "valid" && visibleServerCheck.result.sporting && <div className="space-y-2">
             <p>Giornate sportive protette fino alla MW {visibleServerCheck.result.sporting.protectedThrough}.</p>
             {visibleServerCheck.result.sporting.moves.map(move => <p key={move.matchId}>Partita {move.matchId}: calendario MW {move.fromCalendarMatchweek} → {move.calendarMatchweek}; sportiva MW {move.sportingMatchweek} invariata.</p>)}
-            {visibleServerCheck.result.sporting.fixtures.map((fixture, index) => <p key={`${fixture.homeTeamId}-${fixture.awayTeamId}-${index}`}>{name(fixture.homeTeamId)} / {name(fixture.awayTeamId)}: calendario MW {fixture.calendarMatchweek}, sportiva MW {fixture.sportingMatchweek}.</p>)}
+            {visibleServerCheck.result.sporting.fixtures.map((fixture, index) => <p key={`${fixture.homeTeamId}-${fixture.awayTeamId}-${index}`}>{name(fixture.homeTeamId)} / {name(fixture.awayTeamId)}: calendario MW {fixture.calendarMatchweek}, {fixture.calendarRecovery ? "recupero nuovo, nessuna giornata storica" : `sportiva MW ${fixture.sportingMatchweek}`}.</p>)}
             <p>Esito riferito alla bozza e al momento della lettura; il server ripeterà tutti i controlli in transazione prima del salvataggio.</p>
           </div>}
         </div>}

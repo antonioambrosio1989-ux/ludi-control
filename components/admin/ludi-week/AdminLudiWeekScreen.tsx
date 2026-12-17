@@ -9,6 +9,9 @@ import {
 } from "react";
 
 import AppShell from "@/components/ui/AppShell";
+import { awardMatchesForWeek, awardMatchIds, awardsAssigned } from "@/src/services/calendar/CalendarAwardMembership";
+import { getCalendarMatchweek } from "@/src/services/calendar/CalendarPlacement";
+import type { MatchweekAwardsPublication } from "@/src/types/MatchweekAwardsPublication";
 import GoalOfTheWeekEditor from "./GoalOfTheWeekEditor";
 import { goalOfTheWeekScorerIds } from "@/src/services/matchweek/GoalOfTheWeek";
 import type { GoalOfTheWeekSelection } from "@/src/types/MatchweekAwardsPublication";
@@ -211,15 +214,23 @@ export default function MatchweekAdmin() {
    * ==========================================================
    */
 
+  const [awardPublications, setAwardPublications] = useState<{ seasonId: string; rows: MatchweekAwardsPublication[] }>();
+  useEffect(() => {
+    if (!currentSeasonId) return;
+    return FirebaseMatchweekAwardsRepository.subscribePublishedBySeason(currentSeasonId,
+      rows => setAwardPublications({ seasonId: currentSeasonId, rows }));
+  }, [currentSeasonId]);
+  const publishedAwardRows = useMemo(() => awardPublications?.seasonId === currentSeasonId ? awardPublications?.rows ?? [] : [], [awardPublications, currentSeasonId]);
   const completedMatchweeks =
     useMemo(() => {
-      return buildCompletedMatchweeks({
-        matches,
-        reports,
-      });
+      return [...new Set([
+        ...buildCompletedMatchweeks({ matches: matches.map(match => ({ ...match, matchweek: getCalendarMatchweek(match) })), reports }),
+        ...publishedAwardRows.filter(awardsAssigned).map(row => row.matchweek),
+      ])].sort((a,b) => a-b);
     }, [
       matches,
       reports,
+      publishedAwardRows,
     ]);
 
   const effectiveMatchweek =
@@ -236,9 +247,15 @@ export default function MatchweekAdmin() {
 
   const [instagramRefreshKey, setInstagramRefreshKey] = useState(0);
   const [loadedSelectionKey, setLoadedSelectionKey] = useState("");
+  const [loadedAwardPublication, setLoadedAwardPublication] = useState<{ key: string; publication?: MatchweekAwardsPublication }>();
   const selectionKey = `${currentSeasonId ?? ""}:${effectiveMatchweek ?? ""}`;
   const selectionKeyRef = useRef(selectionKey);
   useEffect(() => { selectionKeyRef.current = selectionKey; }, [selectionKey]);
+  const awardPublication = publishedAwardRows.find(row => row.matchweek === effectiveMatchweek) ??
+    (loadedAwardPublication?.key === selectionKey ? loadedAwardPublication.publication : undefined);
+  const awardMatches = useMemo(() => effectiveMatchweek === null ? [] :
+    awardMatchesForWeek(matches, effectiveMatchweek, awardPublication), [matches, effectiveMatchweek, awardPublication]);
+  const reviewedAwardMatchIds = awardMatchIds(awardMatches);
   const goalPost = useInstagramFeaturePost("gotw", effectiveMatchweek, selectedCompetition?.id, instagramRefreshKey);
 
   /*
@@ -260,7 +277,7 @@ export default function MatchweekAdmin() {
         matchweek:
           effectiveMatchweek,
 
-        matches,
+        matches: awardMatches,
 
         reports:
           reports.map(
@@ -284,7 +301,7 @@ export default function MatchweekAdmin() {
       });
     }, [
       effectiveMatchweek,
-      matches,
+      awardMatches,
       reports,
       players,
       teams,
@@ -419,6 +436,7 @@ export default function MatchweekAdmin() {
           return;
         }
 
+        setLoadedAwardPublication({ key: selectionKey, publication });
         setSavedGotw(publication?.goalOfTheWeek ?? null);
         setLoadedSelectionKey(selectionKey);
         setPublicationStatus(publication?.ludiWeekPublished ? "published" : null);
@@ -537,6 +555,7 @@ export default function MatchweekAdmin() {
       await FirebaseMatchweekAwardsRepository.save({
         seasonId: currentSeasonId,
         matchweek: effectiveMatchweek,
+        reviewedAwardMatchIds,
         suggestedMvpPlayerId: legacySuggestions.suggestedMvpPlayerId,
         suggestedLineup: legacySuggestions.suggestedLineup,
         confirmedLineup: {
@@ -654,6 +673,7 @@ export default function MatchweekAdmin() {
       await FirebaseMatchweekAwardsRepository.save({
         seasonId: currentSeasonId,
         matchweek: effectiveMatchweek,
+        reviewedAwardMatchIds,
         suggestedMvpPlayerId: legacySuggestions.suggestedMvpPlayerId,
         confirmedMvpPlayerId,
         confirmedMvpPlayer:
@@ -844,6 +864,7 @@ export default function MatchweekAdmin() {
       await FirebaseMatchweekAwardsRepository.save({
         seasonId: currentSeasonId,
         matchweek: effectiveMatchweek,
+        reviewedAwardMatchIds,
         suggestedMvpPlayerId: legacySuggestions.suggestedMvpPlayerId,
         confirmedMvpPlayerId,
         confirmedMvpPlayer:
@@ -1104,8 +1125,8 @@ export default function MatchweekAdmin() {
               seasonId={currentSeasonId}
               matchweek={effectiveMatchweek}
               initial={savedGotw}
-              onSaved={next => { if (selectionKeyRef.current === selectionKey) setSavedGotw(next); }}
-              options={matches.filter(match => match.matchweek === effectiveMatchweek).map(match => {
+              onSaved={next => { if (selectionKeyRef.current === selectionKey) { setSavedGotw(next); void FirebaseMatchweekAwardsRepository.getByMatchweek({ seasonId: currentSeasonId, matchweek: effectiveMatchweek }).then(publication => { if (selectionKeyRef.current === selectionKey) setLoadedAwardPublication({ key: selectionKey, publication }); }).catch(() => setLoadedSelectionKey("")); } }}
+              options={awardMatches.map(match => {
                 const report = reports.find(row => row.matchId === match.id);
                 const name = (id: string | number) => teams.find(team => String(team.id) === String(id))?.name ?? String(id);
                 const scorerIds = goalOfTheWeekScorerIds(match, report, currentSeasonId, effectiveMatchweek);

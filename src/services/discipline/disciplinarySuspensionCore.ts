@@ -1,3 +1,4 @@
+import { calendarSuspensionDecision } from "./CalendarSuspensionOrder";
 import {
   DisciplinaryEngine,
 } from "@/src/services/discipline/DisciplinaryEngine";
@@ -42,6 +43,7 @@ export const createDisciplinarySuspensionService = (repository: SuspensionServin
   matchId,
   matchweek,
   playedTeamIds,
+  calendarMatches,
 }: {
   seasonId: string;
 
@@ -55,6 +57,7 @@ export const createDisciplinarySuspensionService = (repository: SuspensionServin
 
   playedTeamIds:
     string[];
+  calendarMatches?: readonly { id: string; date: string; time: string; matchweek: number }[];
 }): Promise<
   ServeMatchweekSuspensionsResult
 > {
@@ -153,6 +156,9 @@ export const createDisciplinarySuspensionService = (repository: SuspensionServin
         ),
     ]);
 
+  const calendarDecisions = new Map(calendarMatches ? activeSuspensions
+    .filter(s => normalizedPlayedTeamIds.has(String(s.teamId)))
+    .map(s => [s.id, calendarSuspensionDecision(s, normalizedMatchId, calendarMatches)] as const) : []);
   const recordsByPlayerId =
     new Map<
       string,
@@ -217,7 +223,10 @@ export const createDisciplinarySuspensionService = (repository: SuspensionServin
      * non viene applicato perché non esiste
      * la Matchweek.
      */
+    const chronological = calendarDecisions.get(suspension.id);
+    if (chronological === false) continue;
     if (
+      chronological === undefined &&
       matchweek !==
         undefined &&
       suspension
@@ -258,6 +267,7 @@ export const createDisciplinarySuspensionService = (repository: SuspensionServin
      * Serve soprattutto in Regular Season.
      */
     if (
+      chronological === undefined &&
       matchweek !==
         undefined &&
       servedMatchweeks.includes(

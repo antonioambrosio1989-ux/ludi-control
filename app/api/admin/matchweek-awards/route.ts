@@ -1,5 +1,8 @@
 import "server-only";
 import type { NextRequest } from "next/server";
+import type { Transaction } from "firebase-admin/firestore";
+import { awardMatchesForWeek, awardMatchIds, awardsAssigned } from "@/src/services/calendar/CalendarAwardMembership";
+import { hasCalendarOverride } from "@/src/services/calendar/CalendarPlacement";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
@@ -14,6 +17,25 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 const reply = (data: object, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const MAX_BYTES = 512 * 1024;
+// Read the calendar in the same transaction as awards; legacy awards remain untouched.
+async function resolveCalendarAwards(tx: Transaction, seasonId: string, week: number, existing?: Record<string, unknown>) {
+  const snapshot = await tx.get(adminDb.collection("matches").where("seasonId", "==", seasonId));
+  const matches = snapshot.docs.flatMap(row => {
+    const d = row.data();
+    return typeof d.matchweek === "number" && (d.matchType === undefined || d.matchType === "regularSeason") ?
+      [{ ...d, id: row.id, matchweek: d.matchweek as number, calendarMatchweek: d.calendarMatchweek as number | undefined,
+        matchType: d.matchType as string | undefined, calendarRecovery: d.calendarRecovery === true, homeTeamId: d.homeTeamId, awayTeamId: d.awayTeamId, published: d.published }] : [];
+  });
+  const changed = matches.some(m => hasCalendarOverride(m) || m.calendarRecovery) || existing?.calendarAwardMatchIds !== undefined;
+  if (!changed) return { changed, ids: [] as string[] };
+  const registrations = await tx.get(adminDb.collection("seasons").doc(seasonId).collection("withdrawalRegistrations"));
+  const verified = verifyWithdrawalPublishedSnapshot(seasonId, registrations.docs.map(row => row.data()));
+  const excluded = new Set(verified.filter(row => row.state === "active" && row.policy === "void_all").map(row => row.teamId));
+  const selected = awardMatchesForWeek(matches.filter(m => !excluded.has(String(m.homeTeamId)) && !excluded.has(String(m.awayTeamId))), week, existing);
+  // A new unpublished fixture must not disappear from the award review.
+  if (!awardsAssigned(existing) && (!selected.length || selected.some(m => m.published !== true))) throw new Error("STALE_AWARDS_CALENDAR");
+  return { changed, ids: awardMatchIds(selected) };
+}
 export async function POST(request: NextRequest) {
   try { await requireAdminApi(request); }
   catch { return reply({ error: "Accesso amministratore richiesto." }, 403); }
@@ -28,10 +50,16 @@ export async function POST(request: NextRequest) {
     await adminDb.runTransaction(async tx => {
       await assertPlayerMergeUnlocked(adminDb, tx);
       const before = await tx.get(ref);
+      const existing = before.data();
+      const resolved = await resolveCalendarAwards(tx, String(data.seasonId), Number(data.matchweek), existing);
+      const reviewed = (input as Record<string, unknown>).reviewedAwardMatchIds;
+      const freeze = resolved.changed && awardsAssigned(data) && !awardsAssigned(existing);
+      if ((freeze || existing?.calendarAwardMatchIds !== undefined) && (!Array.isArray(reviewed) || JSON.stringify([...reviewed].sort()) !== JSON.stringify(resolved.ids)))
+        throw new Error("STALE_AWARDS_CALENDAR");
       // Top-level replacements remove obsolete nested values, while fields not
       // supplied by the existing client (including legacy metadata) survive.
       await assertMatchweekAwardReferencesAvailable(adminDb, tx, { ...before.data(), ...data });
-      const write = { ...data, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() };
+      const write = { ...data, ...(freeze ? { calendarAwardMatchIds: resolved.ids } : {}), createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() };
       const shadow = await prepareShadowIndex(adminDb, tx);
       stageShadowIndex(adminDb, tx, shadow, [{path: ref.path, after: { ...before.data(), ...write }}]);
       tx.set(ref, write, { mergeFields: Object.keys(write) });
@@ -40,6 +68,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
     if (code === "INVALID_AWARDS" || code === "INVALID_PUBLICATION") return reply({ code, error: "Dati dei premi o della pubblicazione non validi." }, 400);
+    if (code === "STALE_AWARDS_CALENDAR") return reply({ code, error: "Calendario modificato o non ancora pubblicato. Aggiorna la giornata prima di assegnare i premi." }, 409);
     if (code === "PLAYER_MERGE_BUSY") return reply({ code, error: "Unione o ripristino giocatori in corso. Riprova dopo la conclusione." }, 409);
     if (code === "STALE_AWARDS_PLAYER") return reply({ code, error: "I premi contengono un giocatore unificato. Aggiorna la pagina e correggi i riferimenti." }, 409);
     if (code === "AWARDS_TOO_LARGE") return reply({ code, error: "Troppi identificativi da verificare." }, 413);
@@ -75,6 +104,7 @@ export async function PATCH(request: NextRequest) {
       if (!season.exists || typeof season.data()?.competitionId !== "string" ||
           (existing && (existing.seasonId !== seasonId || existing.matchweek !== matchweek))) throw new Error("INVALID_GOTW");
       if (!sameGoalOfTheWeek(parseGoalOfTheWeek(existing?.goalOfTheWeek ?? null), expected)) throw new Error("STALE_GOTW");
+      const resolved = selection ? await resolveCalendarAwards(tx, seasonId, matchweek, existing) : undefined;
       if (selection) {
         const [match, report, player] = await tx.getAll(
           adminDb.collection("matches").doc(selection.matchId),
@@ -85,16 +115,18 @@ export async function PATCH(request: NextRequest) {
         const verified = verifyWithdrawalPublishedSnapshot(seasonId, registrations.docs.map(row => row.data()));
         const m = match.data();
         if (!m || !player.exists || player.data()?.competitionId !== season.data()?.competitionId ||
-            !goalOfTheWeekScorerIds({ ...m, id: match.id }, report.data(), seasonId, matchweek).includes(selection.playerId) ||
+            (resolved?.changed && !resolved.ids.includes(match.id)) ||
+            !goalOfTheWeekScorerIds({ ...m, id: match.id, matchweek: resolved?.changed ? matchweek : m.matchweek }, report.data(), seasonId, matchweek).includes(selection.playerId) ||
             verified.some(row => row.state === "active" && row.policy === "void_all" &&
               [String(m.homeTeamId), String(m.awayTeamId)].includes(row.teamId))) throw new Error("INVALID_GOTW_SCORER");
       }
       if (!existing && !selection) return;
       const emptyLineup = { goalkeeperPlayerId: null, defenderPlayerIds: [], forwardPlayerIds: [], outfieldPlayerIds: [] };
-      const write = existing ? { goalOfTheWeek: selection } : {
+      const frozen = resolved?.changed && selection && !awardsAssigned(existing) ? { calendarAwardMatchIds: resolved.ids } : {};
+      const write = existing ? { goalOfTheWeek: selection, ...frozen } : {
         seasonId, matchweek, status: "draft",
         suggestedLineup: emptyLineup, confirmedLineup: emptyLineup, confirmedTeamOfWeekPlayers: [],
-        goalOfTheWeek: selection, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
+        goalOfTheWeek: selection, ...frozen, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
       };
       const after = { ...existing, ...write };
       await assertMatchweekAwardReferencesAvailable(adminDb, tx, after);
@@ -106,6 +138,7 @@ export async function PATCH(request: NextRequest) {
   } catch (error) {
     const code = error instanceof Error ? error.message : "";
     if (error instanceof SyntaxError || code === "INVALID_GOTW") return reply({ error: "Selezione GOTW non valida." }, 400);
+    if (code === "STALE_AWARDS_CALENDAR") return reply({ error: "Calendario modificato o non ancora pubblicato. Ricarica la pagina." }, 409);
     if (code === "INVALID_GOTW_SCORER") return reply({ error: "Il giocatore non risulta marcatore di una gara ufficiale della Matchweek." }, 409);
     if (code === "STALE_GOTW") return reply({ error: "GOTW modificato da un altro amministratore. Ricarica la pagina." }, 409);
     if (code === "PLAYER_MERGE_BUSY" || code === "STALE_AWARDS_PLAYER") return reply({ error: "Riferimenti giocatore non disponibili. Ricarica la pagina." }, 409);

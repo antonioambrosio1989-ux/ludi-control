@@ -51,3 +51,17 @@ export function assertSurvivorRoundsPreserved(rows: readonly CalendarRow[], chan
     }
   }
 }
+
+/** A V3 ticket owns its frozen cutoff; rescheduling must never extend the effective lock. */
+export function assertWeeklyPredictionCutoffPreserved(roundId: string, matchIds: readonly string[], storedCutoff: unknown, rows: readonly CalendarRow[], changes: readonly CalendarRoutinePatch[]) {
+  if (typeof storedCutoff !== "string" || !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(storedCutoff) ||
+      !matchIds.length || new Set(matchIds).size !== matchIds.length) return reject(`Round settimanale non verificabile: ${roundId}.`);
+  const select = (source: readonly CalendarRow[]) => matchIds.map(id => {
+    const row = source.find(r => r.id === id);
+    if (!row || !visible(row)) return reject(`Partita del round mancante: ${roundId}.`);
+    return row;
+  });
+  const before = [storedCutoff, cutoff(select(rows))].sort()[0];
+  const after = [storedCutoff, cutoff(select(overlay(rows, changes)))].sort()[0];
+  if (after > before) reject(`Operazione riaprirebbe la schedina Prediction (${roundId}).`);
+}

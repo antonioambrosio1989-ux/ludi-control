@@ -47,6 +47,8 @@ function readRegularMatch(row: CalendarRow, seasonId: string): ReorganizationMat
   const matchId = id(row.id, "partita");
   if (!validCalendarWeek(m.matchweek) || (m.calendarMatchweek !== undefined && !validCalendarWeek(m.calendarMatchweek)))
     block(`Matchweek non valida nella partita ${matchId}.`);
+  if (m.calendarRecovery !== undefined && (m.calendarRecovery !== true || !validCalendarWeek(m.calendarMatchweek) || !/^reorg-[a-f0-9]{64}-[1-9]\d*$/.test(matchId)))
+    block(`Riferimento recupero non valido: ${matchId}.`);
   if (m.matchweekId !== undefined && (typeof m.matchweekId !== "string" || !m.matchweekId.trim()))
     block(`Riferimento sportivo non valido nella partita ${matchId}.`);
   if (typeof m.status !== "string" || !["scheduled", "postponed", "live", "finished", "played", "walkover", "cancelled"].includes(m.status))

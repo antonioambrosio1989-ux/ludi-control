@@ -29,6 +29,7 @@ export type MatchweekAwardsLineup = {
 export type GoalOfTheWeekSelection = { matchId: string; playerId: string };
 
 export type MatchweekAwardsPublication = {
+  calendarAwardMatchIds?: string[];
   goalOfTheWeek?: GoalOfTheWeekSelection;
   id: string;
 
@@ -71,6 +72,7 @@ export type MatchweekAwardsPublication = {
 };
 
 export type SaveMatchweekAwardsInput = {
+  reviewedAwardMatchIds?: string[];
   seasonId: string;
   matchweek: number;
 

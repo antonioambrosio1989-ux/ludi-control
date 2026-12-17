@@ -1,3 +1,4 @@
+import { awardMatchesForWeek } from "@/src/services/calendar/CalendarAwardMembership";
 import { buildCompletedMatchweeks } from "@/src/application/ludi-week/buildCompletedMatchweeks";
 import type { Match } from "@/src/types/Match";
 import type { CloudMatchReport } from "@/src/services/match/FirebaseMatchReportRepository";
@@ -13,11 +14,11 @@ export function buildPublicationNewsFeed({ seasonId, publications, communication
   matches: Match[];
   reports: CloudMatchReport[];
 }): NewsItem[] {
-  const completed = new Set(buildCompletedMatchweeks({
-    matches: matches.filter((match) => match.seasonId === seasonId && match.published),
-    reports: reports.filter((report) => !report.seasonId || report.seasonId === seasonId),
-  }));
-  const hubs: NewsItem[] = publications.filter((item) => item.seasonId === seasonId && item.status === "published" && item.ludiWeekPublished === true && completed.has(item.matchweek)).map((item) => ({
+  const completed = (publication: MatchweekAwardsPublication) => buildCompletedMatchweeks({
+    matches: awardMatchesForWeek(matches.filter(match => match.seasonId === seasonId && match.published), publication.matchweek, publication),
+    reports: reports.filter(report => !report.seasonId || report.seasonId === seasonId),
+  }).includes(publication.matchweek);
+  const hubs: NewsItem[] = publications.filter((item) => item.seasonId === seasonId && item.status === "published" && item.ludiWeekPublished === true && completed(item)).map((item) => ({
     id: `hub-publication-${item.id}`, seasonId, matchweek: item.matchweek,
     category: "MATCHWEEK HUB", content: `Matchweek Hub · Matchweek ${item.matchweek} disponibile`,
     linkUrl: `/ludi-week?matchweek=${item.matchweek}`, status: "published",

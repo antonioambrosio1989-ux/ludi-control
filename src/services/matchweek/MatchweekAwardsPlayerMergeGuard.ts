@@ -22,7 +22,7 @@ function normalizeLineup(value: unknown): Record<string, unknown> {
     outfieldPlayerIds: value.outfieldPlayerIds ?? [...value.defenderPlayerIds, ...value.forwardPlayerIds],
   };
 }
-const allowedInput = ["seasonId", "matchweek", "suggestedMvpPlayerId", "confirmedMvpPlayerId", "confirmedMvpPlayer", "suggestedLineup", "confirmedLineup", "confirmedTeamOfWeekPlayers", "topFiveConfirmed", "playerOfTheWeekConfirmed", "topFiveImageUrl", "topFiveImageKey", "playerOfTheWeekImageUrl", "playerOfTheWeekImageKey", "ludiWeekPublished", "ludiWeekInstagramPostIds", "status"];
+const allowedInput = ["reviewedAwardMatchIds", "seasonId", "matchweek", "suggestedMvpPlayerId", "confirmedMvpPlayerId", "confirmedMvpPlayer", "suggestedLineup", "confirmedLineup", "confirmedTeamOfWeekPlayers", "topFiveConfirmed", "playerOfTheWeekConfirmed", "topFiveImageUrl", "topFiveImageKey", "playerOfTheWeekImageUrl", "playerOfTheWeekImageKey", "ludiWeekPublished", "ludiWeekInstagramPostIds", "status"];
 const stringFields = ["suggestedMvpPlayerId", "confirmedMvpPlayerId", "topFiveImageUrl", "topFiveImageKey", "playerOfTheWeekImageUrl", "playerOfTheWeekImageKey"];
 export function normalizeMatchweekAwards(input: unknown): Record<string, unknown> {
   if (!record(input) || !keys(input, allowedInput) || typeof input.seasonId !== "string" ||
@@ -31,6 +31,8 @@ export function normalizeMatchweekAwards(input: unknown): Record<string, unknown
     Buffer.byteLength(`${input.seasonId}-mw${input.matchweek}`, "utf8") > 1500 ||
     (input.status !== "draft" && input.status !== "published") ||
     !stringFields.every(field => optionalString(input[field])) ||
+    (input.reviewedAwardMatchIds != null && (!stringArray(input.reviewedAwardMatchIds) ||
+      input.reviewedAwardMatchIds.length > 1500 || new Set(input.reviewedAwardMatchIds).size !== input.reviewedAwardMatchIds.length)) ||
     !["topFiveConfirmed", "playerOfTheWeekConfirmed", "ludiWeekPublished"].every(field => input[field] == null || typeof input[field] === "boolean") ||
     (input.confirmedMvpPlayer != null && !snapshotValid(input.confirmedMvpPlayer)) ||
     !Array.isArray(input.confirmedTeamOfWeekPlayers) || !input.confirmedTeamOfWeekPlayers.every(snapshotValid)) throw new Error("INVALID_AWARDS");

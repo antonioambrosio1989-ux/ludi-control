@@ -158,3 +158,59 @@ test("quattro documenti come audit reale, registrazione pregressa e convocazione
  assert.equal(p.changes.find(c=>c.path==="seasonPlayers/"+member)!.after,null);
  assert.equal(p.changes.some(c=>c.path.startsWith("matchReports/")),false);
 });
+
+// Real incident shape, synthetic identities: official report proves legacy keeper,
+// whereas newer designated keeper is absent. Both representations must agree after
+// archiving, while the match report and all other player data stay unchanged.
+function discordantCallup(){
+ const rows=closedCallups(),keeper="registered";
+ const report=rowData(rows,"matchReports/"+mid).data as Record<string,unknown>;
+ report.performances={[keeper]:{playerId:keeper,teamId:"home",status:"rated",goalsConceded:10},
+  "away-keeper":{playerId:"away-keeper",teamId:"away",status:"rated",goalsConceded:12}};
+ report.awayPresentPlayerIds=["away-keeper"];
+ for(const v of [rowData(rows,requestPath),rowData(rows,lineupPath).home as Record<string,unknown>]){
+  v.goalkeeper={kind:"roster",playerId:keeper,name:"Portiere Effettivo"};
+ }
+ return rows;
+}
+test("portiere convocato ma assente: conserva e riallinea il portiere verificato dal tabellino",()=>{
+ const rows=discordantCallup(),original=structuredClone(rows),p=plan(rows);
+ assert.equal(p.appearances,0);assert.equal(p.convertedReports,0);
+ assert.equal(p.changes.some(c=>c.path.startsWith("matchReports/")),false);
+ for(const path of [requestPath,lineupPath]){
+  const c=p.changes.find(r=>r.path===path)!,after=(path===lineupPath?c.after!.home:c.after) as Record<string,unknown>;
+  assert.deepEqual(after.playerIds,[other,"registered"]);
+  assert.equal(after.goalkeeperId,"registered");
+  assert.deepEqual(after.goalkeeper,{kind:"roster",playerId:"registered",name:"Portiere Effettivo"});
+  const archived=(after.cleanupArchivedCallups as Record<string,unknown>[])[0];
+  assert.equal(archived.wasGoalkeeper,true);assert.equal(archived.keeperResolution,"published-report");
+  assert.equal(archived.name,"Mario Convocato");
+  assert.equal(JSON.stringify(c.after).includes(player),false);
+ }
+ assert.deepEqual(rows,original);
+});
+test("discordanza non risolvibile senza conferma univoca nel tabellino",()=>{
+ for(const patch of [
+  {teamId:"away"},{playerId:"different"},{goalsConceded:null},{goalsConceded:-1},{goalsConceded:1.5},
+  {role:"Difensore"}
+ ]){
+  const rows=discordantCallup(),d=rowData(rows,"matchReports/"+mid).data as Record<string,unknown>;
+  Object.assign((d.performances as Record<string,Record<string,unknown>>).registered,patch);
+  assert.throws(()=>plan(rows),/E4_LINEUP_HISTORY_KEEPER/);
+ }
+ const absent=discordantCallup();(rowData(absent,"matchReports/"+mid).data as Record<string,unknown>).homePresentPlayerIds=[];
+ assert.throws(()=>plan(absent),/E4_LINEUP_HISTORY_KEEPER/);
+ const notCalled=discordantCallup();rowData(notCalled,requestPath).playerIds=[other,player];
+ assert.throws(()=>plan(notCalled),/E4_LINEUP_HISTORY_KEEPER/);
+ const multiple=discordantCallup(),d=rowData(multiple,"matchReports/"+mid).data as Record<string,unknown>;
+ (d.performances as Record<string,unknown>)[other]={teamId:"home",role:"Portiere",goalsConceded:3};
+ assert.throws(()=>plan(multiple),/E4_LINEUP_HISTORY_KEEPER/);
+ const guest=discordantCallup();rowData(guest,requestPath).goalkeeper={kind:"guest",guestPlayerId:"registered",name:"Guest"};
+ assert.throws(()=>plan(guest),/E4_LINEUP_HISTORY_KEEPER/);
+});
+test("discordanza se il convocato ha giocato: non sostituisce il suo ruolo sulla base del solo altro portiere",()=>{
+ const rows=discordantCallup(),d=rowData(rows,"matchReports/"+mid).data as Record<string,unknown>;
+ d.homePresentPlayerIds=["registered",player];
+ (d.performances as Record<string,unknown>)[player]={playerId:player,teamId:"home",status:"rated",role:"Difensore",yellowCards:0,redCards:0};
+ assert.throws(()=>plan(rows),/E4_LINEUP_HISTORY_KEEPER/);
+});

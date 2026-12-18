@@ -25,7 +25,12 @@ test("reject production context and stale digest; archive and restore whole sele
    {path:editPath,data:{matchId:x.mid,seasonId:x.sid,teamId:"home",side:"home",adminUid:"synthetic-admin",source:"ludi-control",createdAt:1,
      previousPlayerIds:[x.a,z,"registered"],nextPlayerIds:[x.b,"registered"],previousGoalkeeperId:null,nextGoalkeeperId:null,syntheticCleanupFixture:true}});
  const requestPath="lineupRequests/"+x.mid+"__home",lineupPath="matchLineups/"+x.mid;
- const callup={teamId:"home",status:"published",playerIds:[x.a,x.b,z,"registered"],goalkeeperId:z,guestPlayers:[],pendingGoalkeeper:false};
+ for(const r of x.rows.filter(r=>r.path===x.reportPath||r.path.startsWith(x.reportPath+"/versions/"))){
+  const report=r.data.data as Record<string,unknown>;
+  (report.performances as Record<string,unknown>).registered={playerId:"registered",teamId:"home",status:"rated",goalsConceded:0};
+ }
+ const actualKeeper={kind:"roster",playerId:"registered",name:"Portiere Effettivo"};
+ const callup={teamId:"home",status:"published",playerIds:[x.a,x.b,z,"registered"],goalkeeperId:z,goalkeeper:actualKeeper,guestPlayers:[],pendingGoalkeeper:false};
  x.rows.push({path:requestPath,data:{...callup,matchId:x.mid,seasonId:x.sid,side:"home",pendingPlayerConfirmation:null,pendingLineupEdit:null,unresolvedLabels:[],syntheticCleanupFixture:true}},
   {path:lineupPath,data:{matchId:x.mid,seasonId:x.sid,home:structuredClone(callup),away:{teamId:"away",status:"published",playerIds:["away-registered"],goalkeeperId:"away-registered"},syntheticCleanupFixture:true}});
  const ids=[x.a,x.b,z];
@@ -50,10 +55,12 @@ test("reject production context and stale digest; archive and restore whole sele
  expect(JSON.stringify(edit)).not.toContain(z);
  const request=(await db.doc(requestPath).get()).data()!,lineup=(await db.doc(lineupPath).get()).data()!;
  expect(request.playerIds).toEqual(["registered"]);
- expect(request.goalkeeperId).toBeNull();
+ expect(request.goalkeeperId).toBe("registered");
+ expect(request.goalkeeper).toEqual(actualKeeper);
  expect(request.cleanupArchivedCallups).toHaveLength(3);
  expect(lineup.home.playerIds).toEqual(["registered"]);
- expect(lineup.home.goalkeeperId).toBeNull();
+ expect(lineup.home.goalkeeperId).toBe("registered");
+ expect(lineup.home.goalkeeper).toEqual(actualKeeper);
  expect(lineup.home.cleanupArchivedCallups).toHaveLength(3);
  expect(lineup.away).toEqual({teamId:"away",status:"published",playerIds:["away-registered"],goalkeeperId:"away-registered"});
  expect(JSON.stringify(request)).not.toContain(z);

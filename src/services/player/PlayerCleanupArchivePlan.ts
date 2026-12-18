@@ -163,18 +163,36 @@ function archiveClosedLineup(row:CleanupDocument,byPath:Map<string,CleanupDocume
     requireThat(direct==null||direct===""||auditId(direct),unsupported);
     const legacy=obj(v.goalkeeper);
     let legacyId:unknown=null;
+    let verifiedKeeper:string|null=null;
+    const present=(side==="home"?reportData.homePresentPlayerIds:reportData.awayPresentPlayerIds) as string[];
+    const other=(side==="home"?reportData.awayPresentPlayerIds:reportData.homePresentPlayerIds) as string[];
+    requireThat(!other.includes(playerId),"E4_LINEUP_HISTORY_CONTEXT");
     if(v.goalkeeper!=null){
       requireThat(legacy.kind==="roster"||legacy.kind==="guest",unsupported);
       legacyId=legacy.kind==="roster"?legacy.playerId:legacy.guestPlayerId;
       requireThat(auditId(legacyId),unsupported);
-      // A stale dual keeper pointing elsewhere would become effective on clearing
-      // the direct ID. Never silently choose or change another player's keeper.
-      requireThat(!direct||direct===legacyId||(direct!==playerId&&legacyId!==playerId),"E4_LINEUP_HISTORY_KEEPER");
+      if(direct&&direct!==legacyId&&(direct===playerId||legacyId===playerId)){
+        // Resolve only the audited historical shape: the modern pointer refers
+        // to an unused call-up, and the legacy roster keeper is independently
+        // confirmed by the definitive report. No inference from current roles.
+        const performances=obj(reportData.performances);
+        const keeper=obj(performances[legacyId]);
+        const evidence=Object.entries(performances).filter(([,p])=>{
+          const perf=obj(p);
+          return perf.teamId===v.teamId&&(perf.role==="Portiere"||typeof perf.goalsConceded==="number");
+        });
+        requireThat(direct===playerId&&legacy.kind==="roster"&&
+          ids.includes(legacyId)&&present.filter(id=>id===legacyId).length===1&&!other.includes(legacyId)&&
+          !contains(reportData,playerId)&&str(legacy.name)&&
+          keeper.teamId===v.teamId&&(keeper.playerId===undefined||keeper.playerId===legacyId)&&
+          (keeper.role===undefined||keeper.role==="Portiere")&&
+          typeof keeper.goalsConceded==="number"&&Number.isSafeInteger(keeper.goalsConceded)&&keeper.goalsConceded>=0&&
+          evidence.length===1&&evidence[0][0]===legacyId,"E4_LINEUP_HISTORY_KEEPER");
+        verifiedKeeper=legacyId;
+      }
     }
     const wasGoalkeeper=direct===playerId||legacyId===playerId;
     requireThat(legacyId!==playerId||legacy.kind==="roster",unsupported);
-    const other=side==="home"?reportData.awayPresentPlayerIds:reportData.homePresentPlayerIds;
-    requireThat(!(other as string[]).includes(playerId),"E4_LINEUP_HISTORY_CONTEXT");
     const marker="archived-lineup-history-"+hash([row.path,side,playerId]);
     requireThat(!contains(d,marker),"E4_LINEUP_HISTORY_COLLISION");
     const prior=v.cleanupArchivedCallups;
@@ -184,9 +202,10 @@ function archiveClosedLineup(row:CleanupDocument,byPath:Map<string,CleanupDocume
         typeof a.positionAtArchive==="number"&&Number.isSafeInteger(a.positionAtArchive)&&a.positionAtArchive>=0&&typeof a.wasGoalkeeper==="boolean";
     }),unsupported);
     const next={...v,playerIds:ids.filter(id=>id!==playerId),
-      ...(direct===playerId?{goalkeeperId:null}:{}),...(legacyId===playerId?{goalkeeper:null}:{}),
+      ...(direct===playerId?{goalkeeperId:verifiedKeeper}:{}),...(legacyId===playerId?{goalkeeper:null}:{}),
       cleanupArchivedCallups:[...(Array.isArray(prior)?prior:[]),{kind:"cleanup-lineup-history-v1",ref:marker,
-        name:str(source.firstName)+" "+str(source.lastName),positionAtArchive:position,wasGoalkeeper}]};
+        name:str(source.firstName)+" "+str(source.lastName),positionAtArchive:position,wasGoalkeeper,
+        ...(verifiedKeeper?{keeperResolution:"published-report"}:{})}]};
     markers.push(marker);
     return next;
   };

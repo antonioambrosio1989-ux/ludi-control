@@ -98,7 +98,7 @@ const collections: Record<string,string> = {
   matchweekAwards:"Premi di giornata", mvps:"MVP", bestOfTheMonth:"Premi mensili",
   disciplinaryRecords:"Registro disciplinare", disciplinarySuspensions:"Squalifiche", seasonTransfers:"Trasferimenti",
   seasonPlayerKeys:"Registro rose", playerIdentityKeys:"Registro identità", playerMergeTombstones:"Registro unioni",
-  matchLineups:"Formazioni", lineupRequests:"Richieste formazioni", lineupRosterSuggestions:"Suggerimenti formazioni",
+  lineupAdminEdits:"Storico modifiche convocazioni", matchLineups:"Formazioni", lineupRequests:"Richieste formazioni", lineupRosterSuggestions:"Suggerimenti formazioni",
   gamesVotingPolls:"Votazioni", gamesBuildXiSubmissions:"Formazioni Games", fantasyPlayers:"Giocatori fantacalcio",
   fantasyPlayerScores:"Punteggi fantacalcio", fantasyTeams:"Squadre fantacalcio", fantasyFormations:"Formazioni fantacalcio",
   officialCommunications:"Comunicati", finalStageOfficialCommunications:"Comunicati fasi finali",

@@ -57,6 +57,9 @@ export function cleanupPreviewGroupLabel(o:CleanupPreviewResult["outcomes"][numb
  return "Verifica delle presenze";
 }
 const labels:Record<string,string>={
+ E4_LINEUP_AUDIT_MATCH_UNVERIFIED:"Contesto della modifica alla convocazione non verificabile.",
+ E4_LINEUP_AUDIT_MATCH_OPEN:"La modifica riguarda una partita non conclusa.",
+ E4_LINEUP_AUDIT_REPORT_UNVERIFIED:"Tabellino definitivo non verificabile: convocazione e presenza non distinguibili con certezza.",
  E4_NOT_ELIGIBLE:"Il profilo non risulta più selezionabile: ripetere l’analisi.",
  E4_ATTENDANCE_AMBIGUOUS:"Presenza nel tabellino non univoca.",
  E4_ROLE_UNVERIFIED:"Ruolo nella partita non verificabile.",

@@ -19,22 +19,34 @@ beforeAll(async()=>{
 afterAll(async()=>{if(db)await db.terminate();if(app)await deleteApp(app);});
 test("reject production context and stale digest; archive and restore whole selection",async()=>{
  const x=fixture("final"),batch=db.batch();
+ const z="cleanup-e4-fixture-e7-final-zero";
+ const editPath="lineupAdminEdits/e7-final-edit";
+ x.rows.push({path:"players/"+z,data:{firstName:"Mario",lastName:"Convocato",competitionId:competition,syntheticCleanupFixture:true}},
+   {path:editPath,data:{matchId:x.mid,seasonId:x.sid,teamId:"home",side:"home",adminUid:"synthetic-admin",source:"ludi-control",createdAt:1,
+     previousPlayerIds:[x.a,z,"registered"],nextPlayerIds:[x.b,"registered"],previousGoalkeeperId:null,nextGoalkeeperId:null,syntheticCleanupFixture:true}});
+ const ids=[x.a,x.b,z];
  for(const r of x.rows)batch.create(db.doc(r.path),r.data);
  await batch.commit();
  expect(()=>assertFinalContext(db,{mode:"production"})).toThrow();
- const p=await prepareFinal(db,ctx,competition,[x.a,x.b]);
- expect(p.appearances.map(a=>a.count)).toEqual([1,1]);
+ const p=await prepareFinal(db,ctx,competition,ids);
+ expect(p.appearances.map(a=>a.count)).toEqual([1,1,0]);
  expect(p.productionWriteAuthorized).toBe(false);
- await expect(archiveFinal(db,ctx,competition,[x.a,x.b],"a".repeat(64))).rejects.toThrow("FINAL_PLAN_CHANGED");
+ await expect(archiveFinal(db,ctx,competition,ids,"a".repeat(64))).rejects.toThrow("FINAL_PLAN_CHANGED");
  expect((await db.doc(FINAL_EPOCH_PATH).get()).get("epoch")).toBe(1);
  expect((await db.doc("players/"+x.a).get()).exists).toBe(true);
- const result=await archiveFinal(db,ctx,competition,[x.b,x.a],p.digest);
+ const result=await archiveFinal(db,ctx,competition,[z,x.b,x.a],p.digest);
  expect(result.batchId).toBe(p.batchId);
  expect((await db.doc("players/"+x.a).get()).exists).toBe(false);
  expect((await db.doc("players/"+x.b).get()).exists).toBe(false);
+ expect((await db.doc("players/"+z).get()).exists).toBe(false);
+ const edit=(await db.doc(editPath).get()).data()!;
+ expect(edit.previousPlayerIds[2]).toBe("registered");
+ expect(edit.nextPlayerIds[1]).toBe("registered");
+ expect(edit.cleanupArchivedLineupRefs).toHaveLength(3);
+ expect(JSON.stringify(edit)).not.toContain(z);
  expect((await db.doc(FINAL_EPOCH_PATH).get()).get("epoch")).toBe(2);
  expect(JSON.stringify((await db.doc(x.reportPath).get()).data())).not.toContain(x.a);
- await restoreFinal(db,ctx,[x.a,x.b]);
+ await restoreFinal(db,ctx,ids);
  for(const r of x.rows)expect((await db.doc(r.path).get()).data()).toEqual(r.data);
  expect((await db.doc(result.auditPath).get()).get("status")).toBe("restored");
  expect((await db.doc(FINAL_EPOCH_PATH).get()).get("epoch")).toBe(3);

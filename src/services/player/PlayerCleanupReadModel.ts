@@ -17,7 +17,7 @@ export const E2_COLLECTIONS = [
   "matches", "finalStageMatches", "matchReports", "finalStageMatchReports", "matchReportDrafts",
   "historicalPlayerSeasonStats", "hallOfFame", "hallOfChampions", "matchweekAwards", "mvps",
   "bestOfTheMonth", "disciplinaryRecords", "disciplinarySuspensions", "seasonTransfers",
-  "seasonPlayerKeys", "playerIdentityKeys", "playerMergeTombstones", "matchLineups", "lineupRequests",
+  "seasonPlayerKeys", "playerIdentityKeys", "playerMergeTombstones", "matchLineups", "lineupRequests", "lineupAdminEdits",
   "lineupRosterSuggestions", "gamesVotingPolls", "gamesBuildXiSubmissions", "fantasyPlayers",
   "fantasyPlayerScores", "fantasyTeams", "fantasyFormations", "officialCommunications",
   "finalStageOfficialCommunications", "matchPolls", "gamesQuizQuestions", "ludiStudioGeneratedAssets",
@@ -222,7 +222,7 @@ export function buildPlayerCleanupAudit(inventory: AuditInventory, competitionId
     }
   }
   for (const collection of ["matchReportDrafts","disciplinaryRecords","disciplinarySuspensions","seasonTransfers",
-    "seasonPlayerKeys","playerIdentityKeys","playerMergeTombstones","matchLineups","lineupRequests","lineupRosterSuggestions",
+    "seasonPlayerKeys","playerIdentityKeys","playerMergeTombstones","matchLineups","lineupRequests","lineupAdminEdits","lineupRosterSuggestions",
     "gamesVotingPolls","gamesBuildXiSubmissions","fantasyPlayers","fantasyPlayerScores","fantasyTeams","fantasyFormations",
     "officialCommunications","finalStageOfficialCommunications","matchPolls","gamesQuizQuestions","ludiStudioGeneratedAssets"]) {
     for (const row of inventory[collection]) {

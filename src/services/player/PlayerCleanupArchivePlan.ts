@@ -67,6 +67,66 @@ function archiveReport(row:CleanupDocument, match:Data, source:Data, playerId:st
   return next;
 }
 
+// Only archived administrative history, never an effective lineup or attendance.
+const auditId=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,180}$/.test(v);
+function archiveLineupEdit(row:CleanupDocument,byPath:Map<string,CleanupDocument>,playerId:string,source:Data,rosterIds:Set<string>,contains:Contains){
+  const d=row.data, unsupported="E4_UNSUPPORTED_REFERENCE:"+row.path;
+  requireThat(/^lineupAdminEdits\/[^/]+$/.test(row.path)&&d.source==="ludi-control"&&
+    auditId(d.matchId)&&auditId(d.seasonId)&&auditId(d.teamId)&&auditId(d.adminUid)&&
+    (d.side==="home"||d.side==="away")&&d.createdAt!==undefined&&d.createdAt!==null,unsupported);
+  const match=byPath.get("matches/"+d.matchId)?.data;
+  const report=byPath.get("matchReports/"+d.matchId)?.data;
+  const season=byPath.get("seasons/"+d.seasonId)?.data;
+  requireThat(match&&season&&season.competitionId===source.competitionId&&match.seasonId===d.seasonId&&
+    match[d.side==="home"?"homeTeamId":"awayTeamId"]===d.teamId,"E4_LINEUP_AUDIT_MATCH_UNVERIFIED");
+  // A past audit cannot prove zero appearances. A closed fixture and published
+  // report are required; any active lineup, request or other reference still
+  // blocks independently in the ordinary reference closure below.
+  requireThat(["played","finished"].includes(str(match.status)),"E4_LINEUP_AUDIT_MATCH_OPEN");
+  const reportData=obj(report?.data);
+  requireThat(report&&report.status==="published"&&report.matchId===d.matchId&&reportData.matchId===d.matchId&&
+    (!report.seasonId||report.seasonId===d.seasonId)&&["played","finished"].includes(str(reportData.status))&&
+    Array.isArray(reportData.homePresentPlayerIds)&&Array.isArray(reportData.awayPresentPlayerIds)&&
+    reportData.homePresentPlayerIds.every(x=>typeof x==="string")&&reportData.awayPresentPlayerIds.every(x=>typeof x==="string"),
+    "E4_LINEUP_AUDIT_REPORT_UNVERIFIED");
+  const marker="archived-lineup-audit-"+hash([row.path,playerId]);
+  requireThat(!contains(d,marker),"E4_LINEUP_AUDIT_COLLISION");
+  const next={...d};
+  let changed=false;
+  if(d.action===undefined){
+    // Admin lineup save writes the before/after ordered arrays and keeper IDs.
+    for(const field of ["previousPlayerIds","nextPlayerIds"]){
+      const ids=d[field];
+      requireThat(Array.isArray(ids)&&ids.every(auditId)&&new Set(ids).size===ids.length,unsupported);
+      if(ids.includes(playerId)){next[field]=ids.map(id=>id===playerId?marker:id);changed=true;}
+    }
+    for(const field of ["previousGoalkeeperId","nextGoalkeeperId"]){
+      const id=d[field];
+      requireThat(id===null||auditId(id),unsupported);
+      if(id===playerId){next[field]=marker;changed=true;}
+    }
+  }else if(d.action==="approve_lineup_guest"||d.action==="register_lineup_guest"){
+    // These are audit actions, not the live approvedGuestIds/playerIds arrays.
+    requireThat(d.playerId===playerId&&auditId(d.guestId)&&typeof d.guestName==="string"&&d.guestName.trim(),unsupported);
+    next.playerId=marker;changed=true;
+    if(d.action==="register_lineup_guest"){
+      requireThat(auditId(d.seasonPlayerId),unsupported);
+      if(rosterIds.has(d.seasonPlayerId))next.seasonPlayerId=marker+"-membership";
+    }
+  }
+  requireThat(changed,unsupported);
+  const prior=d.cleanupArchivedLineupRefs;
+  requireThat(prior===undefined||Array.isArray(prior)&&prior.every(x=>{
+    const v=obj(x);return v.kind==="cleanup-lineup-audit-v1"&&typeof v.ref==="string"&&/^archived-lineup-audit-[a-f0-9]{64}$/.test(v.ref)&&typeof v.name==="string"&&v.name.trim();
+  }),unsupported);
+  next.cleanupArchivedLineupRefs=[...(Array.isArray(prior)?prior:[]),{kind:"cleanup-lineup-audit-v1",ref:marker,name:str(source.firstName)+" "+str(source.lastName)}];
+  // Prohibit unsupported embeddings, path references, and any remaining exact
+  // original identity. Preserve other players and every unrelated audit field.
+  requireThat(!row.path.includes(playerId)&&!contains(next,playerId)&&
+    ![...rosterIds].some(id=>row.path.includes(id)||contains(next,id)),unsupported);
+  return {after:next,marker};
+}
+
 /** Pure plan: no writes, no authorization, unknown references block instead of being removed. */
 export function planPlayerCleanupArchive(documents:CleanupDocument[],competitionId:string,playerId:string,contains:Contains=cleanupContains) {
   requireThat(/^[A-Za-z0-9_-]{1,180}$/.test(playerId)&&competitionId,"E4_ID_INVALID");
@@ -142,6 +202,13 @@ export function planPlayerCleanupArchive(documents:CleanupDocument[],competition
     requireThat(c&&r.data.matchId===parts[1]&&r.data.seasonId===c.seasonId&&obj(r.data.data).matchId===parts[1],"E4_HISTORICAL_VERSION_UNVERIFIED");
     change(r,archiveReport(r,c.match,source,playerId,c.role,c.teamId,c.temporaryId,contains));
   }
+  const archivedAuditIds:string[]=[];
+  for(const r of documents){
+    if(!/^lineupAdminEdits\/[^/]+$/.test(r.path))continue;
+    if(!contains(r.data,playerId)&&![...rosterIds].some(id=>contains(r.data,id)))continue;
+    const archived=archiveLineupEdit(r,byPath,playerId,source,rosterIds,contains);
+    change(r,archived.after);archivedAuditIds.push(archived.marker);
+  }
   // Reference closure: no unsupported original-ID references, no references to removed roster/key IDs.
   // Some records (discipline, lineups, games, communications, unknown nested collections) intentionally block E4.
   const auxiliaryIds=[...rosterIds,...[...changes.keys()].filter(k=>k.startsWith("seasonPlayerKeys/")||k.startsWith("playerIdentityKeys/")).map(k=>k.split("/")[1])];
@@ -154,6 +221,6 @@ export function planPlayerCleanupArchive(documents:CleanupDocument[],competition
   }
   requireThat(changes.size<=E4_MAX_CHANGES,"E4_CHANGE_LIMIT");
   return {playerId,competitionId,appearances:entry.knownAppearances,convertedReports:converted.size,
-    temporaryIds:[...converted.values()].map(c=>c.temporaryId),
+    temporaryIds:[...[...converted.values()].map(c=>c.temporaryId),...archivedAuditIds],
     changes:[...changes.values()].sort((a,b)=>a.path.localeCompare(b.path)),deletionAuthorized:false as const};
 }

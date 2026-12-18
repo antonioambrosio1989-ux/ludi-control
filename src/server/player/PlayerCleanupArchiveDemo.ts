@@ -83,7 +83,7 @@ export async function restorePlayerInDemo(db:Firestore,playerId:string) {
         requireThat(c&&typeof c==="object","E4_RESTORE_MANIFEST");
         const row=c as {path?:unknown;removed?:unknown};
         requireThat(typeof row.path==="string"&&typeof row.removed==="boolean"&&!paths.has(row.path)&&
-          /^(players|playerPrivateProfiles|seasonPlayers|seasonPlayerKeys|playerIdentityKeys|matchReports|finalStageMatchReports)\/[^/]+(?:\/versions\/[^/]+)?$/.test(row.path),"E4_RESTORE_MANIFEST");
+          (/^(players|playerPrivateProfiles|seasonPlayers|seasonPlayerKeys|playerIdentityKeys|matchReports|finalStageMatchReports)\/[^/]+(?:\/versions\/[^/]+)?$/.test(row.path)||row.removed===false&&/^lineupAdminEdits\/[^/]+$/.test(row.path)),"E4_RESTORE_MANIFEST");
         paths.add(row.path);return {path:row.path,removed:row.removed};
       });
       requireThat(paths.has("players/"+playerId),"E4_RESTORE_MANIFEST");

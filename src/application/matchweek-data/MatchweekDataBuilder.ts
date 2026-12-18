@@ -1,4 +1,4 @@
-import { parseTemporaryGoalkeeperId, parseTemporaryLineupGuestId } from "@/src/services/match/TemporaryMatchPlayer";
+import { parseTemporaryGoalkeeperId, parseTemporaryLineupGuestId, isArchivedMatchPlayerId } from "@/src/services/match/TemporaryMatchPlayer";
 import type {
   MatchweekAwardPlayer,
 } from "@/src/application/matchweek-awards/MatchweekAwardsEngine";
@@ -811,7 +811,7 @@ teamId:
       players:
         Array.from(
           accumulators.values(),
-        ),
+        ).filter(player => !isArchivedMatchPlayerId(player.playerId)),
 
       isComplete,
     };

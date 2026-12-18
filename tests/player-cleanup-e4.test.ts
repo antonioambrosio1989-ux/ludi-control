@@ -1,0 +1,66 @@
+import { test } from "vitest";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { planPlayerCleanupArchive, type CleanupDocument } from "../src/services/player/PlayerCleanupArchivePlan";
+import { parseTemporaryLineupGuestId } from "../src/services/match/TemporaryMatchPlayer";
+const player="cleanup-e4-fixture-player", competition="league-one", sid="season-test";
+const key="sp_"+Buffer.from(JSON.stringify([sid,player])).toString("base64url");
+function fixture():CleanupDocument[]{
+  const report={matchId:"fixture-match",status:"played",homeScore:2,awayScore:1,
+    homePresentPlayerIds:[player,"other-player"],awayPresentPlayerIds:["other-away"],
+    performances:{[player]:{playerId:player,teamId:"home",status:"rated",vote:7.5,goals:1,assists:1,yellowCards:0,redCards:0}, "other-player":{playerId:"other-player",teamId:"home",status:"rated"}},
+    goals:[{id:"g1",scorerPlayerId:player,teamId:"home",type:"action",minute:4},{id:"g2",scorerPlayerId:"other-player",assistPlayerId:player,teamId:"home",type:"action",minute:8}],mvpPlayerId:"other-player"};
+  return [
+    {path:"players/"+player,data:{firstName:"Mario",lastName:"De Rossi",competitionId:competition}},
+    {path:"playerPrivateProfiles/"+player,data:{birthYear:1992}},
+    {path:"seasons/"+sid,data:{status:"active",competitionId:competition,name:"2026/27"}},
+    {path:"seasonPlayers/roster-fixture-member",data:{playerId:player,seasonId:sid,teamId:"home",role:"Attaccante",status:"inactive"}},
+    {path:"seasonPlayerKeys/"+key,data:{seasonId:sid,playerId:player,seasonPlayerId:"roster-fixture-member"}},
+    {path:"matches/fixture-match",data:{seasonId:sid,status:"played",homeTeamId:"home",awayTeamId:"away"}},
+    {path:"matchReports/fixture-match",data:{matchId:"fixture-match",seasonId:sid,status:"published",version:1,data:report}},
+    {path:"matchReports/fixture-match/versions/1",data:{matchId:"fixture-match",seasonId:sid,version:1,data:structuredClone(report)}},
+  ];
+}
+const plan=(rows:CleanupDocument[])=>planPlayerCleanupArchive(rows,competition,player);
+const report=(rows:CleanupDocument[])=>rows.find(r=>r.path==="matchReports/fixture-match")!.data.data as Record<string,unknown>;
+test("converte presenza, pagella, gol e assist senza alterare risultato, nomi o versione",()=>{
+  const rows=fixture(),p=plan(rows),tmp=p.temporaryIds[0],g=parseTemporaryLineupGuestId(tmp);
+  assert.equal(g?.name,"Mario De Rossi");assert.equal(g?.role,"Attaccante");assert.equal(p.appearances,1);
+  const c=p.changes.find(c=>c.path==="matchReports/fixture-match")!;
+  const before=report(rows),after=c.after!.data as typeof before;
+  assert.equal(after.homeScore,before.homeScore);assert.equal(after.awayScore,before.awayScore);assert.equal(c.after!.version,1);
+  assert.deepEqual(after.homePresentPlayerIds,[tmp,"other-player"]);
+  const performances=after.performances as Record<string,Record<string,unknown>>;
+  assert.equal(performances[tmp].playerId,tmp);assert.equal(performances[tmp].vote,7.5);assert.equal(performances[player],undefined);
+  assert.equal((after.goals as Record<string,unknown>[])[0].scorerPlayerId,tmp);assert.equal((after.goals as Record<string,unknown>[])[1].assistPlayerId,tmp);
+  assert.equal(after.mvpPlayerId,"other-player");assert.equal(p.deletionAuthorized,false);
+  assert.deepEqual(report(rows).homePresentPlayerIds,[player,"other-player"]);
+});
+test("stesso ID temporaneo nelle versioni; diverso tra partite",()=>{
+  const rows=fixture(),p=plan(rows);
+  const a=p.changes.find(c=>c.path==="matchReports/fixture-match")!,b=p.changes.find(c=>c.path.endsWith("/versions/1"))!;
+  assert.deepEqual(a.after!.data,b.after!.data);
+  const another=structuredClone(rows[5]);another.path="matches/second";
+  const second=structuredClone(rows[6]);second.path="matchReports/second";second.data.matchId="second";(second.data.data as Record<string,unknown>).matchId="second";
+  rows.push(another,second);assert.equal(new Set(plan(rows).temporaryIds).size,2);
+});
+test("rimuove solo profili, iscrizione inattiva e registro esatto; piano non muta input",()=>{const rows=fixture(),snapshot=structuredClone(rows),p=plan(rows);assert.deepEqual(rows,snapshot);assert.deepEqual(p.changes.filter(x=>x.after===null).map(x=>x.path).sort(),["players/"+player,"playerPrivateProfiles/"+player,"seasonPlayers/roster-fixture-member","seasonPlayerKeys/"+key].sort());});
+test("gestisce profilo libero a zero presenze",()=>{const rows=fixture().slice(0,2);assert.equal(plan(rows).convertedReports,0);assert.equal(plan(rows).changes.length,2);});
+test("blocca nuovi MVP, premi, rose attive e import storici",()=>{
+  for(const block of ["mvp","award","active","history"]){
+    const rows=fixture();
+    if(block==="mvp")report(rows).mvpPlayerId=player;
+    if(block==="award")rows.push({path:"hallOfFame/a",data:{playerId:player}});
+    if(block==="active")rows[3].data.status="active";
+    if(block==="history")rows.push({path:"historicalPlayerSeasonStats/a",data:{playerId:player,seasonId:sid,competitionId:competition,appearances:1,goals:0}});
+    assert.throws(()=>plan(rows),/E4_NOT_ELIGIBLE/);
+  }
+});
+test("blocca disciplina invece di far sparire sanzioni",()=>{const rows=fixture();(report(rows).performances as Record<string,Record<string,unknown>>)[player].yellowCards=1;assert.throws(()=>plan(rows),/E4_DISCIPLINE_UNVERIFIED/);});
+test("blocca riferimenti sconosciuti e registri disciplina",()=>{for(const path of ["unknown/nested/refs/doc","disciplinaryRecords/r","lineupAdminEdits/r"]){const rows=fixture();rows.push({path,data:{id:player}});assert.throws(()=>plan(rows),/E4_UNSUPPORTED_REFERENCE/);}});
+test("blocca campo tabellino non gestito",()=>{const rows=fixture();report(rows).extra={playerId:player};assert.throws(()=>plan(rows),/E4_REPORT_UNKNOWN_REFERENCE/);});
+test("blocca ruolo non dimostrato",()=>{const rows=fixture().filter(r=>!r.path.startsWith("seasonPlayer"));assert.throws(()=>plan(rows),/E4_ROLE_UNVERIFIED/);});
+test("blocca registro incoerente e riferimenti a ID iscrizione",()=>{const rows=fixture();rows[4].data.seasonPlayerId="wrong";assert.throws(()=>plan(rows),/E4_REGISTRY_CONFLICT/);const other=fixture();other.push({path:"unknown/data",data:{membership:"roster-fixture-member"}});assert.throws(()=>plan(other),/E4_UNSUPPORTED_REFERENCE/);});
+test("rimuove chiave identità solo se hash e dati coincidono",()=>{const rows=fixture();const hash=createHash("sha256").update(JSON.stringify([competition,"mario","de rossi",1992])).digest("hex");rows.push({path:"playerIdentityKeys/"+hash,data:{playerId:player,competitionId:competition,firstName:"Mario",lastName:"De Rossi",birthYear:1992}});assert.ok(plan(rows).changes.some(x=>x.path==="playerIdentityKeys/"+hash&&x.after===null));rows[rows.length-1].data.birthYear=1991;assert.throws(()=>plan(rows),/E4_IDENTITY_KEY_CONFLICT/);});
+test("blocca oltre 5 presenze rilette",()=>{const rows=fixture();for(let i=0;i<5;i++){const a=structuredClone(rows[5]),b=structuredClone(rows[6]);a.path="matches/m"+i;b.path="matchReports/m"+i;b.data.matchId="m"+i;(b.data.data as Record<string,unknown>).matchId="m"+i;rows.push(a,b);}assert.throws(()=>plan(rows),/E4_NOT_ELIGIBLE/);});
+test("preserva fasi finali con identità distinta",()=>{const rows=fixture();rows[5].path="finalStageMatches/fixture-match";rows[6].path="finalStageMatchReports/fixture-match";rows[7].path="finalStageMatchReports/fixture-match/versions/1";assert.equal(plan(rows).convertedReports,1);});

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { isArchivedMatchPlayerId } from "../../services/match/TemporaryMatchPlayer";
 import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
 
 // Admin SDK bypasses Firestore rules. Read the mutex in the actual transaction.
@@ -40,6 +41,8 @@ export function votingMergeableIds(ids: readonly unknown[]): string[] {
   return [...new Set(ids.filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,180}$/.test(id)))];
 }
 export async function assertVotingReferencesCurrent(db: Firestore, reader: Firestore | Transaction, ids: readonly unknown[]): Promise<void> {
+  // A converted guest keeps match history only, unlike an ordinary temporary player.
+  if (ids.some(id => typeof id === "string" && isArchivedMatchPlayerId(id.trim()))) throw new Error("STALE_VOTING_PLAYER");
   const unique = votingMergeableIds(ids);
   if (unique.length > 500) throw new Error("VOTING_REFERENCE_LIMIT");
   if (!unique.length) return;

@@ -1,3 +1,4 @@
+import { isArchivedMatchPlayerId } from "@/src/services/match/TemporaryMatchPlayer";
 import { buildPlayerRatings } from "@/src/services/rating/RatingPlayerBuilder";
 import { calculateFirebasePlayerStats } from "@/src/services/stats/FirebasePlayerStatsCalculator";
 import type { PlayerSeasonStatistics } from "@/src/capabilities/analytics";
@@ -141,7 +142,7 @@ export function buildMvpEntries({
         return false;
       }
 
-      if (!report.data.mvpPlayerId) {
+      if (!report.data.mvpPlayerId || isArchivedMatchPlayerId(report.data.mvpPlayerId)) {
         return false;
       }
 

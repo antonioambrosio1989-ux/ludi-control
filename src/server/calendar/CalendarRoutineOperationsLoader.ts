@@ -1,4 +1,5 @@
 import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
+import { assertPlayerMergeUnlocked } from "../../services/player/playerMergeWriteGuard";
 import { mapMatch } from "../../lib/firestore/mappers/MatchDocumentMapper";
 import { calendarApplyWriteEnabled } from "./CalendarReorganizationApplyGate";
 import { readCalendarValidationSnapshotInTransaction } from "./CalendarReorganizationValidationLoader";
@@ -130,6 +131,7 @@ export async function runCalendarRoutineOnAuthorizedDb(db: Firestore, uid: strin
   if (!calendarApplyWriteEnabled(process.env, db)) reject("Operazione calendario non abilitata per questo ambiente e database.");
   const c = parseCalendarRoutineCommand(input);
   return db.runTransaction(async tx => {
+    await assertPlayerMergeUnlocked(db, tx);
     const admin = await tx.get(db.collection("admins").doc(uid));
     if (!admin.exists || admin.data()?.active !== true) reject("Accesso amministratore non più attivo.");
     const snapshot = await readCalendarValidationSnapshotInTransaction(db, tx, c.seasonId);

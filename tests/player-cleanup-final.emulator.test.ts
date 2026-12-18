@@ -1,0 +1,42 @@
+import {beforeAll,afterAll,test,expect} from "vitest";
+import {initializeApp,deleteApp,type App} from "firebase-admin/app";
+import {getFirestore,type Firestore} from "firebase-admin/firestore";
+import {DEMO_PROJECT,canApplyMergeInDemo} from "../src/services/player/playerMergeSafety";
+import {archiveFinal,restoreFinal,prepareFinal,FINAL_EPOCH_PATH} from "../src/server/player/PlayerCleanupMaintenance";
+import {assertFinalContext} from "../src/server/player/PlayerCleanupMaintenanceGate";
+import {fixture,competition} from "./player-cleanup-e7-fixture";
+
+let db:Firestore,app:App;
+const ctx={mode:"demo" as const};
+beforeAll(async()=>{
+ if(!canApplyMergeInDemo(process.env,DEMO_PROJECT)||process.env.LUDI_CLEANUP_FINAL_DEMO!=="1"||
+  process.env.GCLOUD_PROJECT!==DEMO_PROJECT||process.env.FIRESTORE_EMULATOR_HOST!=="127.0.0.1:8188"||
+  process.env.FIREBASE_AUTH_EMULATOR_HOST!=="127.0.0.1:9198")throw Error("FINAL DEMO ONLY");
+ app=initializeApp({projectId:DEMO_PROJECT},"cleanup-final-test");db=getFirestore(app,"default");
+ expect(await db.listCollections()).toHaveLength(0);
+ await db.doc(FINAL_EPOCH_PATH).create({kind:"cleanup-public-epoch-v1",epoch:1});
+});
+afterAll(async()=>{if(db)await db.terminate();if(app)await deleteApp(app);});
+test("reject production context and stale digest; archive and restore whole selection",async()=>{
+ const x=fixture("final"),batch=db.batch();
+ for(const r of x.rows)batch.create(db.doc(r.path),r.data);
+ await batch.commit();
+ expect(()=>assertFinalContext(db,{mode:"production"})).toThrow();
+ const p=await prepareFinal(db,ctx,competition,[x.a,x.b]);
+ expect(p.appearances.map(a=>a.count)).toEqual([1,1]);
+ expect(p.productionWriteAuthorized).toBe(false);
+ await expect(archiveFinal(db,ctx,competition,[x.a,x.b],"a".repeat(64))).rejects.toThrow("FINAL_PLAN_CHANGED");
+ expect((await db.doc(FINAL_EPOCH_PATH).get()).get("epoch")).toBe(1);
+ expect((await db.doc("players/"+x.a).get()).exists).toBe(true);
+ const result=await archiveFinal(db,ctx,competition,[x.b,x.a],p.digest);
+ expect(result.batchId).toBe(p.batchId);
+ expect((await db.doc("players/"+x.a).get()).exists).toBe(false);
+ expect((await db.doc("players/"+x.b).get()).exists).toBe(false);
+ expect((await db.doc(FINAL_EPOCH_PATH).get()).get("epoch")).toBe(2);
+ expect(JSON.stringify((await db.doc(x.reportPath).get()).data())).not.toContain(x.a);
+ await restoreFinal(db,ctx,[x.a,x.b]);
+ for(const r of x.rows)expect((await db.doc(r.path).get()).data()).toEqual(r.data);
+ expect((await db.doc(result.auditPath).get()).get("status")).toBe("restored");
+ expect((await db.doc(FINAL_EPOCH_PATH).get()).get("epoch")).toBe(3);
+ expect((await db.doc("playerMergeLocks/global").get()).exists).toBe(false);
+});

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createTemporaryLineupGuestId } from "../../services/match/TemporaryMatchPlayer";
 import type { Firestore, Transaction } from "firebase-admin/firestore";
 import { assertGameWriteUnlocked, assertVotingReferencesCurrent, votingMergeableIds, withGameOperationWrite, withVotingWrite } from "./PlayerMergeGameWriteGuard";
 
@@ -102,6 +103,14 @@ describe("V3-F3 game write guards (isolated transaction double)", () => {
     docs.set("playerMergeTombstones/real_1", {});
     await expect(assertVotingReferencesCurrent(db, tx, ["real_1"])).rejects.toThrow("STALE_VOTING_PLAYER");
     await expect(assertVotingReferencesCurrent(db, db, ["real_2"])).resolves.toBeUndefined();
+  });
+  it("E16 excludes archived guests from voting without excluding ordinary guests", async () => {
+    const { db, tx } = fake();
+    const archived = createTemporaryLineupGuestId({teamId:"demo",guestId:"archived-"+"a".repeat(64),name:"Demo Archived",role:"Attaccante"});
+    const ordinary = createTemporaryLineupGuestId({teamId:"demo",guestId:"guest-normal",name:"Demo Guest",role:"Attaccante"});
+    await expect(assertVotingReferencesCurrent(db, tx, [archived])).rejects.toThrow("STALE_VOTING_PLAYER");
+    await expect(assertVotingReferencesCurrent(db, db, ["real_2", " "+archived+" "])).rejects.toThrow("STALE_VOTING_PLAYER");
+    await expect(assertVotingReferencesCurrent(db, tx, [ordinary, "real_2"])).resolves.toBeUndefined();
   });
   it("fails closed if the reference budget is exceeded", async () => {
     const { db, tx } = fake();

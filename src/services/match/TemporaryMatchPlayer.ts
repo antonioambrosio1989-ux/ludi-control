@@ -170,3 +170,11 @@ export function parseTemporaryLineupGuestId(value: string | number): TemporaryLi
 export function isTemporaryMatchPlayerId(value: string | number): boolean {
   return isTemporaryGoalkeeperId(value) || parseTemporaryLineupGuestId(value) !== null;
 }
+
+/** Archive conversion uses a per-match deterministic SHA-256 guest nonce. */
+export function isArchivedMatchPlayerId(value: string | number): boolean {
+  if (!parseTemporaryLineupGuestId(value)) return false;
+  try {
+    return /^archived-[a-f0-9]{64}$/.test(decodeURIComponent(String(value).split("|")[2]));
+  } catch { return false; }
+}

@@ -1,3 +1,4 @@
+import { isArchivedMatchPlayerId } from "@/src/services/match/TemporaryMatchPlayer";
 export type MatchweekAwardRole =
   | "Portiere"
   | "Difensore"
@@ -132,7 +133,7 @@ export type MatchweekAwardsResult = {
 export class MatchweekAwardsEngine {
   /** Editorial selection only: no suggested formation or winner. */
   static manualTopFive({ players }: MatchweekAwardsInput) {
-    const all = buildRankedCandidates(players).sort((a, b) =>
+    const all = buildRankedCandidates(players.filter(player => !isArchivedMatchPlayerId(player.playerId))).sort((a, b) =>
       b.averageVote - a.averageVote ||
       a.playerName.localeCompare(b.playerName, "it") ||
       a.playerId.localeCompare(b.playerId),
@@ -151,7 +152,7 @@ export class MatchweekAwardsEngine {
     outfieldIds: string[],
   ): boolean {
     const available = new Map(
-      [...candidates.mvps, ...candidates.goalkeepers, ...candidates.outfield]
+      [...candidates.mvps, ...candidates.goalkeepers, ...candidates.outfield].filter(candidate => !isArchivedMatchPlayerId(candidate.playerId))
         .map((candidate) => [candidate.playerId, candidate]),
     );
     return available.get(goalkeeperId)?.role === "Portiere" &&
@@ -166,8 +167,9 @@ export class MatchweekAwardsEngine {
   static generate({
     players,
   }: MatchweekAwardsInput): MatchweekAwardsResult {
+    const eligiblePlayers = players.filter(player => !isArchivedMatchPlayerId(player.playerId));
     const rankedPlayers =
-      buildRankedCandidates(players);
+      buildRankedCandidates(eligiblePlayers);
 
     const rankingsByRole =
       buildRoleRankings(
@@ -186,10 +188,10 @@ export class MatchweekAwardsEngine {
 
     return {
       topScorer:
-        buildTopScorer(players),
+        buildTopScorer(eligiblePlayers),
 
       topAssist:
-        buildTopAssist(players),
+        buildTopAssist(eligiblePlayers),
 
       bestGoalkeeper:
         buildBestGoalkeeper(

@@ -127,6 +127,23 @@ describe("V3-D2C3 protected report API on isolated named Firestore", () => {
       expect((await reportRef(phase).get()).data()?.data).toEqual(report);
     }
   });
+  it("E16 preserves archived match attendance and goals but rejects archived MVP", async () => {
+    const archived = createTemporaryLineupGuestId({teamId:"home",guestId:"archived-"+"b".repeat(64),name:"Demo Archived",role:"Attaccante"});
+    const report = makeReport();
+    report.homePresentPlayerIds.push(archived);
+    report.performances[archived] = performance(archived);
+    report.goals[0].scorerPlayerId = archived;
+    for (const phase of ["regular", "final"] as const) {
+      for (const action of ["draft", "publish"] as const)
+        expect(await call(action, phase, {report:{...report,mvpPlayerId:archived}})).toMatchObject({status:409,data:{code:"STALE_REPORT_PLAYER"}});
+      await expectNoPublication(phase);
+      expect(await call("publish",phase,{report,expectedVersion:0})).toMatchObject({status:200,data:{version:1}});
+      expect((await reportRef(phase).get()).data()?.data).toEqual(report);
+      expect((await reportRef(phase).collection("versions").doc("1").get()).data()?.data).toEqual(report);
+    }
+    await reportRef("regular").update({"data.mvpPlayerId":archived});
+    expect(await call("mvp-photo","regular",{expectedMvpPlayerId:archived,expectedVersion:1,photoUrl:"https://example.test/mvp.jpg"})).toMatchObject({status:409,data:{code:"STALE_REPORT_PLAYER"}});
+  });
   it("replaces nested draft data completely while preserving external metadata", async () => {
     const previous = makeReport(); previous.performances[oldId] = performance(oldId); previous.mvpPhotoUrl = "https://example.test/old.jpg";
     await marker().set({ targetPlayerId: playerId, version: "v3-d2c2" });
@@ -248,6 +265,25 @@ describe("V3-D2C4B2 Matchweek Awards reference guard", () => {
       expect(await callAwards(a)).toMatchObject({ status: 409, data: { code: "STALE_AWARDS_PLAYER" } });
       expect((await awardsRef().get()).exists).toBe(false);
     }
+  });
+  it("E16 rejects archived player in every supported award slot", async () => {
+    const archived = createTemporaryLineupGuestId({teamId:"home",guestId:"archived-"+"c".repeat(64),name:"Demo Archived",role:"Difensore"});
+    const variants: SaveMatchweekAwardsInput[] = [];
+    variants.push({...makeAwards(),suggestedMvpPlayerId:archived});
+    variants.push({...makeAwards(),confirmedMvpPlayerId:archived});
+    variants.push({...makeAwards(),confirmedMvpPlayer:snapshotPlayer(archived)});
+    variants.push({...makeAwards(),confirmedTeamOfWeekPlayers:[snapshotPlayer(archived)]});
+    for(const field of ["suggestedLineup","confirmedLineup"] as const) {
+      const a=makeAwards();a[field].goalkeeperPlayerId=archived;variants.push(a);
+      for(const list of ["defenderPlayerIds","forwardPlayerIds","outfieldPlayerIds"] as const){
+        const b=makeAwards();b[field][list]=[archived];variants.push(b);
+      }
+    }
+    for(const input of variants){
+      expect(await callAwards(input)).toMatchObject({status:409,data:{code:"STALE_AWARDS_PLAYER"}});
+      expect((await awardsRef().get()).exists).toBe(false);
+    }
+    expect(await callAwards(makeAwards())).toMatchObject({status:200,data:{ok:true}});
   });
   it("does not alter an existing award on stale input and permits corrected input", async () => {
     expect((await callAwards(makeAwards())).status).toBe(200);

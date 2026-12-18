@@ -1,4 +1,5 @@
 import type { Firestore, Transaction } from "firebase-admin/firestore";
+import { isArchivedMatchPlayerId } from "../match/TemporaryMatchPlayer";
 
 const mergeableId = /^[A-Za-z0-9_-]{1,180}$/;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === "object" && !Array.isArray(value);
@@ -59,13 +60,13 @@ export function normalizeMatchweekAwards(input: unknown): Record<string, unknown
 
 // All reference-bearing fields in MatchweekAwardsPublication. Legacy and temporary
 // IDs outside the exact merge ID domain cannot have a merge tombstone.
-export function collectMatchweekAwardMergeableIds(value: unknown): string[] {
+function collectAwardPlayerIds(value: unknown): string[] {
   const data = asRecord(value);
   const ids = new Set<string>();
   const add = (value: unknown) => {
     if (typeof value !== "string") return;
     const id = value.trim();
-    if (mergeableId.test(id)) ids.add(id);
+    if (id) ids.add(id);
   };
   add(data.suggestedMvpPlayerId);
   add(data.confirmedMvpPlayerId);
@@ -81,8 +82,13 @@ export function collectMatchweekAwardMergeableIds(value: unknown): string[] {
   for (const player of asArray(data.confirmedTeamOfWeekPlayers)) add(asRecord(player).playerId);
   return [...ids].sort();
 }
+export function collectMatchweekAwardMergeableIds(value: unknown): string[] {
+  return collectAwardPlayerIds(value).filter(id => mergeableId.test(id));
+}
 export async function assertMatchweekAwardReferencesAvailable(db: Firestore, tx: Transaction, value: unknown): Promise<void> {
-  const ids = collectMatchweekAwardMergeableIds(value);
+  const allIds = collectAwardPlayerIds(value);
+  if (allIds.some(isArchivedMatchPlayerId)) throw new Error("STALE_AWARDS_PLAYER");
+  const ids = allIds.filter(id => mergeableId.test(id));
   if (ids.length > 500) throw new Error("AWARDS_TOO_LARGE");
   if (!ids.length) return;
   const markers = await tx.getAll(...ids.map(id => db.doc(`playerMergeTombstones/${id}`)));

@@ -1,0 +1,190 @@
+import type { Firestore, Transaction, QueryDocumentSnapshot, DocumentSnapshot } from "firebase-admin/firestore";
+import { mergePlanDigest } from "../../services/player/playerMergeSafety";
+import { acquireFinalLock, requireFinalLock, releaseFinalLock, assertFinalContext, assertApproval, type FinalContext } from "./PlayerCleanupMaintenanceGate";
+import { mergeRestoreQueries, MergeReadMetrics, MergeScanBudget, scanMergePages } from "../../services/player/playerMergeCollectionInventory";
+import { hasDeletionReference } from "../../services/player/playerDeletionDiagnostic";
+import { E2_COLLECTIONS } from "../../services/player/PlayerCleanupReadModel";
+import { E7_MAX_CHANGES, planPlayerCleanupBatch, validateCleanupBatchIds } from "../../services/player/PlayerCleanupBatchPlan";
+import type { CollectionReference } from "firebase-admin/firestore";
+import { createHash } from "node:crypto";
+
+const AUDITS="playerCleanupFinalAudits";
+const KIND="cleanup-final-v1";
+export const FINAL_EPOCH_PATH="playerCleanupPublicEpoch/global";
+function nextEpoch(snapshot:DocumentSnapshot):number {
+  const epoch:unknown=snapshot.get("epoch");
+  requireThat(snapshot.exists&&snapshot.get("kind")==="cleanup-public-epoch-v1"&&
+    typeof epoch==="number"&&Number.isSafeInteger(epoch)&&epoch>=1&&epoch<Number.MAX_SAFE_INTEGER,"FINAL_INVALID_EPOCH");
+  return epoch+1;
+}
+function writeEpoch(db:Firestore,tx:Transaction,epoch:number,transition:"archive"|"restore"){
+  tx.set(db.doc(FINAL_EPOCH_PATH),{kind:"cleanup-public-epoch-v1",epoch,transition});
+}
+function requireThat(v:unknown,code:string):asserts v {if(!v)throw Error(code);}
+function fixtureAllowed(ctx:FinalContext,data:unknown){return ctx.mode==="production" ? data!==true : data===true;}
+function guard(db:Firestore,ctx:FinalContext,playerIds:readonly string[]) {
+  assertFinalContext(db,ctx);
+  if(ctx.mode==="demo")requireThat(playerIds.every(id=>/^cleanup-e4-fixture-[a-z0-9-]{1,60}$/.test(id)),"FINAL_SYNTHETIC_ONLY");
+}
+function remaining(start:number){requireThat(Date.now()-start<15*60*1000,"FINAL_DISCOVERY_TIMEOUT");}
+// Full namespace traversal including missing ancestors. No claim of atomic namespace
+// discovery: a separately enforced maintenance stop is mandatory for mutation.
+async function discoverFinal(db:Firestore){
+ const start=Date.now(),roots=await db.listCollections();
+ let level=roots,visited=0,refsSeen=0;
+ const groups=new Set<string>();
+ for(let depth=0;level.length;depth++){
+  requireThat(depth<12&&visited+level.length<=2000,"FINAL_NAMESPACE_LIMIT");
+  const next:CollectionReference[]=[];
+  for(const col of level){
+   remaining(start);visited++;
+   if(col.path.includes("/"))groups.add(col.id);
+   const refs=await col.listDocuments();refsSeen+=refs.length;
+   requireThat(refsSeen<=20000,"FINAL_REFERENCE_LIMIT");
+   let cursor=0;
+   let failure:unknown;
+   let failed=false;
+   await Promise.all(Array.from({length:Math.min(24,refs.length)},async()=>{
+     while(!failed&&cursor<refs.length){
+       try{remaining(start);const children=await refs[cursor++].listCollections();
+         requireThat(visited+next.length+children.length<=2000,"FINAL_NAMESPACE_LIMIT");
+         next.push(...children);
+       }catch(e){failed=true;failure=e;}
+     }
+   }));
+   if(failed)throw failure;
+   if(visited%10===0)console.log("FINAL inventory:",visited,"collections,",refsSeen,"references");
+  }
+  level=next;
+ }
+ remaining(start);
+ return {roots,nestedGroups:[...groups]};
+}
+async function scan(db:Firestore,tx:Transaction|undefined,discovery:Awaited<ReturnType<typeof discoverFinal>>,metrics:MergeReadMetrics) {
+  const groups=new Set(discovery.nestedGroups),roots=new Map(discovery.roots.map(c=>[c.id,c]));
+  // Include known empty roots as transactional reads, but never claim namespace discovery is atomic.
+  for(const name of E2_COLLECTIONS) if(!roots.has(name))roots.set(name,db.collection(name));
+  groups.add("versions");
+  const docs=new Map<string,QueryDocumentSnapshot>();
+  const budget=new MergeScanBudget(metrics);
+  for(const query of mergeRestoreQueries(db,[...roots.values()],[...groups])){
+    for await(const page of scanMergePages(query,budget,tx))for(const d of page){
+      requireThat(!docs.has(d.ref.path),"E7_DUPLICATE_PATH"); docs.set(d.ref.path,d);
+    }
+  }
+  return docs;
+}
+const auditPath=(id:string)=>AUDITS+"/"+id;
+const tombstonePath=(id:string)=>"playerMergeTombstones/"+id;
+
+export const batchIdOf=(ids:readonly string[])=>"batch-"+createHash("sha256").update(JSON.stringify(validateCleanupBatchIds(ids))).digest("hex");
+function guardedIds(db:Firestore,ctx:FinalContext,ids:readonly string[]){
+  const ordered=validateCleanupBatchIds(ids);
+  guard(db,ctx,ordered);
+  return ordered;
+}
+
+function digestPlan(plan:ReturnType<typeof planPlayerCleanupBatch>){
+ return mergePlanDigest("cleanup-final",plan.competitionId,JSON.stringify(plan.playerIds),
+  plan.changes.map(c=>({path:c.path,operation:c.after===null?"delete":"set",before:{before:c.before,after:c.after}})));
+}
+export async function prepareFinal(db:Firestore,ctx:FinalContext,competitionId:string,ids:readonly string[]){
+ const playerIds=guardedIds(db,ctx,ids);
+ const discovery=await discoverFinal(db);
+ const docs=await scan(db,undefined,discovery,new MergeReadMetrics());
+ const plan=planPlayerCleanupBatch([...docs.values()].map(d=>({path:d.ref.path,data:d.data()})),competitionId,playerIds,hasDeletionReference);
+ requireThat(plan.changes.every(c=>fixtureAllowed(ctx,c.before.syntheticCleanupFixture)),"FINAL_NON_SYNTHETIC");
+ return {batchId:batchIdOf(playerIds),competitionId,playerIds,appearances:plan.appearances,
+  changedDocuments:plan.changes.length,digest:digestPlan(plan),diagnosticOnly:true,productionWriteAuthorized:false};
+}
+export async function archiveFinal(db:Firestore,ctx:FinalContext,competitionId:string,ids:readonly string[],digest:string){
+  const playerIds=guardedIds(db,ctx,ids),batchId=batchIdOf(playerIds);
+  const token=await acquireFinalLock(db,ctx,"archive",digest);
+  try{
+    const discovery=await discoverFinal(db),metrics=new MergeReadMetrics();
+    return await db.runTransaction(async tx=>{
+      await requireFinalLock(db,ctx,tx,token,"archive",digest);
+      const aRef=db.doc(auditPath(batchId)),graves=playerIds.map(id=>db.doc(tombstonePath(id)));
+      const [epochSnapshot,...existing]=await Promise.all([tx.get(db.doc(FINAL_EPOCH_PATH)),tx.get(aRef),tx.get(db.doc("playerMergeShadowIndexState/global")),...graves.map(g=>tx.get(g))]);
+      const epoch=nextEpoch(epochSnapshot);
+      requireThat(existing.every(d=>!d.exists),"E7_DEMO_CONFLICT");
+      const docs=await scan(db,tx,discovery,metrics);
+      requireThat(![...docs.keys()].some(path=>path.startsWith(aRef.path+"/")||graves.some(g=>path.startsWith(g.path+"/"))),"E7_BACKUP_CONFLICT");
+      const plan=planPlayerCleanupBatch([...docs.values()].map(d=>({path:d.ref.path,data:d.data()})),competitionId,playerIds,hasDeletionReference);
+      requireThat(plan.changes.every(c=>fixtureAllowed(ctx,c.before.syntheticCleanupFixture)),"FINAL_NON_SYNTHETIC");
+      requireThat(digestPlan(plan)===digest,"FINAL_PLAN_CHANGED");
+      const backups=plan.changes.map((_,i)=>aRef.collection("backups").doc(String(i)));
+      requireThat((await Promise.all(backups.map(b=>tx.get(b)))).every(d=>!d.exists),"E7_BACKUP_CONFLICT");
+      assertApproval(db,ctx,"archive",digest);
+      tx.create(aRef,{kind:KIND,status:"completed",batchId,playerIds,competitionId,temporaryIds:plan.temporaryIds,
+        approvalDigest:digest,maintenanceApproval:ctx.approval??null,changes:plan.changes.map(c=>({path:c.path,removed:c.after===null})),syntheticCleanupFixture:ctx.mode==="demo"});
+      for(let i=0;i<graves.length;i++)tx.create(graves[i],{kind:KIND,playerId:playerIds[i],auditPath:aRef.path,batchId,syntheticCleanupFixture:ctx.mode==="demo"});
+      for(let i=0;i<plan.changes.length;i++){
+        const c=plan.changes[i];tx.create(backups[i],{path:c.path,before:c.before,syntheticCleanupFixture:ctx.mode==="demo"});
+        if(c.after===null)tx.delete(db.doc(c.path));else tx.set(db.doc(c.path),c.after);
+      }
+      writeEpoch(db,tx,epoch,"archive");
+      return {demoOnly:ctx.mode==="demo",batchId,playerIds,appearances:plan.appearances,changedDocuments:plan.changes.length,auditPath:aRef.path};
+    });
+  }finally{await releaseFinalLock(db,ctx,token);}
+}
+
+export async function restoreFinal(db:Firestore,ctx:FinalContext,ids:readonly string[]){
+  const playerIds=guardedIds(db,ctx,ids),batchId=batchIdOf(playerIds);
+  const token=await acquireFinalLock(db,ctx,"restore",batchId);
+  try{
+    const discovery=await discoverFinal(db),metrics=new MergeReadMetrics();
+    await db.runTransaction(async tx=>{
+      await requireFinalLock(db,ctx,tx,token,"restore",batchId);
+      const aRef=db.doc(auditPath(batchId)),graves=playerIds.map(id=>db.doc(tombstonePath(id)));
+      const [epochSnapshot,a,shadow,...tombs]=await Promise.all([tx.get(db.doc(FINAL_EPOCH_PATH)),tx.get(aRef),tx.get(db.doc("playerMergeShadowIndexState/global")),...graves.map(g=>tx.get(g))]);
+      const epoch=nextEpoch(epochSnapshot);
+      requireThat(!shadow.exists,"E7_RESTORE_CONFLICT");
+      const stamp=a.createTime;
+      requireThat(stamp&&a.updateTime?.isEqual(stamp)&&a.get("kind")===KIND&&a.get("status")==="completed"&&a.get("batchId")===batchId&&
+        JSON.stringify(a.get("playerIds"))===JSON.stringify(playerIds)&&fixtureAllowed(ctx,a.get("syntheticCleanupFixture"))&&
+        tombs.every((t,i)=>t.exists&&t.createTime?.isEqual(stamp)&&t.updateTime?.isEqual(stamp)&&t.get("kind")===KIND&&t.get("playerId")===playerIds[i]&&t.get("auditPath")===aRef.path&&t.get("batchId")===batchId&&fixtureAllowed(ctx,t.get("syntheticCleanupFixture"))),"E7_RESTORE_CONFLICT");
+      const changes:unknown=a.get("changes"),temps:unknown=a.get("temporaryIds");
+      requireThat(Array.isArray(changes)&&changes.length>0&&changes.length<=E7_MAX_CHANGES&&Array.isArray(temps)&&temps.every(x=>typeof x==="string"&&x.length>0),"E7_RESTORE_MANIFEST");
+      const paths=new Set<string>();
+      const entries=changes.map((c:unknown)=>{
+        requireThat(c&&typeof c==="object","E7_RESTORE_MANIFEST");
+        const row=c as {path?:unknown;removed?:unknown};
+        requireThat(typeof row.path==="string"&&typeof row.removed==="boolean"&&!paths.has(row.path)&&
+          /^(players|playerPrivateProfiles|seasonPlayers|seasonPlayerKeys|playerIdentityKeys)\/[^/]+$|^(matchReports|finalStageMatchReports)\/[^/]+(?:\/versions\/[^/]+)?$/.test(row.path),"E7_RESTORE_MANIFEST");
+        paths.add(row.path);return {path:row.path,removed:row.removed};
+      });
+      requireThat(playerIds.every(id=>entries.some(e=>e.path==="players/"+id&&e.removed)),"E7_RESTORE_MANIFEST");
+      const docs=await scan(db,tx,discovery,metrics);
+      const storedBackups=[...docs.keys()].filter(path=>path.startsWith(aRef.path+"/backups/"));
+      requireThat(storedBackups.length===entries.length,"E7_RESTORE_MANIFEST");
+      const references=[...playerIds,...temps,...entries.filter(e=>e.removed).map(e=>e.path.split("/")[1])];
+      for(const d of docs.values()){
+        if(d.ref.path===aRef.path||graves.some(g=>d.ref.path===g.path)||d.ref.path.startsWith(aRef.path+"/backups/")||paths.has(d.ref.path))continue;
+        // A newly created SeasonPlayer key can hide its player ID in base64url.
+        const parts=d.ref.path.split("/");
+        if(parts.at(-2)==="seasonPlayerKeys"){
+          const key=parts.at(-1)!;
+          requireThat(key.startsWith("sp_"),"E7_RESTORE_REGISTRY_INVALID");
+          const tuple:unknown=JSON.parse(Buffer.from(key.slice(3),"base64url").toString("utf8"));
+          requireThat(Array.isArray(tuple)&&tuple.length===2&&tuple.every(x=>typeof x==="string")&&Buffer.from(JSON.stringify(tuple)).toString("base64url")===key.slice(3),"E7_RESTORE_REGISTRY_INVALID");
+          requireThat(!playerIds.includes(tuple[1]),"E7_RESTORE_NEW_REFERENCE");
+        }
+        requireThat(!references.some(id=>d.ref.path.includes(id)||hasDeletionReference(d.data(),id)),"E7_RESTORE_NEW_REFERENCE");
+      }
+      const backups=await Promise.all(entries.map((_,i)=>tx.get(aRef.collection("backups").doc(String(i)))));
+      const current=await Promise.all(entries.map(c=>tx.get(db.doc(c.path))));
+      for(let i=0;i<entries.length;i++){
+        const c=entries[i],b=backups[i],d=current[i];
+        requireThat(b.exists&&b.createTime?.isEqual(stamp)&&b.updateTime?.isEqual(stamp)&&b.get("path")===c.path&&
+          fixtureAllowed(ctx,b.get("syntheticCleanupFixture"))&&fixtureAllowed(ctx,b.get("before")?.syntheticCleanupFixture)&&
+          (c.removed?!d.exists:d.exists&&d.updateTime?.isEqual(stamp)),"E7_RESTORE_CONFLICT");
+      }
+      assertApproval(db,ctx,"restore",batchId);
+      for(let i=0;i<entries.length;i++)tx.set(db.doc(entries[i].path),backups[i].get("before"));
+      for(const g of graves)tx.delete(g);
+      tx.update(aRef,{status:"restored",restoreApproval:ctx.approval??null});
+      writeEpoch(db,tx,epoch,"restore");
+    });
+  }finally{await releaseFinalLock(db,ctx,token);}
+}

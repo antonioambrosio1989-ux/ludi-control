@@ -54,7 +54,7 @@ function nextVersion(existing: Record<string, unknown> | undefined): number {
 const errors: Record<string, string> = {
   PLAYER_MERGE_BUSY: "Unione o ripristino giocatori in corso. Riprova dopo la conclusione.",
   REPORT_TOO_LARGE: "Il tabellino contiene troppi identificativi da verificare.",
-  STALE_REPORT_PLAYER: "Il tabellino contiene un giocatore unificato. Aggiorna la pagina e correggi i riferimenti prima di salvare.",
+  STALE_REPORT_PLAYER: "Il tabellino contiene un riferimento non valido a un giocatore unificato o archiviato. Aggiorna la pagina e correggi i riferimenti prima di salvare.",
   STALE_MATCH: "La partita o la sua stagione è cambiata. Aggiorna la pagina.",
   SEASON_CLOSED: "La stagione è conclusa e non può essere modificata.",
   LIVE_MATCH: "Termina la partita LIVE prima di pubblicare il tabellino.",

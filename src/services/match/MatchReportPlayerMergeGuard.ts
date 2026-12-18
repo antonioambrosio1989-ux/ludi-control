@@ -1,4 +1,5 @@
 import type { Firestore, Transaction } from "firebase-admin/firestore";
+import { isArchivedMatchPlayerId } from "./TemporaryMatchPlayer";
 
 // Same ID domain as the V3 merge route. Temporary IDs (containing '|')
 // cannot be merge tombstones. Historical non-mergeable IDs remain supported.
@@ -36,6 +37,9 @@ export async function assertMatchReportReferencesAvailable(
   tx: Transaction,
   report: unknown,
 ): Promise<void> {
+  // Archived guests remain valid for attendance, goals and assists, never for MVP.
+  const mvp = asRecord(report).mvpPlayerId;
+  if (typeof mvp === "string" && isArchivedMatchPlayerId(mvp.trim())) throw new Error("STALE_REPORT_PLAYER");
   const ids = collectMatchReportMergeableIds(report);
   if (!ids.length) return;
   if (ids.length > 500) throw new Error("REPORT_TOO_LARGE");

@@ -1,4 +1,5 @@
 import { FieldValue, type Firestore } from "firebase-admin/firestore";
+import { assertPlayerMergeUnlocked } from "../../services/player/playerMergeWriteGuard";
 import { applyCalendarReorganization, CALENDAR_APPLY_AUDIT_COLLECTION, type CalendarApplyStore } from "./CalendarReorganizationApply";
 import { calendarApplyWriteEnabled } from "./CalendarReorganizationApplyGate";
 import { readProtectedCalendarSnapshotInTransaction } from "./CalendarSportingProtectionLoader";
@@ -8,6 +9,7 @@ export async function applyCalendarToAuthorizedDb(db: Firestore, uid: string, in
   if (!calendarApplyWriteEnabled(process.env, db)) throw new Error("Salvataggio calendario non abilitato per questo ambiente e database.");
   const store: CalendarApplyStore = {
     run: callback => db.runTransaction(async tx => {
+      await assertPlayerMergeUnlocked(db, tx);
       const auditRef = (id: string) => db.collection(CALENDAR_APPLY_AUDIT_COLLECTION).doc(id);
       const matchRef = (id: string) => db.collection("matches").doc(id);
       return callback({

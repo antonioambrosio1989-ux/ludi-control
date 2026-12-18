@@ -1,4 +1,5 @@
 import type { Firestore } from "firebase-admin/firestore";
+import { assertPlayerMergeUnlocked } from "../../services/player/playerMergeWriteGuard";
 
 export type InversionCommand = {
   matchId: string; seasonId: string; homeTeamId: string; awayTeamId: string;
@@ -35,6 +36,7 @@ export function buildMatchInversionPatch(command: InversionCommand, match: Recor
 export async function applyMatchDisplayInversion(db: Firestore, command: InversionCommand, enabled: () => boolean): Promise<void> {
   await db.runTransaction(async tx => {
     if (!enabled()) throw new Error("Scrittura non autorizzata.");
+    await assertPlayerMergeUnlocked(db, tx);
     const matchRef = db.collection("matches").doc(command.matchId);
     const seasonRef = db.collection("seasons").doc(command.seasonId);
     const [match, season] = await Promise.all([tx.get(matchRef), tx.get(seasonRef)]);

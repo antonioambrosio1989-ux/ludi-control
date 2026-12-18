@@ -70,7 +70,7 @@ export async function POST(request: NextRequest) {
     if (code === "INVALID_AWARDS" || code === "INVALID_PUBLICATION") return reply({ code, error: "Dati dei premi o della pubblicazione non validi." }, 400);
     if (code === "STALE_AWARDS_CALENDAR") return reply({ code, error: "Calendario modificato o non ancora pubblicato. Aggiorna la giornata prima di assegnare i premi." }, 409);
     if (code === "PLAYER_MERGE_BUSY") return reply({ code, error: "Unione o ripristino giocatori in corso. Riprova dopo la conclusione." }, 409);
-    if (code === "STALE_AWARDS_PLAYER") return reply({ code, error: "I premi contengono un giocatore unificato. Aggiorna la pagina e correggi i riferimenti." }, 409);
+    if (code === "STALE_AWARDS_PLAYER") return reply({ code, error: "I premi contengono un giocatore unificato o archiviato. Aggiorna la pagina e correggi i riferimenti." }, 409);
     if (code === "AWARDS_TOO_LARGE") return reply({ code, error: "Troppi identificativi da verificare." }, 413);
     console.error("Matchweek awards operation failed", error);
     return reply({ error: "Salvataggio dei premi non riuscito." }, 500);

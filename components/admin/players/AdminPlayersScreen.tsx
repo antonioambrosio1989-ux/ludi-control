@@ -118,11 +118,7 @@ export default function AdminPlayersScreen() {
 
     isSaving,
 
-    removingPlayerId,
 
-    selectionMode,
-    selectedPlayerIds,
-    isRemovingSelected,
 
     formError,
 
@@ -150,13 +146,9 @@ export default function AdminPlayersScreen() {
     closeForm,
 
     toggleMergeMode,
-    toggleSelectionMode,
-    togglePlayerSelection,
 
     handleSubmit,
     handleMerge,
-    handleRemove,
-    handleRemoveSelected,
   } =
     useAdminPlayersData();
 
@@ -536,22 +528,6 @@ export default function AdminPlayersScreen() {
                 : "+ Nuovo"}
             </button>
 
-            <button
-              type="button"
-              disabled={mergeOperationsBusy}
-              onClick={
-                toggleSelectionMode
-              }
-              className={`h-10 rounded-[13px] border px-4 text-[10px] font-black uppercase ${
-                selectionMode
-                  ? "border-red-200 bg-red-50 text-red-600"
-                  : "border-[#06142E]/15 bg-white text-[#06142E]"
-              }`}
-            >
-              {selectionMode
-                ? "Annulla"
-                : "Seleziona"}
-            </button>
           </div>
         </div>
 
@@ -635,18 +611,10 @@ export default function AdminPlayersScreen() {
           ====================================================== */}
 
       {!mergeMode &&
-        !selectionMode &&
         !formMode && (
         <PlayerResidualCleanupPanel
-          competitionId={
-            selectedCompetitionId
-          }
-          players={
-            players
-          }
-          onChanged={() => {
-            window.location.reload();
-          }}
+          key={selectedCompetitionId ?? "no-competition"}
+          competitionId={selectedCompetitionId}
         />
       )}
 
@@ -655,7 +623,6 @@ export default function AdminPlayersScreen() {
           ====================================================== */}
 
       {!mergeMode &&
-        !selectionMode &&
         !formMode && (
         <PlayerPublicPhotoAssociationPanel
           players={
@@ -697,44 +664,6 @@ export default function AdminPlayersScreen() {
         />
       </section>
 
-      {selectionMode && (
-        <section className="mb-5 rounded-[16px] border border-[#06142E]/10 bg-white p-4 shadow-[0_8px_24px_rgba(6,20,46,0.06)]">
-          <div className="flex items-center justify-between gap-3">
-            <div>
-              <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#06142E]/40">
-                Selezione multipla
-              </p>
-
-              <p className="mt-1 text-sm font-black text-[#06142E]">
-                {selectedPlayerIds.length} selezionat{
-                  selectedPlayerIds.length ===
-                  1
-                    ? "o"
-                    : "i"
-                }
-              </p>
-            </div>
-
-            <button
-              type="button"
-              disabled={
-                selectedPlayerIds.length ===
-                  0 ||
-                isRemovingSelected
-              }
-              onClick={() => {
-                void handleRemoveSelected();
-              }}
-              className="rounded-[12px] bg-red-600 px-4 py-3 text-[10px] font-black uppercase text-white disabled:cursor-not-allowed disabled:opacity-35"
-            >
-              {isRemovingSelected
-                ? "Elimino..."
-                : `Elimina (${selectedPlayerIds.length})`}
-            </button>
-          </div>
-        </section>
-      )}
-
       {/* ERROR */}
 
       {error && (
@@ -764,15 +693,6 @@ export default function AdminPlayersScreen() {
             (
               player,
             ) => {
-              const isRemoving =
-                removingPlayerId ===
-                player.id;
-
-              const isSelected =
-                selectedPlayerIds.includes(
-                  player.id,
-                );
-
               const isEditing =
                 formMode?.type ===
                   "edit" &&
@@ -786,52 +706,8 @@ export default function AdminPlayersScreen() {
                   }
                   className="min-w-0 space-y-3"
                 >
-                  <article
-                    onClick={
-                      selectionMode
-                        ? () => {
-                            togglePlayerSelection(
-                              player.id,
-                            );
-                          }
-                        : undefined
-                    }
-                    className={`ludi-card p-4 ${
-                      selectionMode
-                        ? "cursor-pointer"
-                        : ""
-                    } ${
-                      isSelected
-                        ? "ring-2 ring-[#06142E]"
-                        : ""
-                    }`}
-                  >
+                  <article className="ludi-card p-4">
                     <div className="flex items-center gap-4">
-                      {selectionMode && (
-                        <div
-                          className="flex shrink-0 items-center"
-                          onClick={(
-                            event,
-                          ) => {
-                            event.stopPropagation();
-                          }}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={
-                              isSelected
-                            }
-                            onChange={() => {
-                              togglePlayerSelection(
-                                player.id,
-                              );
-                            }}
-                            aria-label={`Seleziona ${player.firstName} ${player.lastName}`}
-                            className="h-5 w-5 cursor-pointer accent-[#06142E]"
-                          />
-                        </div>
-                      )}
-
                       <PlayerAvatar
                         firstName={
                           player.firstName
@@ -868,54 +744,36 @@ export default function AdminPlayersScreen() {
                         </p>
                       </div>
 
-                      {!selectionMode && (
-                        <div className="flex shrink-0 flex-col gap-1">
+                      <div className="flex shrink-0 flex-col gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleOpenEditForm(
+                              player,
+                            );
+                          }}
+                          className="rounded-[11px] px-3 py-2 text-[10px] font-black uppercase text-[#06142E]"
+                        >
+                          {isEditing
+                            ? "Modifica aperta"
+                            : "Modifica"}
+                        </button>
+
+                        {player.photoUrl?.trim() && (
                           <button
                             type="button"
                             onClick={() => {
-                              handleOpenEditForm(
+                              void openPhotoShare(
                                 player,
                               );
                             }}
-                            className="rounded-[11px] px-3 py-2 text-[10px] font-black uppercase text-[#06142E]"
+                            className="rounded-[11px] px-3 py-2 text-[10px] font-black uppercase text-[#0B5FFF]"
                           >
-                            {isEditing
-                              ? "Modifica aperta"
-                              : "Modifica"}
+                            Condividi foto
                           </button>
+                        )}
 
-                          {player.photoUrl?.trim() && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                void openPhotoShare(
-                                  player,
-                                );
-                              }}
-                              className="rounded-[11px] px-3 py-2 text-[10px] font-black uppercase text-[#0B5FFF]"
-                            >
-                              Condividi foto
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            disabled={
-                              isRemoving
-                            }
-                            onClick={() => {
-                              void handleRemove(
-                                player,
-                              );
-                            }}
-                            className="rounded-[11px] px-3 py-2 text-[10px] font-black uppercase text-red-600 disabled:opacity-35"
-                          >
-                            {isRemoving
-                              ? "Elimino..."
-                              : "Elimina"}
-                          </button>
-                        </div>
-                      )}
+                      </div>
                     </div>
                   </article>
 

@@ -29,36 +29,191 @@ function guard(db:Firestore,ctx:FinalContext,playerIds:readonly string[]) {
 function remaining(start:number){requireThat(Date.now()-start<15*60*1000,"FINAL_DISCOVERY_TIMEOUT");}
 // Full namespace traversal including missing ancestors. No claim of atomic namespace
 // discovery: a separately enforced maintenance stop is mandatory for mutation.
-async function discoverFinal(db:Firestore){
- const start=Date.now(),roots=await db.listCollections();
- let level=roots,visited=0,refsSeen=0;
- const groups=new Set<string>();
- for(let depth=0;level.length;depth++){
-  requireThat(depth<12&&visited+level.length<=2000,"FINAL_NAMESPACE_LIMIT");
-  const next:CollectionReference[]=[];
-  for(const col of level){
-   remaining(start);visited++;
-   if(col.path.includes("/"))groups.add(col.id);
-   const refs=await col.listDocuments();refsSeen+=refs.length;
-   requireThat(refsSeen<=20000,"FINAL_REFERENCE_LIMIT");
-   let cursor=0;
-   let failure:unknown;
-   let failed=false;
-   await Promise.all(Array.from({length:Math.min(24,refs.length)},async()=>{
-     while(!failed&&cursor<refs.length){
-       try{remaining(start);const children=await refs[cursor++].listCollections();
-         requireThat(visited+next.length+children.length<=2000,"FINAL_NAMESPACE_LIMIT");
-         next.push(...children);
-       }catch(e){failed=true;failure=e;}
-     }
-   }));
-   if(failed)throw failure;
-   if(visited%10===0)console.log("FINAL inventory:",visited,"collections,",refsSeen,"references");
+async function boundedMap<T,R>(
+  items:readonly T[],
+  concurrency:number,
+  operation:(item:T)=>Promise<R>
+):Promise<R[]>{
+  const results:R[]=new Array(items.length);
+  let cursor=0;
+  let failed=false;
+  let failure:unknown;
+
+  async function worker(){
+    while(!failed&&cursor<items.length){
+      const index=cursor++;
+      try{
+        results[index]=await operation(items[index]);
+      }catch(error){
+        failed=true;
+        failure=error;
+      }
+    }
   }
-  level=next;
- }
- remaining(start);
- return {roots,nestedGroups:[...groups]};
+
+  await Promise.all(
+    Array.from(
+      {length:Math.min(concurrency,items.length)},
+      ()=>worker()
+    )
+  );
+
+  if(failed)throw failure;
+  return results;
+}
+
+async function discoverFinal(db:Firestore){
+  const start=Date.now();
+  const roots=await db.listCollections();
+
+  let level=roots;
+  let visited=0;
+  let refsSeen=0;
+
+  const groups=new Set<string>();
+  const seenPaths=new Set<string>();
+
+  for(let depth=0;level.length;depth++){
+    remaining(start);
+
+    const uniqueCollections=
+      new Map<string,CollectionReference>();
+
+    for(const col of level){
+      requireThat(
+        col.path.split("/").length===depth*2+1,
+        "FINAL_INVALID_COLLECTION_DEPTH"
+      );
+
+      if(!uniqueCollections.has(col.path)){
+        uniqueCollections.set(col.path,col);
+      }
+    }
+
+    const duplicates=level.length-uniqueCollections.size;
+
+    if(duplicates>0){
+      console.log(
+        "FINAL duplicate collection paths:",
+        duplicates,
+        "- exact paths deduplicated"
+      );
+    }
+
+    level=[...uniqueCollections.values()];
+
+    requireThat(
+      depth<12&&visited+level.length<=2000,
+      "FINAL_NAMESPACE_LIMIT"
+    );
+
+    for(const col of level){
+      requireThat(
+        !seenPaths.has(col.path),
+        "FINAL_DUPLICATE_COLLECTION"
+      );
+
+      seenPaths.add(col.path);
+
+      if(col.path.includes("/")){
+        groups.add(col.id);
+      }
+    }
+
+    const batches=await boundedMap(
+      level,
+      12,
+      async col=>{
+        remaining(start);
+
+        const refs=await col.listDocuments();
+
+        refsSeen+=refs.length;
+
+        requireThat(
+          refsSeen<=20000,
+          "FINAL_REFERENCE_LIMIT"
+        );
+
+        remaining(start);
+        return refs;
+      }
+    );
+
+    visited+=level.length;
+
+    const allReferences=batches.flat();
+
+    const references=[
+      ...new Map(
+        allReferences.map(ref=>[ref.path,ref] as const)
+      ).values()
+    ];
+
+    if(references.length!==allReferences.length){
+      console.log(
+        "FINAL duplicate document paths:",
+        allReferences.length-references.length,
+        "- exact paths deduplicated"
+      );
+    }
+
+    let processed=0;
+    let childCount=0;
+
+    const children=await boundedMap(
+      references,
+      32,
+      async ref=>{
+        remaining(start);
+
+        const collections=await ref.listCollections();
+
+        childCount+=collections.length;
+
+        requireThat(
+          visited+childCount<=2000,
+          "FINAL_NAMESPACE_LIMIT"
+        );
+
+        processed++;
+
+        if(processed%500===0){
+          console.log(
+            "FINAL discovery:",
+            processed,
+            "/",
+            references.length,
+            "references at depth",
+            depth
+          );
+        }
+
+        remaining(start);
+
+        return collections;
+      }
+    );
+
+    level=children.flat();
+
+    console.log(
+      "FINAL inventory:",
+      visited,
+      "collections,",
+      refsSeen,
+      "references,",
+      level.length,
+      "pending collections"
+    );
+  }
+
+  remaining(start);
+
+  return {
+    roots,
+    nestedGroups:[...groups]
+  };
 }
 async function scan(db:Firestore,tx:Transaction|undefined,discovery:Awaited<ReturnType<typeof discoverFinal>>,metrics:MergeReadMetrics) {
   const groups=new Set(discovery.nestedGroups),roots=new Map(discovery.roots.map(c=>[c.id,c]));

@@ -32,7 +32,30 @@ function registryTuple(key:string) {
   requireThat(Array.isArray(decoded)&&decoded.length===2&&decoded.every(v=>typeof v==="string")&&Buffer.from(JSON.stringify(decoded)).toString("base64url")===raw,"E4_REGISTRY_ID_INVALID");
   return decoded as [string,string];
 }
-function archiveReport(row:CleanupDocument, match:Data, source:Data, playerId:string, role:Role, teamId:string, temporaryId:string, contains:Contains) {
+// Preserve the contents of every revision, including a rated performance that
+// survived removal from its attendance list. A consistent explicit presence in
+// another revision of this very match is required; never create a new presence.
+function verifiedPerformanceWithoutAttendance(row:CleanupDocument, match:Data, playerId:string, teamId:string, role:Role, evidence:CleanupDocument[]){
+  const report=obj(row.data.data), perf=obj(obj(report.performances)[playerId]);
+  const homeSide=teamId===scalarId(match.homeTeamId);
+  const fields=["playerId","teamId","status","vote","goals","assists","yellowCards","redCards","directRedCards","role","goalsConceded"];
+  const noEvents=(r:Data)=>Array.isArray(r.goals)&&!r.goals.some(g=>obj(g).scorerPlayerId===playerId||obj(g).assistPlayerId===playerId);
+  if(role==="Portiere"||perf.status!=="rated"||typeof perf.vote!=="number"||!Number.isFinite(perf.vote)||
+     perf.goals!==0||perf.assists!==0||perf.yellowCards!==0||perf.redCards!==0||
+     (perf.directRedCards!==undefined&&perf.directRedCards!==0)||perf.goalsConceded!==undefined||!noEvents(report))return false;
+  return evidence.some(other=>{
+    if(other.path===row.path||other.data.matchId!==row.data.matchId||other.data.seasonId!==match.seasonId)return false;
+    const r=obj(other.data.data);
+    if(r.matchId!==report.matchId||!["played","finished"].includes(str(r.status))||r.mvpPlayerId===playerId||!noEvents(r))return false;
+    const side=homeSide?r.homePresentPlayerIds:r.awayPresentPlayerIds;
+    const opposite=homeSide?r.awayPresentPlayerIds:r.homePresentPlayerIds;
+    if(!Array.isArray(side)||!Array.isArray(opposite)||!side.every(x=>typeof x==="string")||!opposite.every(x=>typeof x==="string")||
+       side.filter(x=>x===playerId).length!==1||opposite.includes(playerId))return false;
+    const candidate=obj(obj(r.performances)[playerId]);
+    return fields.every(field=>Object.is(perf[field],candidate[field]));
+  });
+}
+function archiveReport(row:CleanupDocument, match:Data, source:Data, playerId:string, role:Role, teamId:string, temporaryId:string, contains:Contains,evidence:CleanupDocument[]) {
   const report=obj(row.data.data);
   requireThat(report.status==="played"||report.status==="finished","E4_REPORT_NOT_PLAYED");
   requireThat(report.mvpPlayerId!==playerId,"E4_MVP_PROTECTED");
@@ -42,7 +65,8 @@ function archiveReport(row:CleanupDocument, match:Data, source:Data, playerId:st
   requireThat(Array.isArray(home)&&Array.isArray(away)&&home.every(v=>typeof v==="string")&&away.every(v=>typeof v==="string"),"E4_ATTENDANCE_INVALID");
   const side=teamId===scalarId(match.homeTeamId)?home:away;
   const other=side===home?away:home;
-  requireThat(side.filter(v=>v===playerId).length===1&&!other.includes(playerId),"E4_ATTENDANCE_AMBIGUOUS");
+  const count=side.filter(v=>v===playerId).length;
+  requireThat(!other.includes(playerId)&&(count===1||count===0&&verifiedPerformanceWithoutAttendance(row,match,playerId,teamId,role,evidence)),"E4_ATTENDANCE_AMBIGUOUS");
   requireThat(!contains(row.data,temporaryId),"E4_GUEST_COLLISION");
   const performances=obj(report.performances), perf=obj(performances[playerId]);
   requireThat(perf.playerId===playerId&&scalarId(perf.teamId)===teamId&&["rated","sv"].includes(str(perf.status)),"E4_PERFORMANCE_INVALID");
@@ -225,6 +249,42 @@ function archiveClosedLineup(row:CleanupDocument,byPath:Map<string,CleanupDocume
   return {after:next,markers};
 }
 
+// A roster suggestion is not a roster membership. An unresolved suggestion
+// linked to a removed profile is cancelled, not promoted or recreated. Finished
+// suggestions keep their historical status. Actual live lineups/requests and
+// active memberships remain subject to the existing independent protections.
+function archiveRosterSuggestion(row:CleanupDocument,byPath:Map<string,CleanupDocument>,playerId:string,source:Data,rosterIds:Set<string>,contains:Contains){
+  const d=row.data, unsupported="E4_UNSUPPORTED_REFERENCE:"+row.path;
+  requireThat(auditId(d.matchId)&&auditId(d.seasonId)&&auditId(d.teamId)&&auditId(d.guestPlayerId)&&
+    (d.side==="home"||d.side==="away")&&d.requestId===d.matchId+"__"+d.teamId&&
+    row.path==="lineupRosterSuggestions/"+d.requestId+"__"+d.guestPlayerId&&
+    str(d.name)&&["pending","approved","cancelled"].includes(str(d.status))&&
+    d.cleanupArchivedSuggestion===undefined,unsupported);
+  const season=byPath.get("seasons/"+d.seasonId)?.data;
+  const match=byPath.get("matches/"+d.matchId)?.data;
+  requireThat(season&&season.competitionId===source.competitionId&&match&&match.seasonId===d.seasonId&&
+    match[d.side==="home"?"homeTeamId":"awayTeamId"]===d.teamId,unsupported);
+  const membership=typeof d.seasonPlayerId==="string"&&rosterIds.has(d.seasonPlayerId);
+  requireThat(d.playerId===playerId||(d.playerId==null&&membership),unsupported);
+  if(membership){
+    const r=byPath.get("seasonPlayers/"+d.seasonPlayerId)?.data;
+    requireThat(r&&r.playerId===playerId&&r.seasonId===d.seasonId&&r.teamId===d.teamId,unsupported);
+  }else requireThat(d.seasonPlayerId==null,unsupported);
+  const marker="archived-lineup-suggestion-"+hash([row.path,playerId]);
+  requireThat(!contains(d,marker),unsupported);
+  const next={...d,
+    ...(d.status==="pending"?{status:"cancelled"}:{}),
+    cleanupArchivedSuggestion:{kind:"cleanup-lineup-suggestion-v1",ref:marker,
+      name:str(source.firstName)+" "+str(source.lastName),previousStatus:d.status}};
+  // Remove only the exact identity fields. Never change names, guest identifiers
+  // or other profiles. The full original is in the existing transactional backup.
+  if(d.playerId===playerId)delete (next as Data).playerId;
+  if(membership)delete (next as Data).seasonPlayerId;
+  requireThat(!row.path.includes(playerId)&&!contains(next,playerId)&&
+    ![...rosterIds].some(id=>row.path.includes(id)||contains(next,id)),unsupported);
+  return {after:next,marker};
+}
+
 /** Pure plan: no writes, no authorization, unknown references block instead of being removed. */
 export function planPlayerCleanupArchive(documents:CleanupDocument[],competitionId:string,playerId:string,contains:Contains=cleanupContains) {
   requireThat(/^[A-Za-z0-9_-]{1,180}$/.test(playerId)&&competitionId,"E4_ID_INVALID");
@@ -277,7 +337,14 @@ export function planPlayerCleanupArchive(documents:CleanupDocument[],competition
       r.id===hash([competitionId,normalizeIdentityPart(r.data.firstName),normalizeIdentityPart(r.data.lastName),birth]),"E4_IDENTITY_KEY_CONFLICT");
     change(byPath.get("playerIdentityKeys/"+r.id)!,null);
   }
-  const converted=new Map<string,{temporaryId:string;role:Role;teamId:string;match:Data;seasonId:string}>();
+  const converted=new Map<string,{temporaryId:string;role:Role;teamId:string;match:Data;seasonId:string;evidence:CleanupDocument[]}>();
+  const revisions=new Map<string,CleanupDocument[]>();
+  for(const r of documents){
+    const p=r.path.split("/");
+    if((p.length===2||p.length===4&&p[2]==="versions")&&["matchReports","finalStageMatchReports"].includes(p[0])){
+      const key=p.slice(0,2).join("/");const list=revisions.get(key)??[];list.push(r);revisions.set(key,list);
+    }
+  }
   for(const m of entry.matches){
     const root=m.phase==="regularSeason"?"matchReports":"finalStageMatchReports";
     const matchRoot=m.phase==="regularSeason"?"matches":"finalStageMatches";
@@ -290,15 +357,16 @@ export function planPlayerCleanupArchive(documents:CleanupDocument[],competition
     requireThat(evidence.length&&new Set(evidence).size===1,"E4_ROLE_UNVERIFIED");
     const role=evidence[0];
     const temporaryId=createTemporaryLineupGuestId({teamId,guestId:"archived-"+hash([m.phase,m.matchId,playerId]),name:`${str(source.firstName)} ${str(source.lastName)}`,role});
-    change(row,archiveReport(row,match,source,playerId,role,teamId,temporaryId,contains));
-    converted.set(path,{temporaryId,role,teamId,match,seasonId:m.seasonId});
+    const attendanceEvidence=revisions.get(path)??[];
+    change(row,archiveReport(row,match,source,playerId,role,teamId,temporaryId,contains,attendanceEvidence));
+    converted.set(path,{temporaryId,role,teamId,match,seasonId:m.seasonId,evidence:attendanceEvidence});
   }
   for(const r of documents){
     const parts=r.path.split("/");
     if(parts.length!==4||parts[2]!=="versions"||!["matchReports","finalStageMatchReports"].includes(parts[0])||!contains(r.data,playerId))continue;
     const c=converted.get(parts.slice(0,2).join("/"));
     requireThat(c&&r.data.matchId===parts[1]&&r.data.seasonId===c.seasonId&&obj(r.data.data).matchId===parts[1],"E4_HISTORICAL_VERSION_UNVERIFIED");
-    change(r,archiveReport(r,c.match,source,playerId,c.role,c.teamId,c.temporaryId,contains));
+    change(r,archiveReport(r,c.match,source,playerId,c.role,c.teamId,c.temporaryId,contains,c.evidence));
   }
   const archivedAuditIds:string[]=[];
   for(const r of documents){
@@ -311,6 +379,12 @@ export function planPlayerCleanupArchive(documents:CleanupDocument[],competition
     if(!/^(lineupRequests|matchLineups)\/[^/]+$/.test(r.path)||!contains(r.data,playerId))continue;
     const archived=archiveClosedLineup(r,byPath,playerId,source,contains);
     change(r,archived.after);archivedAuditIds.push(...archived.markers);
+  }
+  for(const r of documents){
+    if(!/^lineupRosterSuggestions\/[^/]+$/.test(r.path))continue;
+    if(!contains(r.data,playerId)&&![...rosterIds].some(id=>contains(r.data,id)))continue;
+    const archived=archiveRosterSuggestion(r,byPath,playerId,source,rosterIds,contains);
+    change(r,archived.after);archivedAuditIds.push(archived.marker);
   }
   // Reference closure: no unsupported original-ID references, no references to removed roster/key IDs.
   // Some records (discipline, lineups, games, communications, unknown nested collections) intentionally block E4.

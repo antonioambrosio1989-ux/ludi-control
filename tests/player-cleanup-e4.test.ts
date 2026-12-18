@@ -64,3 +64,46 @@ test("blocca registro incoerente e riferimenti a ID iscrizione",()=>{const rows=
 test("rimuove chiave identità solo se hash e dati coincidono",()=>{const rows=fixture();const hash=createHash("sha256").update(JSON.stringify([competition,"mario","de rossi",1992])).digest("hex");rows.push({path:"playerIdentityKeys/"+hash,data:{playerId:player,competitionId:competition,firstName:"Mario",lastName:"De Rossi",birthYear:1992}});assert.ok(plan(rows).changes.some(x=>x.path==="playerIdentityKeys/"+hash&&x.after===null));rows[rows.length-1].data.birthYear=1991;assert.throws(()=>plan(rows),/E4_IDENTITY_KEY_CONFLICT/);});
 test("blocca oltre 5 presenze rilette",()=>{const rows=fixture();for(let i=0;i<5;i++){const a=structuredClone(rows[5]),b=structuredClone(rows[6]);a.path="matches/m"+i;b.path="matchReports/m"+i;b.data.matchId="m"+i;(b.data.data as Record<string,unknown>).matchId="m"+i;rows.push(a,b);}assert.throws(()=>plan(rows),/E4_NOT_ELIGIBLE/);});
 test("preserva fasi finali con identità distinta",()=>{const rows=fixture();rows[5].path="finalStageMatches/fixture-match";rows[6].path="finalStageMatchReports/fixture-match";rows[7].path="finalStageMatchReports/fixture-match/versions/1";assert.equal(plan(rows).convertedReports,1);});
+
+function missingAttendanceFixture(){
+ const rows=fixture();
+ for(const r of rows.filter(r=>r.path.startsWith("matchReports/"))){
+  const d=r.data.data as Record<string,unknown>,p=(d.performances as Record<string,Record<string,unknown>>)[player];
+  Object.assign(p,{goals:0,assists:0,vote:6.5,directRedCards:0});
+  d.goals=[];
+  if(r.path==="matchReports/fixture-match")d.homePresentPlayerIds=["other-player"];
+ }
+ const v=structuredClone(rows[7]);v.path="matchReports/fixture-match/versions/2";
+ (v.data.data as Record<string,unknown>).homePresentPlayerIds=["other-player"];rows.push(v);
+ return rows;
+}
+test("pagella senza presenza esplicita, confermata da una versione: converte identità senza riscrivere elenchi",()=>{
+ const rows=missingAttendanceFixture(),original=structuredClone(rows),p=plan(rows),tmp=p.temporaryIds[0];
+ assert.equal(p.appearances,1);assert.equal(p.convertedReports,1);
+ for(const path of ["matchReports/fixture-match","matchReports/fixture-match/versions/2"]){
+  const d=p.changes.find(c=>c.path===path)!.after!.data as Record<string,unknown>;
+  assert.deepEqual(d.homePresentPlayerIds,["other-player"]);
+  assert.equal((d.performances as Record<string,Record<string,unknown>>)[tmp].vote,6.5);
+  assert.equal((d.performances as Record<string,unknown>)[player],undefined);
+  assert.deepEqual(d.goals,[]);
+ }
+ const v=p.changes.find(c=>c.path.endsWith("/versions/1"))!.after!.data as Record<string,unknown>;
+ assert.deepEqual(v.homePresentPlayerIds,[tmp,"other-player"]);assert.deepEqual(rows,original);
+});
+test("pagella senza presenza: versione mancante, squadra incoerente o voto discordante non autorizzano",()=>{
+ const missing=missingAttendanceFixture().filter(r=>!r.path.endsWith("/versions/1"));
+ assert.throws(()=>plan(missing),/E4_ATTENDANCE_AMBIGUOUS/);
+ for(const patch of [{vote:7},{teamId:"away"},{assists:1},{yellowCards:1}]){
+  const rows=missingAttendanceFixture(),d=rows[7].data.data as Record<string,unknown>;
+  Object.assign((d.performances as Record<string,Record<string,unknown>>)[player],patch);
+  assert.throws(()=>plan(rows),/E4_ATTENDANCE_AMBIGUOUS/);
+ }
+ const rows=missingAttendanceFixture();(rows[7].data.data as Record<string,unknown>).awayPresentPlayerIds=[player];
+ assert.throws(()=>plan(rows),/E4_ATTENDANCE_AMBIGUOUS/);
+});
+test("non ripara doppioni, presenza avversaria o pagelle senza prova stabile",()=>{
+ for(const patch of [{homePresentPlayerIds:[player,player]},{awayPresentPlayerIds:[player]},{goals:[{scorerPlayerId:player,teamId:"home"}]}]){
+  const rows=missingAttendanceFixture();Object.assign(report(rows),patch);
+  assert.throws(()=>plan(rows),/E4_ATTENDANCE_AMBIGUOUS/);
+ }
+});

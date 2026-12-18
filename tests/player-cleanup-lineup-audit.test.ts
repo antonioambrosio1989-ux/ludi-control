@@ -214,3 +214,36 @@ test("discordanza se il convocato ha giocato: non sostituisce il suo ruolo sulla
  (d.performances as Record<string,unknown>)[player]={playerId:player,teamId:"home",status:"rated",role:"Difensore",yellowCards:0,redCards:0};
  assert.throws(()=>plan(rows),/E4_LINEUP_HISTORY_KEEPER/);
 });
+
+function rosterSuggestion(status:string){
+ const rows=fixture(),requestId=mid+"__home",guestId="guest-synthetic-1",path="lineupRosterSuggestions/"+requestId+"__"+guestId;
+ rows.push({path,data:{matchId:mid,seasonId:sid,teamId:"home",teamName:"Home",side:"home",requestId,guestPlayerId:guestId,name:"Convocato",playerId:player,status,createdAt:123}});
+ return {rows,path};
+}
+test("suggerimento rosa approvato: conserva stato e storico, non trattiene il profilo",()=>{
+ const {rows,path}=rosterSuggestion("approved"),original=structuredClone(rows),p=plan(rows);
+ const c=p.changes.find(x=>x.path===path)!;assert.ok(c.after);
+ assert.equal(c.after.status,"approved");assert.equal(c.after.playerId,undefined);assert.equal(c.after.name,"Convocato");
+ const a=c.after.cleanupArchivedSuggestion as Record<string,unknown>;
+ assert.equal(a.previousStatus,"approved");assert.equal(a.name,"Mario Convocato");assert.ok(p.temporaryIds.includes(a.ref as string));
+ assert.deepEqual(rows,original);assert.equal(p.convertedReports,0);
+});
+test("suggerimento non ancora gestito: chiude la proposta senza creare o riattivare profili",()=>{
+ const {rows,path}=rosterSuggestion("pending"),p=plan(rows),c=p.changes.find(x=>x.path===path)!;
+ assert.equal(c.after!.status,"cancelled");assert.equal(c.after!.playerId,undefined);
+ assert.equal((c.after!.cleanupArchivedSuggestion as Record<string,unknown>).previousStatus,"pending");
+});
+test("suggerimento futuro pendente isolato non blocca; un riferimento a convocazione futura invece blocca",()=>{
+ const {rows,path}=rosterSuggestion("pending");
+ // Isolate this suggestion from the historical admin edit fixture.
+ const isolated=rows.filter(r=>r.path!==editPath);rowData(isolated,"matches/"+mid).status="scheduled";
+ assert.equal(plan(isolated).changes.find(x=>x.path===path)!.after!.status,"cancelled");
+ isolated.push({path:requestPath,data:{matchId:mid,seasonId:sid,teamId:"home",side:"home",status:"published",playerIds:[player]}});
+ assert.throws(()=>plan(isolated),/E4_LINEUP_HISTORY_OPEN/);
+});
+test("suggerimento: schema o contesto sconosciuto e altri riferimenti restano bloccati",()=>{
+ for(const patch of [{status:"unknown"},{teamId:"away"},{unexpected:{playerId:player}},{seasonPlayerId:"another-membership"}]){
+  const {rows,path}=rosterSuggestion("approved");Object.assign(rowData(rows,path),patch);
+  assert.throws(()=>plan(rows),/E4_UNSUPPORTED_REFERENCE/);
+ }
+});

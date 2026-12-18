@@ -33,12 +33,23 @@ test("reject production context and stale digest; archive and restore whole sele
  const callup={teamId:"home",status:"published",playerIds:[x.a,x.b,z,"registered"],goalkeeperId:z,goalkeeper:actualKeeper,guestPlayers:[],pendingGoalkeeper:false};
  x.rows.push({path:requestPath,data:{...callup,matchId:x.mid,seasonId:x.sid,side:"home",pendingPlayerConfirmation:null,pendingLineupEdit:null,unresolvedLabels:[],syntheticCleanupFixture:true}},
   {path:lineupPath,data:{matchId:x.mid,seasonId:x.sid,home:structuredClone(callup),away:{teamId:"away",status:"published",playerIds:["away-registered"],goalkeeperId:"away-registered"},syntheticCleanupFixture:true}});
+ const missingMid=x.mid+"-missing-attendance",missingPath="matchReports/"+missingMid;
+ const missingData={matchId:missingMid,status:"played",homePresentPlayerIds:["registered"],awayPresentPlayerIds:[],
+  mvpPlayerId:"registered",performances:{[x.b]:{playerId:x.b,teamId:"home",role:"Difensore",status:"rated",vote:6.5,goals:0,assists:0,yellowCards:0,redCards:0}},goals:[]};
+ const missingOuter={matchId:missingMid,seasonId:x.sid,status:"published",data:missingData,syntheticCleanupFixture:true};
+ x.rows.push({path:"matches/"+missingMid,data:{seasonId:x.sid,status:"played",homeTeamId:"home",awayTeamId:"away",syntheticCleanupFixture:true}},
+  {path:missingPath,data:missingOuter},
+  {path:missingPath+"/versions/1",data:{...missingOuter,data:{...missingData,homePresentPlayerIds:[x.b,"registered"]}}});
+ const approvedPath="lineupRosterSuggestions/"+x.mid+"__home__guest-a",pendingPath="lineupRosterSuggestions/"+x.mid+"__home__guest-b";
+ for(const [path,id,guestId,status] of [[approvedPath,x.a,"guest-a","approved"],[pendingPath,x.b,"guest-b","pending"]]){
+  x.rows.push({path,data:{matchId:x.mid,seasonId:x.sid,teamId:"home",side:"home",requestId:x.mid+"__home",guestPlayerId:guestId,name:"Synthetic guest",playerId:id,status,syntheticCleanupFixture:true}});
+ }
  const ids=[x.a,x.b,z];
  for(const r of x.rows)batch.create(db.doc(r.path),r.data);
  await batch.commit();
  expect(()=>assertFinalContext(db,{mode:"production"})).toThrow();
  const p=await prepareFinal(db,ctx,competition,ids);
- expect(p.appearances.map(a=>a.count)).toEqual([1,1,0]);
+ expect(p.appearances.map(a=>a.count)).toEqual([1,2,0]);
  expect(p.productionWriteAuthorized).toBe(false);
  await expect(archiveFinal(db,ctx,competition,ids,"a".repeat(64))).rejects.toThrow("FINAL_PLAN_CHANGED");
  expect((await db.doc(FINAL_EPOCH_PATH).get()).get("epoch")).toBe(1);
@@ -67,6 +78,14 @@ test("reject production context and stale digest; archive and restore whole sele
  expect(JSON.stringify(lineup)).not.toContain(z);
  expect((await db.doc(FINAL_EPOCH_PATH).get()).get("epoch")).toBe(2);
  expect(JSON.stringify((await db.doc(x.reportPath).get()).data())).not.toContain(x.a);
+ const missing=(await db.doc(missingPath).get()).get("data");
+ expect(missing.homePresentPlayerIds).toEqual(["registered"]);
+ expect(Object.values(missing.performances)).toHaveLength(1);
+ expect(JSON.stringify(missing.performances)).not.toContain(x.b);
+ expect((await db.doc(approvedPath).get()).get("status")).toBe("approved");
+ expect((await db.doc(pendingPath).get()).get("status")).toBe("cancelled");
+ expect((await db.doc(approvedPath).get()).get("playerId")).toBeUndefined();
+ expect((await db.doc(pendingPath).get()).get("playerId")).toBeUndefined();
  await restoreFinal(db,ctx,ids);
  for(const r of x.rows)expect((await db.doc(r.path).get()).data()).toEqual(r.data);
  expect((await db.doc(result.auditPath).get()).get("status")).toBe("restored");

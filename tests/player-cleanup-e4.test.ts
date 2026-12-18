@@ -107,3 +107,56 @@ test("non ripara doppioni, presenza avversaria o pagelle senza prova stabile",()
   assert.throws(()=>plan(rows),/E4_ATTENDANCE_AMBIGUOUS/);
  }
 });
+
+const quizWeekPath="gamesQuizWeeks/fixture-week",quizPath=quizWeekPath+"/questions/q4";
+function quizFixture(){
+ const rows=fixture();
+ rows.push(
+  {path:quizWeekPath,data:{status:"published",startsAt:"2020-10-22T08:00:00.000Z",endsAt:"2020-10-29T01:00:00.000Z"}},
+  {path:quizPath,data:{id:"q4",kind:"multiple_choice",challengeType:"stats_challenge",questionFamily:"goals",
+    prompt:"Chi è il capocannoniere?",answers:["Terzo","Mario De Rossi","Altro","Quarto"],correctAnswerIndex:0,
+    explanation:"Terzo è in testa",fingerprint:"goals|terzo",points:100,answerImageUrls:["a","b","c","d"],
+    sourceSnapshot:{playerIds:["other-player",player,"other-away"],facts:{value:8},teamIds:["home","away"]}}});
+ return rows;
+}
+test("quiz scaduto, solo fonte: scollega ID mantenendo domanda, punteggi, ordine e altre fonti",()=>{
+ const rows=quizFixture(),original=structuredClone(rows),p=plan(rows);
+ const c=p.changes.find(c=>c.path===quizPath)!;
+ const before=c.before.sourceSnapshot as Record<string,unknown>,after=c.after!.sourceSnapshot as Record<string,unknown>;
+ const ids=after.playerIds as string[],marker=ids[1];
+ assert.match(marker,/^archived-quiz-source-[a-f0-9]{64}$/);
+ assert.ok(p.temporaryIds.includes(marker));
+ assert.deepEqual(c.after,{...c.before,sourceSnapshot:{...before,playerIds:["other-player",marker,"other-away"]}});
+ assert.ok(!p.changes.some(c=>c.path===quizWeekPath));
+ assert.deepEqual(rows,original);
+});
+test("quiz concluso con data Firestore: consente solo il riferimento esatto alla fonte",()=>{
+ const rows=quizFixture();
+ const week=rows.find(r=>r.path===quizWeekPath)!;
+ week.data.status="closed";
+ week.data.startsAt=new Date("2020-10-22T08:00:00Z");
+ week.data.endsAt={toMillis:()=>Date.parse("2020-10-29T01:00:00Z")};
+ // The pure default contains rejects Date/Firestore types; use the native
+ // adapter equivalent for this fixture.
+ const contains=(v:unknown,id:string):boolean=>{
+  if(typeof v==="string")return v.includes(id);
+  if(v instanceof Date||v&&typeof v==="object"&&"toMillis" in v)return false;
+  if(Array.isArray(v))return v.some(x=>contains(x,id));
+  if(v&&typeof v==="object")return Object.entries(v).some(([k,x])=>k.includes(id)||contains(x,id));
+  return false;
+ };
+ assert.ok(planPlayerCleanupArchive(rows,competition,player,contains).changes.some(c=>c.path===quizPath));
+});
+test("quiz futuro, bozza, data invalida o settimana assente: blocca",()=>{
+ for(const patch of [{status:"draft"},{endsAt:"2999-10-29T01:00:00Z"},{endsAt:"invalid"},{startsAt:"2021-01-01T00:00:00Z"}]){
+  const rows=quizFixture();Object.assign(rows.find(r=>r.path===quizWeekPath)!.data,patch);
+  assert.throws(()=>plan(rows),/E4_UNSUPPORTED_REFERENCE/);
+ }
+ assert.throws(()=>plan(quizFixture().filter(r=>r.path!==quizWeekPath)),/E4_UNSUPPORTED_REFERENCE/);
+});
+test("quiz con riferimenti in fingerprint, risposte, fatti o formato non verificato resta bloccato",()=>{
+ for(const patch of [{fingerprint:"goals|"+player},{answers:[player,"other"]},{sourceSnapshot:{playerIds:[player],facts:{leader:player}}},{questionFamily:"unknown"},{correctAnswerIndex:9}]){
+  const rows=quizFixture();Object.assign(rows.find(r=>r.path===quizPath)!.data,patch);
+  assert.throws(()=>plan(rows),/E4_UNSUPPORTED_REFERENCE/);
+ }
+});

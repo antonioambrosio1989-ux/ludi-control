@@ -285,6 +285,38 @@ function archiveRosterSuggestion(row:CleanupDocument,byPath:Map<string,CleanupDo
   return {after:next,marker};
 }
 
+// A published historical quiz is a frozen question, not a live player
+// lookup. Preserve every question field and the order/cardinality of its source
+// snapshot; only pseudonymize the exact source ID. Other references still block.
+function quizDateMs(value:unknown):number {
+  if(value instanceof Date)return value.getTime();
+  if(typeof value==="string"&&/^\d{4}-\d{2}-\d{2}T/.test(value))return Date.parse(value);
+  // Firestore Timestamp (native in the preview and maintenance inventories).
+  if(value&&typeof value==="object"&&"toMillis" in value&&typeof value.toMillis==="function"){
+    const ms:unknown=value.toMillis();return typeof ms==="number"?ms:NaN;
+  }
+  return NaN;
+}
+function archiveQuizSource(row:CleanupDocument,byPath:Map<string,CleanupDocument>,playerId:string,contains:Contains){
+  const parts=row.path.split("/"),d=row.data,unsupported="E4_UNSUPPORTED_REFERENCE:"+row.path;
+  const week=byPath.get(parts.slice(0,2).join("/"))?.data;
+  requireThat(week&&["published","closed"].includes(str(week.status)),unsupported);
+  const start=quizDateMs(week.startsAt),end=quizDateMs(week.endsAt);
+  requireThat(Number.isFinite(start)&&Number.isFinite(end)&&start<end&&end<=Date.now(),unsupported);
+  requireThat(d.id===parts[3]&&d.kind==="multiple_choice"&&d.challengeType==="stats_challenge"&&
+    ["goals","assists","mvp","appearances","average_vote","clean_sheets"].includes(str(d.questionFamily))&&
+    typeof d.prompt==="string"&&Array.isArray(d.answers)&&d.answers.length>=2&&d.answers.every(v=>typeof v==="string")&&
+    typeof d.correctAnswerIndex==="number"&&Number.isInteger(d.correctAnswerIndex)&&d.correctAnswerIndex>=0&&d.correctAnswerIndex<d.answers.length&&
+    typeof d.explanation==="string"&&typeof d.fingerprint==="string"&&typeof d.points==="number"&&Number.isFinite(d.points),unsupported);
+  const snapshot=obj(d.sourceSnapshot),ids=snapshot.playerIds;
+  requireThat(Array.isArray(ids)&&ids.every(id=>typeof id==="string"&&id.length>0)&&ids.includes(playerId),unsupported);
+  const marker="archived-quiz-source-"+hash([row.path,playerId]);
+  requireThat(!contains(d,marker),unsupported);
+  const next={...d,sourceSnapshot:{...snapshot,playerIds:ids.map(id=>id===playerId?marker:id)}};
+  requireThat(!row.path.includes(playerId)&&!contains(next,playerId),unsupported);
+  return {after:next,marker};
+}
+
 /** Pure plan: no writes, no authorization, unknown references block instead of being removed. */
 export function planPlayerCleanupArchive(documents:CleanupDocument[],competitionId:string,playerId:string,contains:Contains=cleanupContains) {
   requireThat(/^[A-Za-z0-9_-]{1,180}$/.test(playerId)&&competitionId,"E4_ID_INVALID");
@@ -384,6 +416,11 @@ export function planPlayerCleanupArchive(documents:CleanupDocument[],competition
     if(!/^lineupRosterSuggestions\/[^/]+$/.test(r.path))continue;
     if(!contains(r.data,playerId)&&![...rosterIds].some(id=>contains(r.data,id)))continue;
     const archived=archiveRosterSuggestion(r,byPath,playerId,source,rosterIds,contains);
+    change(r,archived.after);archivedAuditIds.push(archived.marker);
+  }
+  for(const r of documents){
+    if(!/^gamesQuizWeeks\/[^/]+\/questions\/[^/]+$/.test(r.path)||!contains(r.data,playerId))continue;
+    const archived=archiveQuizSource(r,byPath,playerId,contains);
     change(r,archived.after);archivedAuditIds.push(archived.marker);
   }
   // Reference closure: no unsupported original-ID references, no references to removed roster/key IDs.

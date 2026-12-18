@@ -1,6 +1,6 @@
 import {beforeAll,afterAll,test,expect} from "vitest";
 import {initializeApp,deleteApp,type App} from "firebase-admin/app";
-import {getFirestore,type Firestore} from "firebase-admin/firestore";
+import {getFirestore,Timestamp,type Firestore} from "firebase-admin/firestore";
 import {DEMO_PROJECT,canApplyMergeInDemo} from "../src/services/player/playerMergeSafety";
 import {archiveFinal,restoreFinal,prepareFinal,FINAL_EPOCH_PATH} from "../src/server/player/PlayerCleanupMaintenance";
 import {assertFinalContext} from "../src/server/player/PlayerCleanupMaintenanceGate";
@@ -44,6 +44,13 @@ test("reject production context and stale digest; archive and restore whole sele
  for(const [path,id,guestId,status] of [[approvedPath,x.a,"guest-a","approved"],[pendingPath,x.b,"guest-b","pending"]]){
   x.rows.push({path,data:{matchId:x.mid,seasonId:x.sid,teamId:"home",side:"home",requestId:x.mid+"__home",guestPlayerId:guestId,name:"Synthetic guest",playerId:id,status,syntheticCleanupFixture:true}});
  }
+ const quizWeek="gamesQuizWeeks/fixture-week",quizPath=quizWeek+"/questions/q4";
+ const quizQuestion={id:"q4",kind:"multiple_choice",challengeType:"stats_challenge",questionFamily:"goals",
+  prompt:"Chi e il capocannoniere?",answers:["Terzo","Quarto","Altro","Ospite"],correctAnswerIndex:0,
+  explanation:"Terzo e in testa",fingerprint:"goals|terzo",points:100,
+  sourceSnapshot:{playerIds:[x.a,"registered",x.b],facts:{value:9}},syntheticCleanupFixture:true};
+ x.rows.push({path:quizWeek,data:{status:"published",startsAt:Timestamp.fromDate(new Date("2020-10-22T08:00:00Z")),endsAt:Timestamp.fromDate(new Date("2020-10-29T01:00:00Z")),syntheticCleanupFixture:true}},
+  {path:quizPath,data:quizQuestion});
  const ids=[x.a,x.b,z];
  for(const r of x.rows)batch.create(db.doc(r.path),r.data);
  await batch.commit();
@@ -86,6 +93,13 @@ test("reject production context and stale digest; archive and restore whole sele
  expect((await db.doc(pendingPath).get()).get("status")).toBe("cancelled");
  expect((await db.doc(approvedPath).get()).get("playerId")).toBeUndefined();
  expect((await db.doc(pendingPath).get()).get("playerId")).toBeUndefined();
+ const quiz=(await db.doc(quizPath).get()).data()!,sourceIds=quiz.sourceSnapshot.playerIds;
+ expect(sourceIds).toHaveLength(3);
+ expect(sourceIds[0]).toMatch(/^archived-quiz-source-[a-f0-9]{64}$/);
+ expect(sourceIds[1]).toBe("registered");
+ expect(sourceIds[2]).toMatch(/^archived-quiz-source-[a-f0-9]{64}$/);
+ expect(sourceIds[0]).not.toBe(sourceIds[2]);
+ expect(quiz).toEqual({...quizQuestion,sourceSnapshot:{...quizQuestion.sourceSnapshot,playerIds:sourceIds}});
  await restoreFinal(db,ctx,ids);
  for(const r of x.rows)expect((await db.doc(r.path).get()).data()).toEqual(r.data);
  expect((await db.doc(result.auditPath).get()).get("status")).toBe("restored");

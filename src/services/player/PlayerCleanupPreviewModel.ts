@@ -57,6 +57,12 @@ export function cleanupPreviewGroupLabel(o:CleanupPreviewResult["outcomes"][numb
  return "Verifica delle presenze";
 }
 const labels:Record<string,string>={
+ E4_LINEUP_HISTORY_CONTEXT:"Squadra, stagione o lato della convocazione non verificabili.",
+ E4_LINEUP_HISTORY_OPEN:"Convocazione relativa a una partita non conclusa.",
+ E4_LINEUP_HISTORY_REPORT:"Tabellino definitivo non verificabile.",
+ E4_LINEUP_HISTORY_PENDING:"Convocazione non pubblicata o con conferme/modifiche ancora pendenti.",
+ E4_LINEUP_HISTORY_KEEPER:"Indicazioni del portiere discordanti.",
+ E4_LINEUP_HISTORY_COLLISION:"Identificativo storico già presente.",
  E4_LINEUP_AUDIT_MATCH_UNVERIFIED:"Contesto della modifica alla convocazione non verificabile.",
  E4_LINEUP_AUDIT_MATCH_OPEN:"La modifica riguarda una partita non conclusa.",
  E4_LINEUP_AUDIT_REPORT_UNVERIFIED:"Tabellino definitivo non verificabile: convocazione e presenza non distinguibili con certezza.",

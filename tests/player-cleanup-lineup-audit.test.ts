@@ -86,3 +86,75 @@ test("ispezione mostra il riferimento storico senza convertirlo in presenza",()=
  assert.equal(result.knownAppearances,0);assert.equal(result.category,"candidate");
  assert.equal(result.referenceCounts.lineupAdminEdits,1);
 });
+
+const requestPath="lineupRequests/"+mid+"__home",lineupPath="matchLineups/"+mid;
+function closedCallups(){
+ const rows=fixture();
+ const side={teamId:"home",status:"published",playerIds:[other,player,"registered"],guestPlayers:[{id:"guest-id",name:"Ospite Esistente"}],
+  goalkeeperId:player,pendingGoalkeeper:false};
+ rows.push({path:requestPath,data:{...structuredClone(side),matchId:mid,seasonId:sid,side:"home",pendingPlayerConfirmation:null,pendingLineupEdit:null,unresolvedLabels:[],recognizedLabels:["Mario Convocato"],rawResponse:"Mario Convocato"}},
+ {path:lineupPath,data:{matchId:mid,seasonId:sid,home:structuredClone(side),away:{teamId:"away",status:"published",playerIds:["away-player"],goalkeeperId:"away-player"}}});
+ return rows;
+}
+const rowData=(rows:CleanupDocument[],path:string)=>rows.find(r=>r.path===path)!.data;
+test("caso reale riprodotto: convocato portiere mai sceso in campo, richiesta e formazione pubblicate",()=>{
+ const rows=closedCallups(),original=structuredClone(rows),p=plan(rows);
+ assert.equal(p.appearances,0);assert.equal(p.convertedReports,0);
+ assert.equal(p.changes.some(c=>c.path.startsWith("matchReports/")),false);
+ for(const path of [requestPath,lineupPath]){
+  const c=p.changes.find(r=>r.path===path)!;assert.ok(c.after);
+  const a=(path===lineupPath?c.after.home:c.after) as Record<string,unknown>;
+  assert.deepEqual(a.playerIds,[other,"registered"]);assert.equal(a.goalkeeperId,null);
+  assert.deepEqual(a.guestPlayers,[{id:"guest-id",name:"Ospite Esistente"}]);
+  const refs=a.cleanupArchivedCallups as Record<string,unknown>[];
+  assert.equal(refs.length,1);assert.equal(refs[0].name,"Mario Convocato");assert.equal(refs[0].wasGoalkeeper,true);
+  assert.equal(refs[0].positionAtArchive,1);assert.ok(p.temporaryIds.includes(refs[0].ref as string));
+  assert.equal(a.status,"published");assert.equal(JSON.stringify(c.after).includes(player),false);
+  if(path===lineupPath)assert.deepEqual(c.after.away,rowData(original,path).away);
+  else assert.equal(c.after.rawResponse,"Mario Convocato");
+ }
+ assert.deepEqual(rows,original);
+});
+test("formazione storica con portiere legacy: mantiene gli altri ospiti, rimuove puntatore",()=>{
+ const rows=closedCallups();
+ for(const v of [rowData(rows,requestPath),rowData(rows,lineupPath).home as Record<string,unknown>]){
+  delete v.goalkeeperId;v.goalkeeper={kind:"roster",playerId:player,name:"Mario Convocato"};
+ }
+ const p=plan(rows);
+ assert.equal(p.changes.find(c=>c.path===requestPath)!.after!.goalkeeper,null);
+ assert.equal((p.changes.find(c=>c.path===lineupPath)!.after!.home as Record<string,unknown>).goalkeeper,null);
+});
+test("convocazioni non concluse, pendenti, con portiere discordante o riferimenti ignoti bloccano",()=>{
+ for(const patch of [{status:"needs_review"},{pendingLineupEdit:{action:"add"}},{pendingPlayerConfirmation:{name:"pending"}},{pendingGoalkeeper:true},{pendingGoalkeeperName:"pending"},{unresolvedLabels:["unknown"]}]){
+  const rows=closedCallups();Object.assign(rowData(rows,requestPath),patch);assert.throws(()=>plan(rows),/E4_LINEUP_HISTORY_PENDING/);
+ }
+ const conflict=closedCallups();rowData(conflict,requestPath).goalkeeper={kind:"roster",playerId:other};assert.throws(()=>plan(conflict),/E4_LINEUP_HISTORY_KEEPER/);
+ const unknown=closedCallups();rowData(unknown,requestPath).unexpected={playerId:player};assert.throws(()=>plan(unknown),/E4_UNSUPPORTED_REFERENCE/);
+ const wrong=closedCallups();rowData(wrong,requestPath).teamId="away";assert.throws(()=>plan(wrong),/E4_LINEUP_HISTORY_CONTEXT/);
+ const future=closedCallups().filter(r=>r.path!==editPath);rowData(future,"matches/"+mid).status="scheduled";assert.throws(()=>plan(future),/E4_LINEUP_HISTORY_OPEN/);
+});
+test("selezione multipla nella stessa convocazione storica conserva i nomi e non altera il tabellino",()=>{
+ const rows=closedCallups(),p=planPlayerCleanupBatch(rows,competition,[player,other]);
+ const req=p.changes.find(c=>c.path===requestPath)!.after!;
+ assert.deepEqual(req.playerIds,["registered"]);assert.equal(req.goalkeeperId,null);
+ assert.equal((req.cleanupArchivedCallups as unknown[]).length,2);
+ assert.equal(p.temporaryIds.length,6);assert.equal(p.appearances.every(x=>x.count===0),true);
+ assert.equal(p.changes.some(c=>c.path.startsWith("matchReports/")),false);
+});
+test("quattro documenti come audit reale, registrazione pregressa e convocazione portiere senza presenze",()=>{
+ const rows=closedCallups(),member="historical-roster-example";
+ Object.assign(edit(rows),{previousPlayerIds:[other,player,"registered"],nextPlayerIds:[other,player,"registered"],nextGoalkeeperId:player});
+ rows.push({path:"seasonPlayers/"+member,data:{seasonId:sid,teamId:"home",playerId:player,role:"Portiere",status:"inactive"}},
+ {path:"lineupAdminEdits/registration",data:{matchId:mid,seasonId:sid,teamId:"home",side:"home",adminUid:"admin-fixture",source:"ludi-control",createdAt:123,
+  action:"register_lineup_guest",guestId:"guest-original",guestName:"Mario Convocato",playerId:player,seasonPlayerId:member}});
+ const p=plan(rows);
+ assert.equal(p.appearances,0);assert.equal(p.convertedReports,0);
+ assert.equal(p.temporaryIds.length,4);
+ for(const path of [requestPath,lineupPath,editPath,"lineupAdminEdits/registration"]){
+  const c=p.changes.find(r=>r.path===path)!;assert.ok(c.after);
+  assert.equal(JSON.stringify(c.after).includes(player),false);
+  assert.equal(JSON.stringify(c.after).includes(member),false);
+ }
+ assert.equal(p.changes.find(c=>c.path==="seasonPlayers/"+member)!.after,null);
+ assert.equal(p.changes.some(c=>c.path.startsWith("matchReports/")),false);
+});

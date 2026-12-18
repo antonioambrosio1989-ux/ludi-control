@@ -24,6 +24,10 @@ test("reject production context and stale digest; archive and restore whole sele
  x.rows.push({path:"players/"+z,data:{firstName:"Mario",lastName:"Convocato",competitionId:competition,syntheticCleanupFixture:true}},
    {path:editPath,data:{matchId:x.mid,seasonId:x.sid,teamId:"home",side:"home",adminUid:"synthetic-admin",source:"ludi-control",createdAt:1,
      previousPlayerIds:[x.a,z,"registered"],nextPlayerIds:[x.b,"registered"],previousGoalkeeperId:null,nextGoalkeeperId:null,syntheticCleanupFixture:true}});
+ const requestPath="lineupRequests/"+x.mid+"__home",lineupPath="matchLineups/"+x.mid;
+ const callup={teamId:"home",status:"published",playerIds:[x.a,x.b,z,"registered"],goalkeeperId:z,guestPlayers:[],pendingGoalkeeper:false};
+ x.rows.push({path:requestPath,data:{...callup,matchId:x.mid,seasonId:x.sid,side:"home",pendingPlayerConfirmation:null,pendingLineupEdit:null,unresolvedLabels:[],syntheticCleanupFixture:true}},
+  {path:lineupPath,data:{matchId:x.mid,seasonId:x.sid,home:structuredClone(callup),away:{teamId:"away",status:"published",playerIds:["away-registered"],goalkeeperId:"away-registered"},syntheticCleanupFixture:true}});
  const ids=[x.a,x.b,z];
  for(const r of x.rows)batch.create(db.doc(r.path),r.data);
  await batch.commit();
@@ -44,6 +48,16 @@ test("reject production context and stale digest; archive and restore whole sele
  expect(edit.nextPlayerIds[1]).toBe("registered");
  expect(edit.cleanupArchivedLineupRefs).toHaveLength(3);
  expect(JSON.stringify(edit)).not.toContain(z);
+ const request=(await db.doc(requestPath).get()).data()!,lineup=(await db.doc(lineupPath).get()).data()!;
+ expect(request.playerIds).toEqual(["registered"]);
+ expect(request.goalkeeperId).toBeNull();
+ expect(request.cleanupArchivedCallups).toHaveLength(3);
+ expect(lineup.home.playerIds).toEqual(["registered"]);
+ expect(lineup.home.goalkeeperId).toBeNull();
+ expect(lineup.home.cleanupArchivedCallups).toHaveLength(3);
+ expect(lineup.away).toEqual({teamId:"away",status:"published",playerIds:["away-registered"],goalkeeperId:"away-registered"});
+ expect(JSON.stringify(request)).not.toContain(z);
+ expect(JSON.stringify(lineup)).not.toContain(z);
  expect((await db.doc(FINAL_EPOCH_PATH).get()).get("epoch")).toBe(2);
  expect(JSON.stringify((await db.doc(x.reportPath).get()).data())).not.toContain(x.a);
  await restoreFinal(db,ctx,ids);

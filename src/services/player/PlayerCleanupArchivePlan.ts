@@ -127,6 +127,85 @@ function archiveLineupEdit(row:CleanupDocument,byPath:Map<string,CleanupDocument
   return {after:next,marker};
 }
 
+// A published historical call-up is not an appearance. Keep its identity as
+// informational metadata, never as a roster/guest ID that can be selected again.
+function archiveClosedLineup(row:CleanupDocument,byPath:Map<string,CleanupDocument>,playerId:string,source:Data,contains:Contains){
+  const d=row.data, unsupported="E4_UNSUPPORTED_REFERENCE:"+row.path;
+  const [root,docId]=row.path.split("/");
+  requireThat(auditId(d.matchId)&&auditId(d.seasonId),unsupported);
+  const match=byPath.get("matches/"+d.matchId)?.data;
+  const season=byPath.get("seasons/"+d.seasonId)?.data;
+  const report=byPath.get("matchReports/"+d.matchId)?.data, reportData=obj(report?.data);
+  requireThat(match&&season&&season.competitionId===source.competitionId&&match.seasonId===d.seasonId&&
+    auditId(match.homeTeamId)&&auditId(match.awayTeamId)&&match.homeTeamId!==match.awayTeamId,"E4_LINEUP_HISTORY_CONTEXT");
+  requireThat(["played","finished"].includes(str(match.status)),"E4_LINEUP_HISTORY_OPEN");
+  requireThat(report&&report.status==="published"&&report.matchId===d.matchId&&reportData.matchId===d.matchId&&
+    (!report.seasonId||report.seasonId===d.seasonId)&&["played","finished"].includes(str(reportData.status))&&
+    Array.isArray(reportData.homePresentPlayerIds)&&Array.isArray(reportData.awayPresentPlayerIds)&&
+    reportData.homePresentPlayerIds.every(x=>typeof x==="string")&&reportData.awayPresentPlayerIds.every(x=>typeof x==="string"),
+    "E4_LINEUP_HISTORY_REPORT");
+  const checkPending=(v:Data)=>{
+    requireThat(v.status==="published"&&v.pendingPlayerConfirmation==null&&v.pendingLineupEdit==null&&
+      (v.pendingGoalkeeper===undefined||v.pendingGoalkeeper===null||v.pendingGoalkeeper===false)&&
+      (v.pendingGoalkeeperName==null||v.pendingGoalkeeperName==="")&&
+      (v.unresolvedLabels===undefined||Array.isArray(v.unresolvedLabels)&&v.unresolvedLabels.length===0),
+      "E4_LINEUP_HISTORY_PENDING");
+  };
+  const markers:string[]=[];
+  const transform=(v:Data,side:"home"|"away")=>{
+    requireThat(v.teamId===match[side==="home"?"homeTeamId":"awayTeamId"],"E4_LINEUP_HISTORY_CONTEXT");
+    checkPending(v);
+    const ids=v.playerIds;
+    requireThat(Array.isArray(ids)&&ids.every(auditId)&&new Set(ids).size===ids.length,unsupported);
+    const position=ids.indexOf(playerId);
+    requireThat(position>=0,unsupported);
+    const direct=v.goalkeeperId;
+    requireThat(direct==null||direct===""||auditId(direct),unsupported);
+    const legacy=obj(v.goalkeeper);
+    let legacyId:unknown=null;
+    if(v.goalkeeper!=null){
+      requireThat(legacy.kind==="roster"||legacy.kind==="guest",unsupported);
+      legacyId=legacy.kind==="roster"?legacy.playerId:legacy.guestPlayerId;
+      requireThat(auditId(legacyId),unsupported);
+      // A stale dual keeper pointing elsewhere would become effective on clearing
+      // the direct ID. Never silently choose or change another player's keeper.
+      requireThat(!direct||direct===legacyId||(direct!==playerId&&legacyId!==playerId),"E4_LINEUP_HISTORY_KEEPER");
+    }
+    const wasGoalkeeper=direct===playerId||legacyId===playerId;
+    requireThat(legacyId!==playerId||legacy.kind==="roster",unsupported);
+    const other=side==="home"?reportData.awayPresentPlayerIds:reportData.homePresentPlayerIds;
+    requireThat(!(other as string[]).includes(playerId),"E4_LINEUP_HISTORY_CONTEXT");
+    const marker="archived-lineup-history-"+hash([row.path,side,playerId]);
+    requireThat(!contains(d,marker),"E4_LINEUP_HISTORY_COLLISION");
+    const prior=v.cleanupArchivedCallups;
+    requireThat(prior===undefined||Array.isArray(prior)&&prior.every(x=>{
+      const a=obj(x);return a.kind==="cleanup-lineup-history-v1"&&typeof a.ref==="string"&&
+        /^archived-lineup-history-[a-f0-9]{64}$/.test(a.ref)&&typeof a.name==="string"&&a.name.trim()&&
+        typeof a.positionAtArchive==="number"&&Number.isSafeInteger(a.positionAtArchive)&&a.positionAtArchive>=0&&typeof a.wasGoalkeeper==="boolean";
+    }),unsupported);
+    const next={...v,playerIds:ids.filter(id=>id!==playerId),
+      ...(direct===playerId?{goalkeeperId:null}:{}),...(legacyId===playerId?{goalkeeper:null}:{}),
+      cleanupArchivedCallups:[...(Array.isArray(prior)?prior:[]),{kind:"cleanup-lineup-history-v1",ref:marker,
+        name:str(source.firstName)+" "+str(source.lastName),positionAtArchive:position,wasGoalkeeper}]};
+    markers.push(marker);
+    return next;
+  };
+  let next:Data;
+  if(root==="lineupRequests"){
+    requireThat((d.side==="home"||d.side==="away")&&auditId(d.teamId)&&docId===d.matchId+"__"+d.teamId,"E4_LINEUP_HISTORY_CONTEXT");
+    next=transform(d,d.side);
+  }else{
+    requireThat(root==="matchLineups"&&docId===d.matchId,"E4_LINEUP_HISTORY_CONTEXT");
+    const home=obj(d.home),away=obj(d.away);
+    const inHome=contains(home,playerId),inAway=contains(away,playerId);
+    requireThat(inHome!==inAway,"E4_LINEUP_HISTORY_CONTEXT");
+    const side=inHome?"home":"away";
+    next={...d,[side]:transform(inHome?home:away,side)};
+  }
+  requireThat(!contains(next,playerId)&&!row.path.includes(playerId),unsupported);
+  return {after:next,markers};
+}
+
 /** Pure plan: no writes, no authorization, unknown references block instead of being removed. */
 export function planPlayerCleanupArchive(documents:CleanupDocument[],competitionId:string,playerId:string,contains:Contains=cleanupContains) {
   requireThat(/^[A-Za-z0-9_-]{1,180}$/.test(playerId)&&competitionId,"E4_ID_INVALID");
@@ -208,6 +287,11 @@ export function planPlayerCleanupArchive(documents:CleanupDocument[],competition
     if(!contains(r.data,playerId)&&![...rosterIds].some(id=>contains(r.data,id)))continue;
     const archived=archiveLineupEdit(r,byPath,playerId,source,rosterIds,contains);
     change(r,archived.after);archivedAuditIds.push(archived.marker);
+  }
+  for(const r of documents){
+    if(!/^(lineupRequests|matchLineups)\/[^/]+$/.test(r.path)||!contains(r.data,playerId))continue;
+    const archived=archiveClosedLineup(r,byPath,playerId,source,contains);
+    change(r,archived.after);archivedAuditIds.push(...archived.markers);
   }
   // Reference closure: no unsupported original-ID references, no references to removed roster/key IDs.
   // Some records (discipline, lineups, games, communications, unknown nested collections) intentionally block E4.

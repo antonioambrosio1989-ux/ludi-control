@@ -107,7 +107,7 @@ export async function restorePlayerBatchInDemo(db:Firestore,ids:readonly string[
         requireThat(c&&typeof c==="object","E7_RESTORE_MANIFEST");
         const row=c as {path?:unknown;removed?:unknown};
         requireThat(typeof row.path==="string"&&typeof row.removed==="boolean"&&!paths.has(row.path)&&
-          (/^(players|playerPrivateProfiles|seasonPlayers|seasonPlayerKeys|playerIdentityKeys)\/[^/]+$|^(matchReports|finalStageMatchReports)\/[^/]+(?:\/versions\/[^/]+)?$/.test(row.path)||row.removed===false&&/^lineupAdminEdits\/[^/]+$/.test(row.path)),"E7_RESTORE_MANIFEST");
+          (/^(players|playerPrivateProfiles|seasonPlayers|seasonPlayerKeys|playerIdentityKeys)\/[^/]+$|^(matchReports|finalStageMatchReports)\/[^/]+(?:\/versions\/[^/]+)?$/.test(row.path)||row.removed===false&&/^(lineupAdminEdits|lineupRequests|matchLineups)\/[^/]+$/.test(row.path)),"E7_RESTORE_MANIFEST");
         paths.add(row.path);return {path:row.path,removed:row.removed};
       });
       requireThat(playerIds.every(id=>entries.some(e=>e.path==="players/"+id&&e.removed)),"E7_RESTORE_MANIFEST");

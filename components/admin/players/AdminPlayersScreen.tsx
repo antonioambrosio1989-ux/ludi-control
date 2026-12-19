@@ -33,7 +33,6 @@ import AdminPlayerForm from "./AdminPlayerForm";
 
 import PlayerResidualCleanupPanel from "./PlayerResidualCleanupPanel";
 
-import PlayerPublicPhotoAssociationPanel from "./PlayerPublicPhotoAssociationPanel";
 
 /*
  * ============================================================
@@ -618,21 +617,6 @@ export default function AdminPlayersScreen() {
         />
       )}
 
-      {/* ======================================================
-          FOTO DA PUBLIC/PLAYERS
-          ====================================================== */}
-
-      {!mergeMode &&
-        !formMode && (
-        <PlayerPublicPhotoAssociationPanel
-          players={
-            players
-          }
-          onCompleted={() => {
-            window.location.reload();
-          }}
-        />
-      )}
 
       {/* ======================================================
           FORM CREAZIONE

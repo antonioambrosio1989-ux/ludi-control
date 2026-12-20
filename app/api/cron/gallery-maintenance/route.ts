@@ -1,4 +1,5 @@
 import "server-only";
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import { timingSafeEqual } from "node:crypto";
 import { NextRequest } from "next/server";
 import { runMaintenance } from "@/src/lib/gallery/maintenanceExecutor";
@@ -11,5 +12,5 @@ export async function GET(request:NextRequest){
  if(!secret)return reply({error:"Unauthorized"},401);
  const a=Buffer.from(request.headers.get("authorization")??""),b=Buffer.from(`Bearer ${secret}`);
  if(a.length!==b.length||!timingSafeEqual(a,b))return reply({error:"Unauthorized"},401);
- try{return reply(await runMaintenance());}catch{return reply({error:"Maintenance interrupted"},500);}
+ try{return reply(await runMaintenance());}catch(error){return playerWriteMaintenanceResponse(error) ?? reply({error:"Maintenance interrupted"},500);}
 }

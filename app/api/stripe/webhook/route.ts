@@ -1,3 +1,5 @@
+import { withPlayerWriteLease } from "@/src/server/player/PlayerWriteCoordination";
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import { activatePaidEntitlement, recordPaymentLifecycle } from "@/src/server/payments/StripePaymentLifecycleServer";
 import {
   NextResponse,
@@ -210,6 +212,20 @@ export async function POST(
     );
   }
 
+  // Authenticate the event first. Hold the shared lease from BEFORE the
+  // idempotency claim through entitlement/lifecycle writes AND final audit.
+  // A busy maintenance window must not acknowledge or record this delivery.
+  try {
+    return await withPlayerWriteLease(adminDb, "stripe-webhook", () => handleVerifiedStripeEvent(event));
+  } catch (error) {
+    const maintenance = playerWriteMaintenanceResponse(error);
+    if (maintenance) return maintenance;
+    console.error("Errore coordinamento webhook Stripe:", error);
+    return NextResponse.json({error:"Elaborazione webhook da ritentare."}, {status:500, headers:{"Cache-Control":"no-store"}});
+  }
+}
+
+async function handleVerifiedStripeEvent(event: Stripe.Event) {
   /*
    * ==========================================================
    * IDEMPOTENCY CLAIM

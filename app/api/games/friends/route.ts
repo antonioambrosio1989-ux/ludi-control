@@ -1,3 +1,4 @@
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import { requireGamesApiAccess } from "@/src/lib/requireGamesApiAccess";
 import { resolveCurrentGamesSeasonId } from "@/src/server/games/GamesEntitlementServer";
 import {
@@ -8,6 +9,8 @@ import {
 export const runtime = "nodejs";
 const headers = { "Cache-Control": "no-store" };
 function failure(error: unknown) {
+  const maintenance = playerWriteMaintenanceResponse(error);
+  if (maintenance) return maintenance;
   const code = error instanceof Error ? error.message : "UNKNOWN";
   console.error("[Games Friends] Operazione non riuscita", error);
   const message: Record<string, string> = {

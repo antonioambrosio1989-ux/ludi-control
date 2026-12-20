@@ -3,9 +3,9 @@ import { useEffect, useRef, useState } from "react";
 import { auth } from "@/src/lib/firebase";
 import { CLEANUP_PREVIEW_MAX_PLAYERS, parseCleanupPreviewSelection, parseExpandedCleanupPreviewResult, cleanupPreviewGroupLabel, cleanupPreviewReasonLabel, type CleanupPreviewResult } from "@/src/services/player/PlayerCleanupPreviewModel";
 
-type Props={competitionId:string;players:{playerId:string;firstName:string;lastName:string}[];onDemoArchive?:(ids:string[])=>Promise<void>};
+type Props={competitionId:string;players:{playerId:string;firstName:string;lastName:string}[];onDemoArchive?:(ids:string[])=>Promise<void>;onAutonomousPrepare?:()=>void;autonomousProduction?:boolean};
 /** Parent keys this component by the exact selection: changing it discards previews and aborts in-flight reads. */
-export default function PlayerCleanupSelectionPreview({competitionId,players,onDemoArchive}:Props){
+export default function PlayerCleanupSelectionPreview({competitionId,players,onDemoArchive,onAutonomousPrepare,autonomousProduction}:Props){
  const [result,setResult]=useState<CleanupPreviewResult|null>(null);
  const [busy,setBusy]=useState(false);
  const [archiving,setArchiving]=useState(false);
@@ -36,7 +36,7 @@ export default function PlayerCleanupSelectionPreview({competitionId,players,onD
    finally{if(active.current===controller){active.current=null;if(!controller.signal.aborted)setBusy(false);}}
  }
  function exportSelection(){
-   if(onDemoArchive||result?.batch.status!=="compatible"||busy||archiving)return;
+   if(onDemoArchive||onAutonomousPrepare||result?.batch.status!=="compatible"||busy||archiving)return;
    const selection=parseCleanupPreviewSelection(competitionId,players.map(p=>p.playerId));
    const url=URL.createObjectURL(new Blob([JSON.stringify({kind:"ludi-cleanup-selection-v1",...selection},null,2)],{type:"application/json"}));
    const a=document.createElement("a");a.href=url;a.download="ludi-cleanup-selection.json";a.click();
@@ -66,8 +66,9 @@ export default function PlayerCleanupSelectionPreview({competitionId,players,onD
      <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-[#06142E]">
        <p className="font-black">{result.batch.status==="compatible"?"Piano della selezione compatibile":"Selezione bloccata"}</p>
        <p className="mt-1">{result.batch.status==="compatible"?`${result.batch.documents} documenti unici coinvolti. I tabellini condivisi vengono conteggiati una sola volta.`:cleanupPreviewReasonLabel(result.batch.reason)}</p>
-       <p className="mt-2 text-slate-600">Esito non autorizzativo: sottoraccolte sconosciute e scritture concorrenti non certificate. {onDemoArchive?"Si può procedere solo con archiviazione sintetica in emulatore.":"Esporta la selezione per la manutenzione controllata. Nessuna eliminazione dal sito."}</p>
-       {!onDemoArchive&&result.batch.status==="compatible"&&<button type="button" disabled={busy||archiving} onClick={exportSelection} className="mt-3 rounded-xl bg-[#06142E] px-4 py-3 text-white font-bold">Esporta selezione per manutenzione</button>}
+       <p className="mt-2 text-slate-600">Esito non autorizzativo: sottoraccolte sconosciute e scritture concorrenti non certificate. {autonomousProduction?"Il piano operativo sarà ricalcolato dal worker prima della conferma.":onDemoArchive||onAutonomousPrepare?"Si può procedere solo con archiviazione sintetica in emulatore.":"Esporta la selezione per la manutenzione controllata. Nessuna eliminazione dal sito."}</p>
+       {!onDemoArchive&&!onAutonomousPrepare&&result.batch.status==="compatible"&&<button type="button" disabled={busy||archiving} onClick={exportSelection} className="mt-3 rounded-xl bg-[#06142E] px-4 py-3 text-white font-bold">Esporta selezione per manutenzione</button>}
+       {onAutonomousPrepare&&result.batch.status==="compatible"&&<button type="button" disabled={busy||archiving} onClick={onAutonomousPrepare} className="mt-3 rounded-xl bg-[#06142E] px-4 py-3 text-white font-bold">Prepara selezione {autonomousProduction?"":"(DEMO)"}</button>}
        {onDemoArchive&&result.batch.status==="compatible"&&<button type="button" disabled={archiving||busy} onClick={()=>void archive()} className="mt-3 rounded-xl bg-[#06142E] px-4 py-3 text-white font-bold">{archiving?"Archiviazione demo in corso…":"Archivia selezionati (DEMO)"}</button>}
      </div>
    </div>}

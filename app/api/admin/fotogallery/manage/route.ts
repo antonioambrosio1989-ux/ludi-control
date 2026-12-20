@@ -1,4 +1,6 @@
 import "server-only";
+import { withPlayerWriteLease } from "@/src/server/player/PlayerWriteCoordination";
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import { NextRequest } from "next/server";
 import { S3Client, GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
@@ -39,12 +41,14 @@ export async function POST(request: NextRequest) {
   try {
     const {albumId,seasonId,competitionId,photoId}=await request.json();
     if(!id(albumId)||!id(seasonId)||!id(competitionId)||!photoIdValid(photoId))return reply({error:"Dati non validi."},400);
-    const ref=adminDb.collection("galleryAlbums").doc(albumId);
-    const saved=await adminDb.runTransaction(async tx=>{
-      const [a,s,p]=await Promise.all([tx.get(ref),tx.get(adminDb.collection("seasons").doc(seasonId)),tx.get(ref.collection("photos").doc(photoId))]);
-      if(!a.exists||!p.exists||a.get("status")!=="draft"||a.get("seasonId")!==seasonId||a.get("competitionId")!==competitionId||s.get("status")!=="active"||s.get("competitionId")!==competitionId)return false;
-      tx.update(ref,{coverPhotoId:photoId,updatedAt:FieldValue.serverTimestamp()});return true;
+    return await withPlayerWriteLease(adminDb, "gallery-cover", async () => {
+      const ref=adminDb.collection("galleryAlbums").doc(albumId);
+      const saved=await adminDb.runTransaction(async tx=>{
+        const [a,s,p]=await Promise.all([tx.get(ref),tx.get(adminDb.collection("seasons").doc(seasonId)),tx.get(ref.collection("photos").doc(photoId))]);
+        if(!a.exists||!p.exists||a.get("status")!=="draft"||a.get("seasonId")!==seasonId||a.get("competitionId")!==competitionId||s.get("status")!=="active"||s.get("competitionId")!==competitionId)return false;
+        tx.update(ref,{coverPhotoId:photoId,updatedAt:FieldValue.serverTimestamp()});return true;
+      });
+      return saved?reply({ok:true}):reply({error:"Album o fotografia non disponibili."},409);
     });
-    return saved?reply({ok:true}):reply({error:"Album o fotografia non disponibili."},409);
-  } catch {return reply({error:"Impossibile salvare la copertina."},500);}
+  } catch (error) {return playerWriteMaintenanceResponse(error) ?? reply({error:"Impossibile salvare la copertina."},500);}
 }

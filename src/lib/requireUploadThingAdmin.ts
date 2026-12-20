@@ -1,4 +1,5 @@
 import "server-only";
+import { PLAYER_WRITE_MUTEX } from "@/src/server/player/PlayerWriteCoordination";
 
 import {
   UploadThingError,
@@ -91,6 +92,11 @@ if (
   throw new UploadThingError(
     "Accesso non autorizzato.",
   );
+}
+
+// Admission check only; completed upload callbacks separately guard their Firestore write.
+if ((await adminDb.doc(PLAYER_WRITE_MUTEX).get()).exists) {
+  throw new UploadThingError("Manutenzione giocatori in corso. Riprova tra poco.");
 }
 
 return {

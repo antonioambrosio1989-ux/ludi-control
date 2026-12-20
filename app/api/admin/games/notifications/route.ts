@@ -1,3 +1,4 @@
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import {
   NextRequest,
   NextResponse,
@@ -130,6 +131,8 @@ export async function GET(
   } catch (
     error
   ) {
+    const maintenance = playerWriteMaintenanceResponse(error);
+    if (maintenance) return maintenance;
     console.error(
       "[Admin Games Notifications]",
       error,

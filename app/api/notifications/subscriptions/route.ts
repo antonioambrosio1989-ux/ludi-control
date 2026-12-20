@@ -1,3 +1,5 @@
+import { assertPlayerWriteUnlocked } from "@/src/server/player/PlayerWriteCoordination";
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import {
   createHash,
 } from "node:crypto";
@@ -94,57 +96,60 @@ export async function POST(
           installationId,
         );
 
-    const snapshot =
-      await reference.get();
+    await adminDb.runTransaction(async tx => {
+      await assertPlayerWriteUnlocked(adminDb, tx);
+      const snapshot =
+        await tx.get(reference);
 
-    const now =
-      FieldValue.serverTimestamp();
+      const now =
+        FieldValue.serverTimestamp();
 
-    await reference.set(
-      {
-        fid,
+      tx.set(reference,
+        {
+          fid,
 
-        uid,
+          uid,
 
-        registrationType:
-          "fid",
+          registrationType:
+            "fid",
 
-        userAgent:
-          normalizeOptionalString(
-            body.userAgent,
-            500,
-          ),
+          userAgent:
+            normalizeOptionalString(
+              body.userAgent,
+              500,
+            ),
 
-        language:
-          normalizeOptionalString(
-            body.language,
-            32,
-          ),
+          language:
+            normalizeOptionalString(
+              body.language,
+              32,
+            ),
 
-        platform:
-          normalizeOptionalString(
-            body.platform,
-            32,
-          ),
+          platform:
+            normalizeOptionalString(
+              body.platform,
+              32,
+            ),
 
-        createdAt:
-          snapshot.exists
-            ? snapshot.data()
-                ?.createdAt ??
-              now
-            : now,
+          createdAt:
+            snapshot.exists
+              ? snapshot.data()
+                  ?.createdAt ??
+                now
+              : now,
 
-        lastSeenAt:
-          now,
+          lastSeenAt:
+            now,
 
-        updatedAt:
-          now,
-      },
-      {
-        merge:
-          true,
-      },
-    );
+          updatedAt:
+            now,
+        },
+        {
+          merge:
+            true,
+        },
+      );
+    });
 
     return NextResponse.json(
       {
@@ -221,22 +226,25 @@ export async function DELETE(
           ),
         );
 
-    const snapshot =
-      await reference.get();
+    await adminDb.runTransaction(async tx => {
+      await assertPlayerWriteUnlocked(adminDb, tx);
+      const snapshot =
+        await tx.get(reference);
 
-    /*
-     * Non permettiamo a un utente di eliminare accidentalmente
-     * una registrazione che nel frattempo è stata assegnata
-     * a un altro account sullo stesso dispositivo/browser.
-     */
+      /*
+       * Non permettiamo a un utente di eliminare accidentalmente
+       * una registrazione che nel frattempo è stata assegnata
+       * a un altro account sullo stesso dispositivo/browser.
+       */
 
-    if (
-      snapshot.exists &&
-      snapshot.data()?.uid ===
-        uid
-    ) {
-      await reference.delete();
-    }
+      if (
+        snapshot.exists &&
+        snapshot.data()?.uid ===
+          uid
+      ) {
+        tx.delete(reference);
+      }
+    });
 
     return NextResponse.json(
       {
@@ -380,6 +388,8 @@ function handleApiError(
   error:
     unknown,
 ) {
+  const maintenance = playerWriteMaintenanceResponse(error);
+  if (maintenance) return maintenance;
   if (
     error instanceof
       Error &&

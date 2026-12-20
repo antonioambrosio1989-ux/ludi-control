@@ -1,3 +1,5 @@
+import { withPlayerWriteLease } from "@/src/server/player/PlayerWriteCoordination";
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import {
   NextResponse,
 } from "next/server";
@@ -537,95 +539,91 @@ export async function DELETE(
   }
 
   try {
-    const [
-      targetUser,
-      targetAdminSnapshot,
-    ] =
-      await Promise.all([
-        adminAuth.getUser(
-          uid,
-        ),
-
-        adminDb
-          .collection(
-            "admins",
-          )
-          .doc(
+    return await withPlayerWriteLease(adminDb, "admin-delete-unverified-user", async () => {
+      const [
+        targetUser,
+        targetAdminSnapshot,
+      ] =
+        await Promise.all([
+          adminAuth.getUser(
             uid,
-          )
-          .get(),
-      ]);
+          ),
 
-    if (
-      targetUser.emailVerified
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "Puoi eliminare da questa schermata soltanto gli account con email non verificata.",
-        },
-        {
-          status:
-            409,
-        },
+          adminDb
+            .collection(
+              "admins",
+            )
+            .doc(
+              uid,
+            )
+            .get(),
+        ]);
+
+      if (
+        targetUser.emailVerified
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Puoi eliminare da questa schermata soltanto gli account con email non verificata.",
+          },
+          {
+            status:
+              409,
+          },
+        );
+      }
+
+      if (
+        targetAdminSnapshot.exists &&
+        targetAdminSnapshot.data()
+          ?.active ===
+          true
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Non puoi eliminare un amministratore attivo.",
+          },
+          {
+            status:
+              409,
+          },
+        );
+      }
+
+      const deletedUser = {
+        uid:
+          targetUser.uid,
+
+        email:
+          targetUser.email ??
+          "",
+      };
+
+      await adminAuth.deleteUser(
+        uid,
       );
-    }
 
-    if (
-      targetAdminSnapshot.exists &&
-      targetAdminSnapshot.data()
-        ?.active ===
-        true
-    ) {
-      return NextResponse.json(
-        {
-          error:
-            "Non puoi eliminare un amministratore attivo.",
-        },
-        {
-          status:
-            409,
-        },
-      );
-    }
+      // One awaited atomic Firestore commit; no sibling write may outlive the lease.
+      // Authentication and Firestore still are separate systems, as before.
+      const writes = adminDb.batch();
+      writes.delete(adminDb.collection("users").doc(uid));
+      if (targetAdminSnapshot.exists) writes.delete(targetAdminSnapshot.ref);
+      await writes.commit();
 
-    const deletedUser = {
-      uid:
-        targetUser.uid,
+      return NextResponse.json({
+        success:
+          true,
 
-      email:
-        targetUser.email ??
-        "",
-    };
-
-    await adminAuth.deleteUser(
-      uid,
-    );
-
-    await Promise.all([
-      adminDb
-        .collection(
-          "users",
-        )
-        .doc(
-          uid,
-        )
-        .delete(),
-
-      targetAdminSnapshot.exists
-        ? targetAdminSnapshot.ref.delete()
-        : Promise.resolve(),
-    ]);
-
-    return NextResponse.json({
-      success:
-        true,
-
-      deletedUser,
+        deletedUser,
+      });
     });
   } catch (
     error
   ) {
+    const maintenance = playerWriteMaintenanceResponse(error);
+    if (maintenance) return maintenance;
     console.error(
       "[Admin Delete Unverified User]",
       error,

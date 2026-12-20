@@ -50,7 +50,7 @@ function harness(seed = {}, responses = []) {
     };
   }
   function collection(prefix) { return { ...queryCollection(prefix, []), doc: id => doc(`${prefix}/${id}`) }; }
-  const db = { collection, runTransaction: async fn => fn({ get: ref => ref.get(), set: (ref, patch, opts) => records.set(ref.path, opts?.merge ? resolveValue(records.get(ref.path) || {}, patch) : resolveValue({}, patch)), update: (ref, patch) => { if (!records.has(ref.path)) throw new Error(`Document missing: ${ref.path}`); records.set(ref.path, resolveValue(records.get(ref.path), patch)); } }) };
+  const db = { collection, runTransaction: async fn => fn({ get: ref => ref.get(), create: (ref, value) => { if (records.has(ref.path)) throw Error("already exists"); records.set(ref.path, resolveValue({}, value)); }, delete: ref => records.delete(ref.path), set: (ref, patch, opts) => records.set(ref.path, opts?.merge ? resolveValue(records.get(ref.path) || {}, patch) : resolveValue({}, patch)), update: (ref, patch) => { if (!records.has(ref.path)) throw new Error(`Document missing: ${ref.path}`); records.set(ref.path, resolveValue(records.get(ref.path), patch)); } }) };
   const messaging = { sendEachForMulticast: async payload => {
     calls.multicast++;
     sent.push(payload);
@@ -88,7 +88,7 @@ const suggestion = { status: "pending", name: "Auricchio Antonio", teamName: "Ox
 function hash(token) { return crypto.createHash("sha256").update(token).digest("hex"); }
 
 test("new suggestion notifies only active subscribed administrators, then deduplicates", async () => {
-  const h = harness(base);
+  const h = harness({...base, "lineupRosterSuggestions/s1": suggestion});
   await h.functions.notifyNewLineupRosterSuggestion(h.event("s1", suggestion));
   assert.equal(h.calls.multicast, 1);
   assert.deepEqual(h.sent[0].tokens, ["TOKEN_A"]);
@@ -100,7 +100,7 @@ test("new suggestion notifies only active subscribed administrators, then dedupl
 });
 
 test("transient FCM failure retries without resending completed recipient", async () => {
-  const seed = { ...base, "pushInstallations/d": { uid: "adminA", fid: "TOKEN_D" } };
+  const seed = { ...base, "lineupRosterSuggestions/s2": suggestion, "pushInstallations/d": { uid: "adminA", fid: "TOKEN_D" } };
   const first = [{ success: true }, { success: false, error: { code: "messaging/server-unavailable" } }];
   const h = harness(seed, [first, [{ success: true }]]);
   await assert.rejects(() => h.functions.notifyNewLineupRosterSuggestion(h.event("s2", suggestion)), /temporaneamente falliti/);
@@ -112,7 +112,7 @@ test("transient FCM failure retries without resending completed recipient", asyn
 });
 
 test("invalid FCM token is discarded without retry", async () => {
-  const h = harness(base, [[{ success: false, error: { code: "messaging/registration-token-not-registered" } }]]);
+  const h = harness({...base, "lineupRosterSuggestions/s3": suggestion}, [[{ success: false, error: { code: "messaging/registration-token-not-registered" } }]]);
   await h.functions.notifyNewLineupRosterSuggestion(h.event("s3", suggestion));
   const state = h.records.get("lineupSuggestionPushDeliveries/s3");
   assert.equal(state.status, "completed");
@@ -155,4 +155,26 @@ test("Player Merge blocks suggestion resolution; event can be retried after unlo
   h.records.delete("playerMergeLocks/global");
   await h.functions.resolveLineupRosterSuggestion(edit);
   assert.equal(h.records.get("lineupRosterSuggestions/safe").status, "match_only");
+});
+
+test("A2D: maintenance defers notifications; retry after release uses current suggestion", async () => {
+  const h = harness({...base, "playerMergeLocks/global": {token:"demo"},
+    "lineupRosterSuggestions/safe": {...suggestion, name:"Nome aggiornato"}});
+  const ev = h.event("safe", suggestion);
+  await assert.rejects(() => h.functions.notifyNewLineupRosterSuggestion(ev), /PLAYER_MERGE_BUSY/);
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.records.has("lineupSuggestionPushDeliveries/safe"), false);
+  h.records.delete("playerMergeLocks/global");
+  await h.functions.notifyNewLineupRosterSuggestion(ev);
+  assert.match(h.sent[0].data.body, /Nome aggiornato/);
+  assert.equal([...h.records.keys()].some(k => k.startsWith("playerMergeAutomationLocks/")), false);
+});
+test("A2D: stale creation event cannot create a delivery tracker for a missing or closed suggestion", async () => {
+  const h = harness({...base, "lineupRosterSuggestions/closed": {...suggestion,status:"approved"}});
+  for (const id of ["missing","closed"]) {
+    await h.functions.notifyNewLineupRosterSuggestion(h.event(id,suggestion));
+    assert.equal(h.records.has("lineupSuggestionPushDeliveries/"+id), false);
+  }
+  assert.equal(h.sent.length,0);
+  assert.equal([...h.records.keys()].some(k => k.startsWith("playerMergeAutomationLocks/")),false);
 });

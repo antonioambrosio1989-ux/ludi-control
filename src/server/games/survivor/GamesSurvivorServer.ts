@@ -1,4 +1,5 @@
 import "server-only";
+import { assertPlayerWriteUnlocked } from "../../player/PlayerWriteCoordination";
 import { FieldValue, type Transaction } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import { resolveSurvivorSelectedMatch } from "@/src/services/games/survivor/SurvivorMatchSelection";
@@ -25,6 +26,7 @@ export async function getSurvivorConfig(gameId: string) {
 
 export async function saveSurvivorConfig(input: { gameId: string; competitionId: string; adminUid: string }) {
   await adminDb.runTransaction(async tx => {
+    await assertPlayerWriteUnlocked(adminDb, tx);
     const configRef = adminDb.collection(CONFIGS).doc(input.gameId);
     const [existing, competition, seasons] = await Promise.all([
       tx.get(configRef), tx.get(adminDb.collection("competitions").doc(input.competitionId)),
@@ -155,6 +157,7 @@ function stageState(tx:Transaction, prepared:Awaited<ReturnType<typeof prepareRu
 }
 export async function getSurvivorRuntime(gameId:string,uid:string):Promise<SurvivorRuntime> {
   return adminDb.runTransaction(async tx=>{
+    await assertPlayerWriteUnlocked(adminDb, tx);
     const prepared=await prepareRuntime(tx,gameId,uid);
     stageState(tx,prepared);
     return prepared.runtime;
@@ -162,6 +165,7 @@ export async function getSurvivorRuntime(gameId:string,uid:string):Promise<Survi
 }
 export async function saveSurvivorChoice(gameId:string,uid:string,teamId:string,matchId?:string,sessionId?:string) {
   await adminDb.runTransaction(async tx=>{
+    await assertPlayerWriteUnlocked(adminDb, tx);
     // Read the same round, configuration, entries and fixtures in the write
     // transaction; stale clients and calendar/edition races cannot redirect a pick.
     const prepared=await prepareRuntime(tx,gameId,uid);

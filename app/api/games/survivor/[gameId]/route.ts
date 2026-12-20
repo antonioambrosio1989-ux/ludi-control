@@ -1,3 +1,4 @@
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import { NextRequest, NextResponse } from "next/server";
 import { requireGamesApiAccess } from "@/src/lib/requireGamesApiAccess";
 import { getSurvivorRuntime, saveSurvivorChoice } from "@/src/server/games/survivor/GamesSurvivorServer";
@@ -25,6 +26,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ga
 }
 
 function survivorError(error: unknown) {
+  const maintenance = playerWriteMaintenanceResponse(error);
+  if (maintenance) return maintenance;
   const code = error instanceof Error ? error.message : "UNKNOWN_ERROR";
   const messages: Record<string, string> = {
     SURVIVOR_NOT_CONFIGURED: "Il Survivor non è ancora configurato.",

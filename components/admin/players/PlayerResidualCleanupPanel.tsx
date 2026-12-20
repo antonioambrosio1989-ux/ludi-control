@@ -3,13 +3,15 @@
 import { useEffect, useRef, useState } from "react";
 import { auth } from "@/src/lib/firebase";
 import PlayerCleanupSelectionPreview from "./PlayerCleanupSelectionPreview";
+import PlayerCleanupAsyncPanel from "./PlayerCleanupAsyncPanel";
+import PlayerCleanupAutonomousPanel, {type CleanupDraft} from "./PlayerCleanupAutonomousPanel";
 import {
   type CleanupReviewEntry, type CleanupReviewReport, type CleanupFilter,
   CLEANUP_PAGE_SIZE, parseCleanupReviewReport, canSelectForReview, changeCleanupSelection,
   filterCleanupEntries, appearanceLabel, cleanupCollectionLabel, cleanupReasonLabel,
 } from "@/src/services/player/PlayerCleanupReviewModel";
 
-type Props = { competitionId: string | null | undefined; onDemoArchive?: (ids: string[]) => Promise<void> };
+type Props = { competitionId: string | null | undefined; onDemoArchive?: (ids: string[]) => Promise<void>; autonomousDemo?: true | "async" | "production" };
 const buttonClass = "rounded-xl border border-[#06142E]/15 bg-white px-3 py-2 text-xs font-bold text-[#06142E] disabled:cursor-not-allowed disabled:opacity-40";
 const labels = { candidate:"Candidato", review:"Da verificare", protected:"Protetto" };
 const colors = {candidate:"bg-emerald-50 text-emerald-800",review:"bg-amber-100 text-amber-800",protected:"bg-red-50 text-red-700"};
@@ -95,7 +97,8 @@ function PlayerInspection({entry:e}:{entry:CleanupReviewEntry}) {
 }
 
 /** Keyed by competition in the parent, so switching competition discards results and selection. */
-export default function PlayerResidualCleanupPanel({competitionId,onDemoArchive}:Props) {
+export default function PlayerResidualCleanupPanel({competitionId,onDemoArchive,autonomousDemo}:Props) {
+  const [draft,setDraft]=useState<CleanupDraft|null>(null);
   const [report,setReport]=useState<CleanupReviewReport|null>(null);
   const [loading,setLoading]=useState(false);
   const [error,setError]=useState("");
@@ -119,7 +122,7 @@ export default function PlayerResidualCleanupPanel({competitionId,onDemoArchive}
     if (!competitionId || active.current) return;
     const controller=new AbortController();
     active.current=controller;
-    setLoading(true); setError(""); setReport(null); setSelected([]); setExpanded(null); setPage(0); setFilter("candidate"); setQuery("");
+    setLoading(true); setDraft(null); setError(""); setReport(null); setSelected([]); setExpanded(null); setPage(0); setFilter("candidate"); setQuery("");
     try {
       const user=auth.currentUser;
       if (!user) throw new Error("Sessione scaduta. Accedi nuovamente.");
@@ -156,7 +159,7 @@ export default function PlayerResidualCleanupPanel({competitionId,onDemoArchive}
         {loading?"Analisi in corso…":current?"Rianalizza residui":"Analizza residui"}
       </button>
     </div>
-    <p className="mt-3 text-xs font-semibold text-amber-900">{onDemoArchive?"Demo isolata: soltanto dati sintetici. Una nuova analisi azzera la selezione.":"Sola diagnostica: nessun giocatore verrà cancellato. Una nuova analisi azzera la selezione."}</p>
+    <p className="mt-3 text-xs font-semibold text-amber-900">{autonomousDemo==="production"?"Analizza e seleziona i residui. La scrittura richiede un piano verificato e la conferma.":onDemoArchive||autonomousDemo?"Demo isolata: soltanto dati sintetici. Una nuova analisi azzera la selezione.":"Sola diagnostica: nessun giocatore verrà cancellato. Una nuova analisi azzera la selezione."}</p>
     {loading && <p role="status" className="mt-4 rounded-lg bg-white p-4 text-sm text-slate-600">Controllo rose, partite, archivio e riconoscimenti… Attendi il completamento.</p>}
     {error && <p role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
     {current && <div className="mt-4 space-y-4">
@@ -177,7 +180,7 @@ export default function PlayerResidualCleanupPanel({competitionId,onDemoArchive}
           const open=expanded===e.playerId, eligible=canSelectForReview(e);
           return <article key={e.playerId} className={`overflow-hidden rounded-xl border bg-white ${selectedIds.has(e.playerId)?"border-[#06142E] ring-1 ring-[#06142E]":"border-slate-200"}`}>
             <div className="flex items-center gap-3 p-3">
-              <input type="checkbox" className="h-5 w-5 shrink-0 accent-[#06142E] disabled:opacity-35" checked={eligible&&selectedIds.has(e.playerId)} disabled={!eligible} aria-label={`Seleziona ${e.firstName} ${e.lastName}`} onChange={evt=>{const checked=evt.target.checked;setSelected(prev=>changeCleanupSelection(entries,prev,e.playerId,checked));}}/>
+              <input type="checkbox" className="h-5 w-5 shrink-0 accent-[#06142E] disabled:opacity-35" checked={eligible&&selectedIds.has(e.playerId)} disabled={!eligible} aria-label={`Seleziona ${e.firstName} ${e.lastName}`} onChange={evt=>{const checked=evt.target.checked;setDraft(null);setSelected(prev=>changeCleanupSelection(entries,prev,e.playerId,checked));}}/>
               <button type="button" className="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-x-3 gap-y-2 text-left" aria-expanded={open} onClick={()=>setExpanded(open?null:e.playerId)}>
                 <span className="min-w-0">
                   <span className="block break-words text-sm font-black text-[#06142E]">{e.lastName} {e.firstName}{e.birthYear? ` · ${e.birthYear}`:""}</span>
@@ -200,13 +203,16 @@ export default function PlayerResidualCleanupPanel({competitionId,onDemoArchive}
       <div className="rounded-xl border border-slate-200 bg-white p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="text-sm font-black text-[#06142E]" aria-live="polite">{selectedEntries.length} selezionati per la valutazione</h3>
-          <button type="button" className={buttonClass} disabled={selectedEntries.length===0} onClick={()=>{setSelected([]);setPage(0);}}>Azzera</button>
+          <button type="button" className={buttonClass} disabled={selectedEntries.length===0} onClick={()=>{setDraft(null);setSelected([]);setPage(0);}}>Azzera</button>
         </div>
         {selectedEntries.length>0&&<div className="mt-2 flex flex-wrap gap-2">{selectedEntries.map(e=><span key={e.playerId} className="rounded-lg bg-slate-100 px-2 py-1 text-xs text-slate-700">{e.lastName} {e.firstName} ({appearanceLabel(e)})</span>)}</div>}
-        {competitionId && <PlayerCleanupSelectionPreview key={JSON.stringify([competitionId,selectedEntries.map(e=>e.playerId)])} competitionId={competitionId} players={selectedEntries} onDemoArchive={onDemoArchive}/>}
-        {!onDemoArchive && <button type="button" disabled className="mt-3 w-full cursor-not-allowed rounded-xl bg-slate-200 px-4 py-3 text-xs font-black uppercase text-slate-600">Eliminazione diretta sospesa - usare manutenzione controllata</button>}
+        {competitionId && <PlayerCleanupSelectionPreview key={JSON.stringify([competitionId,selectedEntries.map(e=>e.playerId)])} competitionId={competitionId} players={selectedEntries} onDemoArchive={onDemoArchive} autonomousProduction={autonomousDemo==="production"} onAutonomousPrepare={autonomousDemo?()=>setDraft({competitionId,players:selectedEntries.map(({playerId,firstName,lastName})=>({playerId,firstName,lastName}))}):undefined}/>}
+        {!onDemoArchive && !autonomousDemo && <button type="button" disabled className="mt-3 w-full cursor-not-allowed rounded-xl bg-slate-200 px-4 py-3 text-xs font-black uppercase text-slate-600">Eliminazione diretta sospesa - usare manutenzione controllata</button>}
       </div>
       <p className="text-xs text-slate-600">Documenti letti: {current.documentsRead.toLocaleString("it-IT")}. L’audit non è uno snapshot atomico né certifica l’assenza di tutti i riferimenti; ogni candidato dovrà essere ricontrollato prima di una futura eliminazione.</p>
     </div>}
+    {autonomousDemo&&competitionId&&((autonomousDemo==="async"||autonomousDemo==="production")?
+      <PlayerCleanupAsyncPanel production={autonomousDemo==="production"} key={competitionId} competitionId={competitionId} draft={draft} onCommitted={()=>{active.current?.abort();active.current=null;setLoading(false);setReport(null);setSelected([]);setExpanded(null);setDraft(null);}}/>:
+      <PlayerCleanupAutonomousPanel competitionId={competitionId} draft={draft} onCommitted={()=>{active.current?.abort();active.current=null;setLoading(false);setReport(null);setSelected([]);setExpanded(null);setDraft(null);}}/>)}
   </section>;
 }

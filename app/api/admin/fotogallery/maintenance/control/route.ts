@@ -1,4 +1,5 @@
 import "server-only";
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import { NextRequest } from "next/server";
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
 import { maintenanceArmed, maintenanceStatus, runMaintenance, setMaintenanceEnabled } from "@/src/lib/gallery/maintenanceExecutor";
@@ -20,5 +21,5 @@ export async function POST(request:NextRequest){
   if(action==="run")return reply(await runMaintenance());
   await setMaintenanceEnabled(action==="enable",uid);
   return reply(await maintenanceStatus());
- }catch{return reply({error:"Operazione di manutenzione non completata. Consultare il registro."},500);}
+ }catch(error){return playerWriteMaintenanceResponse(error) ?? reply({error:"Operazione di manutenzione non completata. Consultare il registro."},500);}
 }

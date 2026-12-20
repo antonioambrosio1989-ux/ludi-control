@@ -1,3 +1,4 @@
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import {
   NextResponse,
 } from "next/server";
@@ -112,6 +113,8 @@ export async function POST(
   } catch (
     error
   ) {
+    const maintenance = playerWriteMaintenanceResponse(error);
+    if (maintenance) return maintenance;
     /*
      * ==========================================================
      * UNAUTHENTICATED

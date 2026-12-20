@@ -1,4 +1,5 @@
 import "server-only";
+import { assertPlayerWriteUnlocked, withPlayerWriteLease } from "@/src/server/player/PlayerWriteCoordination";
 import { randomUUID } from "node:crypto";
 import { DeleteObjectsCommand, ListObjectsV2Command, S3Client } from "@aws-sdk/client-s3";
 import type { Transaction } from "firebase-admin/firestore";
@@ -133,9 +134,16 @@ export async function maintenanceStatus() {
 }
 export async function setMaintenanceEnabled(enabled: boolean, uid: string) {
   if (!maintenanceArmed()) throw new Paused("MAINTENANCE_NOT_ARMED");
-  await configRef().set({enabled,updatedAt:Date.now(),updatedBy:uid},{merge:true});
+  await adminDb.runTransaction(async tx => {
+    await assertPlayerWriteUnlocked(adminDb,tx);
+    tx.set(configRef(),{enabled,updatedAt:Date.now(),updatedBy:uid},{merge:true});
+  });
 }
 export async function runMaintenance() {
+  if (!maintenanceArmed() || (await configRef().get()).get("enabled")!==true) return {mode:"DISABLED",completed:0,steps:0,errors:0};
+  return withPlayerWriteLease(adminDb,"gallery-maintenance",runMaintenanceUnlocked);
+}
+async function runMaintenanceUnlocked() {
   if (!maintenanceArmed() || (await configRef().get()).get("enabled")!==true) return {mode:"DISABLED",completed:0,steps:0,errors:0};
   const cfg=r2Configuration();
   const client=new S3Client({region:"auto",endpoint:cfg.endpoint,forcePathStyle:true,credentials:{accessKeyId:cfg.accessKeyId,secretAccessKey:cfg.secretAccessKey},maxAttempts:2});

@@ -612,6 +612,7 @@ export default function AdminPlayersScreen() {
       {!mergeMode &&
         !formMode && (
         <PlayerResidualCleanupPanel
+          autonomousDemo={process.env.NEXT_PUBLIC_LUDI_CLEANUP_AUTONOMOUS_REAL==="a12"?"production":undefined}
           key={selectedCompetitionId ?? "no-competition"}
           competitionId={selectedCompetitionId}
         />

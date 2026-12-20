@@ -1,3 +1,5 @@
+import { assertPlayerWriteUnlocked } from "@/src/server/player/PlayerWriteCoordination";
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import { isFreePredictionCarnet, nextFreeCreditBalance, readFreeCredits } from "@/src/server/games/FreePredictionCarnetPolicy";
 import { createHash } from "node:crypto";
 import { NextResponse } from "next/server";
@@ -24,6 +26,7 @@ export async function POST(request: Request) {
     const seasonRef = adminDb.collection("gamesSeasons").doc(gamesSeasonId);
     const purchaseRef = adminDb.collection("gamesGamePurchases").doc(buildGamesGamePurchaseId({userId,gamesSeasonId,gameId}));
     const error = await adminDb.runTransaction(async tx => {
+      await assertPlayerWriteUnlocked(adminDb, tx);
       const [c,g,s,p] = await Promise.all([tx.get(codeRef),tx.get(gameRef),tx.get(seasonRef),tx.get(purchaseRef)]);
       const game = g.data(); const grant = c.data(); const previous = p.data();
       const reason = validateFreeRedemption(grant,game,s.data(),gameId,gamesSeasonId);
@@ -43,6 +46,6 @@ export async function POST(request: Request) {
     });
     if (error) return reply(error,409);
     return NextResponse.json({success:true},{headers:{"Cache-Control":"no-store"}});
-  } catch { return reply("Riscatto non disponibile.",500); }
+  } catch (error) { return playerWriteMaintenanceResponse(error) ?? reply("Riscatto non disponibile.",500); }
 }
 function reply(error:string,status:number) { return NextResponse.json({error},{status,headers:{"Cache-Control":"no-store"}}); }

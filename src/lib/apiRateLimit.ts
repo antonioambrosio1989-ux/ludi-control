@@ -1,4 +1,6 @@
 import "server-only";
+import { assertPlayerWriteUnlocked } from "../server/player/PlayerWriteCoordination";
+import { playerWriteMaintenanceResponse } from "./playerWriteMaintenanceResponse";
 
 import {
   createHash,
@@ -212,6 +214,8 @@ export async function enforceUserApiRateLimit({
   } catch (
     error
   ) {
+    const maintenance = playerWriteMaintenanceResponse(error);
+    if (maintenance) return maintenance;
     /*
      * ========================================================
      * FAIL OPEN
@@ -299,6 +303,7 @@ export async function consumeApiRateLimit({
     async (
       transaction,
     ) => {
+      await assertPlayerWriteUnlocked(adminDb, transaction);
       const snapshot =
         await transaction.get(
           reference,

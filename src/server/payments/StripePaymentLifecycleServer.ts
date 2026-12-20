@@ -1,4 +1,5 @@
 import "server-only";
+import { assertPlayerWriteUnlocked, withPlayerWriteLease } from "../player/PlayerWriteCoordination";
 import { FieldValue, type DocumentReference } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import {
@@ -19,6 +20,7 @@ export async function activatePaidEntitlement(
   const intentId =
     typeof data.paymentIntentId === "string" ? data.paymentIntentId : null;
   await adminDb.runTransaction(async (transaction) => {
+    await assertPlayerWriteUnlocked(adminDb, transaction);
     const [current, lifecycle] = await Promise.all([
       transaction.get(reference),
       intentId
@@ -47,7 +49,16 @@ export async function activatePaidEntitlement(
   });
 }
 
-export async function recordPaymentLifecycle({
+export async function recordPaymentLifecycle(input: {
+  paymentIntentId: string;
+  signal: PaymentSignal;
+  eventId: string;
+}) {
+  // Protect direct invocations too: the lifecycle fan-out spans multiple transactions.
+  return withPlayerWriteLease(adminDb, "stripe-payment-lifecycle", () => recordPaymentLifecycleUnderLease(input));
+}
+
+async function recordPaymentLifecycleUnderLease({
   paymentIntentId,
   signal,
   eventId,

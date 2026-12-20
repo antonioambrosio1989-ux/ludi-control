@@ -1,4 +1,5 @@
 import "server-only";
+import { withPlayerWriteLease } from "@/src/server/player/PlayerWriteCoordination";
 
 import type {
   DocumentSnapshot,
@@ -87,57 +88,59 @@ export const PushNotificationSender = {
       boolean;
     targetFid?: string;
   }): Promise<PushSendResult> {
-    const normalizedUid =
-      uid.trim();
+    return withPlayerWriteLease(adminDb, "web-push-user", async () => {
+      const normalizedUid =
+        uid.trim();
 
-    if (
-      !normalizedUid
-    ) {
-      return emptyResult(
-        true,
-      );
-    }
+      if (
+        !normalizedUid
+      ) {
+        return emptyResult(
+          true,
+        );
+      }
 
-    const settings =
-      await getUserNotificationSettings(
-        normalizedUid,
-      );
+      const settings =
+        await getUserNotificationSettings(
+          normalizedUid,
+        );
 
-    if (
-      !settings.notificationsEnabled
-    ) {
-      return emptyResult(
-        true,
-      );
-    }
+      if (
+        !settings.notificationsEnabled
+      ) {
+        return emptyResult(
+          true,
+        );
+      }
 
-    if (
-      respectCategory &&
-      notification.category &&
-      notification.category !==
-        "test" &&
-      !settings.notificationPreferences[
-        notification.category
-      ]
-    ) {
-      return emptyResult(
-        true,
-      );
-    }
+      if (
+        respectCategory &&
+        notification.category &&
+        notification.category !==
+          "test" &&
+        !settings.notificationPreferences[
+          notification.category
+        ]
+      ) {
+        return emptyResult(
+          true,
+        );
+      }
 
-    const installations =
-      await getInstallationsForUser(
-        normalizedUid,
-      );
+      const installations =
+        await getInstallationsForUser(
+          normalizedUid,
+        );
 
-    // Il test deve interessare solo il token registrato per questo UID.
-    const selectedInstallations = targetFid
-      ? installations.filter((installation) => installation.fid === targetFid)
-      : installations;
+      // Il test deve interessare solo il token registrato per questo UID.
+      const selectedInstallations = targetFid
+        ? installations.filter((installation) => installation.fid === targetFid)
+        : installations;
 
-    return sendToInstallations({
-      installations: selectedInstallations,
-      notification,
+      return sendToInstallations({
+        installations: selectedInstallations,
+        notification,
+      });
     });
   },
 
@@ -159,65 +162,67 @@ export const PushNotificationSender = {
     link?:
       string;
   }): Promise<PushSendResult> {
-    const installations =
-      await getAllInstallations();
+    return withPlayerWriteLease(adminDb, "web-push-category", async () => {
+      const installations =
+        await getAllInstallations();
 
-    if (
-      installations.length ===
-      0
-    ) {
-      return emptyResult(
-        true,
-      );
-    }
+      if (
+        installations.length ===
+        0
+      ) {
+        return emptyResult(
+          true,
+        );
+      }
 
-    const userIds =
-      Array.from(
-        new Set(
-          installations.map(
-            (
-              installation,
-            ) =>
-              installation.uid,
+      const userIds =
+        Array.from(
+          new Set(
+            installations.map(
+              (
+                installation,
+              ) =>
+                installation.uid,
+            ),
           ),
-        ),
-      );
+        );
 
-    const settingsByUid =
-      await getSettingsForUsers(
-        userIds,
-      );
+      const settingsByUid =
+        await getSettingsForUsers(
+          userIds,
+        );
 
-    const eligibleInstallations =
-      installations.filter(
-        (
-          installation,
-        ) => {
-          const settings =
-            settingsByUid.get(
-              installation.uid,
+      const eligibleInstallations =
+        installations.filter(
+          (
+            installation,
+          ) => {
+            const settings =
+              settingsByUid.get(
+                installation.uid,
+              );
+
+            return Boolean(
+              settings
+                ?.notificationsEnabled &&
+              settings.notificationPreferences[
+                category
+              ],
             );
+          },
+        );
 
-          return Boolean(
-            settings
-              ?.notificationsEnabled &&
-            settings.notificationPreferences[
-              category
-            ],
-          );
+      return sendToInstallations({
+        installations:
+          eligibleInstallations,
+
+        notification: {
+          title,
+          body,
+          link,
+          category,
         },
-      );
-
-    return sendToInstallations({
-      installations:
-        eligibleInstallations,
-
-      notification: {
-        title,
-        body,
-        link,
-        category,
-      },
+      });
     });
   },
 };

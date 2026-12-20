@@ -7,6 +7,7 @@ import { E2_COLLECTIONS } from "../../services/player/PlayerCleanupReadModel";
 import { E7_MAX_CHANGES, planPlayerCleanupBatch, validateCleanupBatchIds } from "../../services/player/PlayerCleanupBatchPlan";
 import type { CollectionReference } from "firebase-admin/firestore";
 import { createHash } from "node:crypto";
+import { assertAutonomousJobIds, authorizeArchiveJobCommit, authorizeRestoreJobCommit } from "./PlayerCleanupAutonomousJobs";
 
 const AUDITS="playerCleanupFinalAudits";
 const KIND="cleanup-final-v1";
@@ -244,7 +245,13 @@ function digestPlan(plan:ReturnType<typeof planPlayerCleanupBatch>){
   plan.changes.map(c=>({path:c.path,operation:c.after===null?"delete":"set",before:{before:c.before,after:c.after}})));
 }
 export async function prepareFinal(db:Firestore,ctx:FinalContext,competitionId:string,ids:readonly string[]){
- const playerIds=guardedIds(db,ctx,ids);
+ return prepareFinalCore(db,ctx,competitionId,guardedIds(db,ctx,ids));
+}
+export async function prepareArchiveFinalForJob(db:Firestore,competitionId:string,ids:readonly string[]){
+ const playerIds=validateCleanupBatchIds(ids),ctx={mode:assertAutonomousJobIds(db,playerIds)};
+ return prepareFinalCore(db,ctx,competitionId,playerIds);
+}
+async function prepareFinalCore(db:Firestore,ctx:FinalContext,competitionId:string,playerIds:string[]){
  const discovery=await discoverFinal(db);
  const docs=await scan(db,undefined,discovery,new MergeReadMetrics());
  const plan=planPlayerCleanupBatch([...docs.values()].map(d=>({path:d.ref.path,data:d.data()})),competitionId,playerIds,hasDeletionReference);
@@ -255,10 +262,23 @@ export async function prepareFinal(db:Firestore,ctx:FinalContext,competitionId:s
 export async function archiveFinal(db:Firestore,ctx:FinalContext,competitionId:string,ids:readonly string[],digest:string){
   const playerIds=guardedIds(db,ctx,ids),batchId=batchIdOf(playerIds);
   const token=await acquireFinalLock(db,ctx,"archive",digest);
-  try{
+  try{return await archiveWithLock(db,ctx,competitionId,playerIds,batchId,digest,token);}
+  finally{await releaseFinalLock(db,ctx,token);}
+}
+
+// Emulator only: a claimed autonomous job already owns the shared mutex.
+// Never release it in a finally block; success is atomic with data and job state.
+export async function archiveFinalForJob(db:Firestore,jobId:string,token:string,competitionId:string,ids:readonly string[],digest:string){
+  const playerIds=validateCleanupBatchIds(ids),ctx={mode:assertAutonomousJobIds(db,playerIds)};
+  return archiveWithLock(db,ctx,competitionId,playerIds,batchIdOf(playerIds),digest,token,jobId);
+}
+async function archiveWithLock(db:Firestore,ctx:FinalContext,competitionId:string,playerIds:string[],batchId:string,digest:string,token:string,jobId?:string){
     const discovery=await discoverFinal(db),metrics=new MergeReadMetrics();
     return await db.runTransaction(async tx=>{
-      await requireFinalLock(db,ctx,tx,token,"archive",digest);
+      const completeJob=jobId!==undefined
+        ? await authorizeArchiveJobCommit(db,tx,jobId,token,{action:"archive",competitionId,playerIds,planDigest:digest})
+        : undefined;
+      if(!completeJob)await requireFinalLock(db,ctx,tx,token,"archive",digest);
       const aRef=db.doc(auditPath(batchId)),graves=playerIds.map(id=>db.doc(tombstonePath(id)));
       const [epochSnapshot,...existing]=await Promise.all([tx.get(db.doc(FINAL_EPOCH_PATH)),tx.get(aRef),tx.get(db.doc("playerMergeShadowIndexState/global")),...graves.map(g=>tx.get(g))]);
       const epoch=nextEpoch(epochSnapshot);
@@ -270,7 +290,8 @@ export async function archiveFinal(db:Firestore,ctx:FinalContext,competitionId:s
       requireThat(digestPlan(plan)===digest,"FINAL_PLAN_CHANGED");
       const backups=plan.changes.map((_,i)=>aRef.collection("backups").doc(String(i)));
       requireThat((await Promise.all(backups.map(b=>tx.get(b)))).every(d=>!d.exists),"E7_BACKUP_CONFLICT");
-      assertApproval(db,ctx,"archive",digest);
+      if(completeJob)requireThat(assertAutonomousJobIds(db,playerIds)===ctx.mode,"AUTONOMOUS_SCOPE_CHANGED");
+      else assertApproval(db,ctx,"archive",digest);
       tx.create(aRef,{kind:KIND,status:"completed",batchId,playerIds,competitionId,temporaryIds:plan.temporaryIds,
         approvalDigest:digest,maintenanceApproval:ctx.approval??null,changes:plan.changes.map(c=>({path:c.path,removed:c.after===null})),syntheticCleanupFixture:ctx.mode==="demo"});
       for(let i=0;i<graves.length;i++)tx.create(graves[i],{kind:KIND,playerId:playerIds[i],auditPath:aRef.path,batchId,syntheticCleanupFixture:ctx.mode==="demo"});
@@ -279,18 +300,16 @@ export async function archiveFinal(db:Firestore,ctx:FinalContext,competitionId:s
         if(c.after===null)tx.delete(db.doc(c.path));else tx.set(db.doc(c.path),c.after);
       }
       writeEpoch(db,tx,epoch,"archive");
-      return {demoOnly:ctx.mode==="demo",batchId,playerIds,appearances:plan.appearances,changedDocuments:plan.changes.length,auditPath:aRef.path};
+      completeJob?.({batchId,epoch,changedDocuments:plan.changes.length});
+      return {demoOnly:jobId!==undefined||ctx.mode==="demo",batchId,playerIds,appearances:plan.appearances,changedDocuments:plan.changes.length,auditPath:aRef.path};
     });
-  }finally{await releaseFinalLock(db,ctx,token);}
 }
 
-export async function restoreFinal(db:Firestore,ctx:FinalContext,ids:readonly string[]){
-  const playerIds=guardedIds(db,ctx,ids),batchId=batchIdOf(playerIds);
-  const token=await acquireFinalLock(db,ctx,"restore",batchId);
-  try{
-    const discovery=await discoverFinal(db),metrics=new MergeReadMetrics();
-    await db.runTransaction(async tx=>{
-      await requireFinalLock(db,ctx,tx,token,"restore",batchId);
+
+// Read-only validation shared by both legacy maintenance and the autonomous
+// restore transaction. The preliminary scan is not an authorization to write.
+async function readRestorePlan(db:Firestore,ctx:FinalContext,tx:Transaction,discovery:Awaited<ReturnType<typeof discoverFinal>>,metrics:MergeReadMetrics,
+  playerIds:string[],batchId:string,competitionId?:string){
       const aRef=db.doc(auditPath(batchId)),graves=playerIds.map(id=>db.doc(tombstonePath(id)));
       const [epochSnapshot,a,shadow,...tombs]=await Promise.all([tx.get(db.doc(FINAL_EPOCH_PATH)),tx.get(aRef),tx.get(db.doc("playerMergeShadowIndexState/global")),...graves.map(g=>tx.get(g))]);
       const epoch=nextEpoch(epochSnapshot);
@@ -299,6 +318,7 @@ export async function restoreFinal(db:Firestore,ctx:FinalContext,ids:readonly st
       requireThat(stamp&&a.updateTime?.isEqual(stamp)&&a.get("kind")===KIND&&a.get("status")==="completed"&&a.get("batchId")===batchId&&
         JSON.stringify(a.get("playerIds"))===JSON.stringify(playerIds)&&fixtureAllowed(ctx,a.get("syntheticCleanupFixture"))&&
         tombs.every((t,i)=>t.exists&&t.createTime?.isEqual(stamp)&&t.updateTime?.isEqual(stamp)&&t.get("kind")===KIND&&t.get("playerId")===playerIds[i]&&t.get("auditPath")===aRef.path&&t.get("batchId")===batchId&&fixtureAllowed(ctx,t.get("syntheticCleanupFixture"))),"E7_RESTORE_CONFLICT");
+      if(competitionId!==undefined)requireThat(a.get("competitionId")===competitionId,"FINAL_RESTORE_COMPETITION_MISMATCH");
       const changes:unknown=a.get("changes"),temps:unknown=a.get("temporaryIds");
       requireThat(Array.isArray(changes)&&changes.length>0&&changes.length<=E7_MAX_CHANGES&&Array.isArray(temps)&&temps.every(x=>typeof x==="string"&&x.length>0),"E7_RESTORE_MANIFEST");
       const paths=new Set<string>();
@@ -335,11 +355,64 @@ export async function restoreFinal(db:Firestore,ctx:FinalContext,ids:readonly st
           fixtureAllowed(ctx,b.get("syntheticCleanupFixture"))&&fixtureAllowed(ctx,b.get("before")?.syntheticCleanupFixture)&&
           (c.removed?!d.exists:d.exists&&d.updateTime?.isEqual(stamp)),"E7_RESTORE_CONFLICT");
       }
+      return {aRef,graves,epoch,a,stamp,tombs,entries,backups,current};
+}
+
+// Bind the exact immutable audit, tombstones, backup contents, and matching
+// archived document states. The epoch is deliberately not part of this digest:
+// an unrelated successful operation need not invalidate an otherwise valid restore.
+function restorePlanDigest(plan:Awaited<ReturnType<typeof readRestorePlan>>,competitionId:string,playerIds:string[]){
+  const stamp={seconds:plan.stamp.seconds,nanoseconds:plan.stamp.nanoseconds};
+  return mergePlanDigest("cleanup-restore-autonomous-v1",competitionId,JSON.stringify(playerIds),[
+    {path:plan.aRef.path,operation:"restore-audit",before:{stamp,data:plan.a.data()}},
+    ...plan.tombs.map(t=>({path:t.ref.path,operation:"restore-tombstone",before:t.data()})),
+    ...plan.entries.map((c,i)=>({path:c.path,operation:"restore-document",before:{
+      removed:c.removed,backupPath:plan.backups[i].ref.path,backup:plan.backups[i].data(),
+      current:plan.current[i].exists?plan.current[i].data():null
+    }}))
+  ]);
+}
+export async function prepareRestoreFinalForJob(db:Firestore,competitionId:string,ids:readonly string[]){
+  const playerIds=validateCleanupBatchIds(ids),ctx={mode:assertAutonomousJobIds(db,playerIds)},batchId=batchIdOf(playerIds);
+  const discovery=await discoverFinal(db);
+  return db.runTransaction(async tx=>{
+    const plan=await readRestorePlan(db,ctx,tx,discovery,new MergeReadMetrics(),playerIds,batchId,competitionId);
+    return {batchId,competitionId,playerIds,changedDocuments:plan.entries.length,
+      digest:restorePlanDigest(plan,competitionId,playerIds),diagnosticOnly:true,productionWriteAuthorized:false};
+  });
+}
+function applyRestore(db:Firestore,ctx:FinalContext,tx:Transaction,plan:Awaited<ReturnType<typeof readRestorePlan>>){
+  for(let i=0;i<plan.entries.length;i++)tx.set(db.doc(plan.entries[i].path),plan.backups[i].get("before"));
+  for(const g of plan.graves)tx.delete(g);
+  tx.update(plan.aRef,{status:"restored",restoreApproval:ctx.approval??null});
+  writeEpoch(db,tx,plan.epoch,"restore");
+}
+
+export async function restoreFinal(db:Firestore,ctx:FinalContext,ids:readonly string[]){
+  const playerIds=guardedIds(db,ctx,ids),batchId=batchIdOf(playerIds);
+  const token=await acquireFinalLock(db,ctx,"restore",batchId);
+  try{
+    const discovery=await discoverFinal(db),metrics=new MergeReadMetrics();
+    await db.runTransaction(async tx=>{
+      await requireFinalLock(db,ctx,tx,token,"restore",batchId);
+      const plan=await readRestorePlan(db,ctx,tx,discovery,metrics,playerIds,batchId);
       assertApproval(db,ctx,"restore",batchId);
-      for(let i=0;i<entries.length;i++)tx.set(db.doc(entries[i].path),backups[i].get("before"));
-      for(const g of graves)tx.delete(g);
-      tx.update(aRef,{status:"restored",restoreApproval:ctx.approval??null});
-      writeEpoch(db,tx,epoch,"restore");
+      applyRestore(db,ctx,tx,plan);
     });
   }finally{await releaseFinalLock(db,ctx,token);}
+}
+
+// Synthetic fixtures and emulator only. The worker's mutex is held until the
+// actual restore, audit state, epoch and job commit succeed in ONE transaction.
+export async function restoreFinalForJob(db:Firestore,jobId:string,token:string,competitionId:string,ids:readonly string[],digest:string){
+  const playerIds=validateCleanupBatchIds(ids),ctx={mode:assertAutonomousJobIds(db,playerIds)},batchId=batchIdOf(playerIds);
+  const discovery=await discoverFinal(db);
+  return db.runTransaction(async tx=>{
+    const completeJob=await authorizeRestoreJobCommit(db,tx,jobId,token,{action:"restore",competitionId,playerIds,planDigest:digest});
+    const plan=await readRestorePlan(db,ctx,tx,discovery,new MergeReadMetrics(),playerIds,batchId,competitionId);
+    requireThat(restorePlanDigest(plan,competitionId,playerIds)===digest,"FINAL_RESTORE_PLAN_CHANGED");
+    requireThat(assertAutonomousJobIds(db,playerIds)===ctx.mode,"AUTONOMOUS_SCOPE_CHANGED");
+    applyRestore(db,ctx,tx,plan);
+    completeJob({batchId,changedDocuments:plan.entries.length,epoch:plan.epoch});
+  });
 }

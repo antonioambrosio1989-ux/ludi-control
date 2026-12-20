@@ -1,6 +1,9 @@
 import "server-only";
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 export const privateHeaders = { "Cache-Control": "private, no-store" };
 export function operationsError(error: unknown) {
+  const maintenance = playerWriteMaintenanceResponse(error);
+  if (maintenance) return maintenance;
   const code = error instanceof Error ? error.message : "UNKNOWN";
   const messages: Record<string, string> = {
     UNAUTHORIZED: "Sessione non valida.",

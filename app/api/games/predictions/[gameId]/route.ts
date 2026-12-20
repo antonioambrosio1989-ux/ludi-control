@@ -1,3 +1,4 @@
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import { getFreePredictionBalance } from "@/src/server/games/FreePredictionCarnetServer";
 import { NextRequest, NextResponse } from "next/server";
 import { requireGamesApiAccess } from "@/src/lib/requireGamesApiAccess";
@@ -28,6 +29,8 @@ export async function POST(request: NextRequest, context: { params: Promise<{ ga
 }
 
 function predictionError(error: unknown) {
+  const maintenance = playerWriteMaintenanceResponse(error);
+  if (maintenance) return maintenance;
   const code = error instanceof Error ? error.message : "UNKNOWN_ERROR";
   const messages: Record<string, string> = {
     CARNET_UNAVAILABLE: "Pronostici gratuiti non ancora configurati.",

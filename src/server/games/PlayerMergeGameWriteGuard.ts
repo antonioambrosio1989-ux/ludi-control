@@ -1,10 +1,10 @@
-import { randomUUID } from "node:crypto";
+import { assertPlayerWriteUnlocked, withPlayerWriteLease } from "../player/PlayerWriteCoordination";
 import { isArchivedMatchPlayerId } from "../../services/match/TemporaryMatchPlayer";
-import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
+import { type Firestore, type Transaction } from "firebase-admin/firestore";
 
 // Admin SDK bypasses Firestore rules. Read the mutex in the actual transaction.
 export async function assertGameWriteUnlocked(db: Firestore, tx: Transaction): Promise<void> {
-  if ((await tx.get(db.doc("playerMergeLocks/global"))).exists) throw new Error("PLAYER_MERGE_BUSY");
+  await assertPlayerWriteUnlocked(db, tx);
 }
 
 // For multi-step game operations: hold an operation lease BEFORE reading
@@ -13,20 +13,7 @@ export async function assertGameWriteUnlocked(db: Firestore, tx: Transaction): P
 export async function withGameOperationWrite<T>(
   db: Firestore, kind: "voting-admin" | "quiz-rollover" | "quiz-attempt" | "games-reset", work: () => Promise<T>,
 ): Promise<T> {
-  const token = randomUUID();
-  const ref = db.collection("playerMergeAutomationLocks").doc(token);
-  await db.runTransaction(async tx => {
-    await assertGameWriteUnlocked(db, tx);
-    tx.create(ref, { token, kind, acquiredAt: FieldValue.serverTimestamp() });
-  });
-  try { return await work(); }
-  finally {
-    await db.runTransaction(async tx => {
-      const snap = await tx.get(ref);
-      if (!snap.exists || snap.get("token") !== token) throw new Error("AUTOMATION_LOCK_NOT_OWNED");
-      tx.delete(ref);
-    });
-  }
+  return withPlayerWriteLease(db, kind, work);
 }
 
 // Preserve the existing voting entry point and lease kind.

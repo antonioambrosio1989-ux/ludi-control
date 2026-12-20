@@ -17,9 +17,12 @@ if (!getApps().length) initializeApp({ projectId: project });
 const db = getFirestore(getApps()[0], "default");
 const sent = [];
 const responses = [];
+// Do not permit a failed test to leak its synthetic FCM response to another test.
+test.afterEach(() => { responses.length = 0; });
 const messaging = { sendEachForMulticast: async (payload) => {
   sent.push(payload);
-  const reply = responses.shift();
+  const next = responses.shift();
+  const reply = typeof next === "function" ? await next(payload) : next;
   if (reply instanceof Error) throw reply;
   const items = reply ?? payload.tokens.map(() => ({ success: true }));
   assert.equal(items.length, payload.tokens.length);
@@ -80,11 +83,21 @@ test("Firestore Emulator: admin autorizzato, notifica e deduplica persistente", 
 test("Firestore Emulator: errore temporaneo e ripresa senza rispedire ai destinatari riusciti", async () => {
   await seedUsers(true);
   const id = `retry_${suffix}`;
-  responses.push([{ success: true }, { success: false, error: { code: "messaging/server-unavailable" } }]);
-  await assert.rejects(() => functions.notifyNewLineupRosterSuggestion(event(id, base)), /temporaneamente falliti/);
+  const retryBase = { ...base, seasonId: `retry_season_${suffix}` };
+  await put(`lineupRosterSuggestions/${id}`, retryBase);
+  responses.push(payload => {
+    assert.equal(payload.tokens.length, 2);
+    assert.ok(payload.tokens.includes(`DUMMY_A_${suffix}`));
+    assert.ok(payload.tokens.includes(`DUMMY_C_${suffix}`));
+    return payload.tokens.map(token => token === `DUMMY_A_${suffix}`
+      ? { success: true }
+      : { success: false, error: { code: "messaging/server-unavailable" } });
+  });
+  await assert.rejects(() => functions.notifyNewLineupRosterSuggestion(event(id, retryBase)), /temporaneamente falliti/);
   assert.equal((await read(`lineupSuggestionPushDeliveries/${id}`)).status, "retry_pending");
+  assert.equal((await db.collection("playerMergeAutomationLocks").get()).empty,true);
   const count = sent.length;
-  await functions.notifyNewLineupRosterSuggestion(event(id, base));
+  await functions.notifyNewLineupRosterSuggestion(event(id, retryBase));
   assert.equal(sent.length, count + 1);
   assert.deepEqual(sent.at(-1).tokens, [`DUMMY_C_${suffix}`]);
   assert.equal((await read(`lineupSuggestionPushDeliveries/${id}`)).status, "completed");
@@ -92,16 +105,17 @@ test("Firestore Emulator: errore temporaneo e ripresa senza rispedire ai destina
 
 test("Firestore Emulator: modifica nome poi approvazione chiude soltanto la segnalazione corretta", async () => {
   const id = `resolve_${suffix}`;
-  await put(`lineupRosterSuggestions/${id}`, { ...base, matchId: `match_${suffix}`, guestId: `guest_${suffix}` });
-  await put(`lineupRosterSuggestions/unrelated_${suffix}`, { ...base, name: "Un Altro" });
+  const resolveSeason = `resolve_season_${suffix}`;
+  await put(`lineupRosterSuggestions/${id}`, { ...base, seasonId: resolveSeason, matchId: `match_${suffix}`, guestId: `guest_${suffix}` });
+  await put(`lineupRosterSuggestions/unrelated_${suffix}`, { ...base, seasonId: resolveSeason, name: "Un Altro" });
   await functions.resolveLineupRosterSuggestion(event(`edit_name_${suffix}`, {
-    action: "rename_guest", seasonId, teamId, matchId: `match_${suffix}`,
+    action: "rename_guest", seasonId: resolveSeason, teamId, matchId: `match_${suffix}`,
     guestId: `guest_${suffix}`, previousGuestName: "Auricchio Antonio", nextGuestName: "Auricchio Andrea",
   }, "editId"));
   assert.equal((await read(`lineupRosterSuggestions/${id}`)).name, "Auricchio Andrea");
   assert.equal((await read(`lineupRosterSuggestions/${id}`)).status, "pending");
   await functions.resolveLineupRosterSuggestion(event(`edit_approve_${suffix}`, {
-    action: "approve_guest", seasonId, teamId, matchId: `match_${suffix}`,
+    action: "approve_guest", seasonId: resolveSeason, teamId, matchId: `match_${suffix}`,
     guestId: `guest_${suffix}`, guestName: "Auricchio Andrea",
   }, "editId"));
   assert.equal((await read(`lineupRosterSuggestions/${id}`)).status, "match_only");
@@ -109,11 +123,13 @@ test("Firestore Emulator: modifica nome poi approvazione chiude soltanto la segn
 });
 
 test("Firestore Emulator: segnalazioni ambigue non vengono risolte", async () => {
+  const ambiguitySeason = `ambig_season_${suffix}`;
+  const ambiguityBase = { ...base, seasonId: ambiguitySeason };
   const a = `ambig_a_${suffix}`, b = `ambig_b_${suffix}`;
-  await put(`lineupRosterSuggestions/${a}`, base);
-  await put(`lineupRosterSuggestions/${b}`, base);
+  await put(`lineupRosterSuggestions/${a}`, ambiguityBase);
+  await put(`lineupRosterSuggestions/${b}`, ambiguityBase);
   await functions.resolveLineupRosterSuggestion(event(`edit_ambig_${suffix}`, {
-    action: "delete_guest", seasonId, teamId, guestName: "Auricchio Antonio",
+    action: "delete_guest", seasonId: ambiguitySeason, teamId, guestName: "Auricchio Antonio",
   }, "editId"));
   assert.equal((await read(`lineupRosterSuggestions/${a}`)).status, "pending");
   assert.equal((await read(`lineupRosterSuggestions/${b}`)).status, "pending");
@@ -194,4 +210,50 @@ test("I12: actual suggestion trigger indexes post-images, blocks during merge, i
     for (const row of rows) await row.delete();
     for (const [k,v] of Object.entries(previous)) { if (v === undefined) delete process.env[k]; else process.env[k] = v; }
   }
+});
+
+test("A2D: notification blocks before tracker writes and skips stale events", async () => {
+  const id = `a2d_guard_${suffix}`, ref = db.doc("playerMergeLocks/global");
+  const suggestionRef = db.doc("lineupRosterSuggestions/"+id);
+  await suggestionRef.create(base);
+  const old = sent.length;
+  await ref.create({token:"a2d"});
+  try {
+    await assert.rejects(() => functions.notifyNewLineupRosterSuggestion(event(id,base)),/PLAYER_MERGE_BUSY/);
+    assert.equal(sent.length,old);
+    assert.equal((await db.doc("lineupSuggestionPushDeliveries/"+id).get()).exists,false);
+  } finally { await ref.delete(); }
+  await suggestionRef.update({status:"approved"});
+  await functions.notifyNewLineupRosterSuggestion(event(id,base));
+  await suggestionRef.delete();
+  await functions.notifyNewLineupRosterSuggestion(event(id,base));
+  assert.equal(sent.length,old);
+  assert.equal((await db.doc("lineupSuggestionPushDeliveries/"+id).get()).exists,false);
+  assert.equal((await db.collection("playerMergeAutomationLocks").get()).empty,true);
+});
+
+test("A2D: exclusive transaction cannot start while FCM is pending; lease survives until tracking is saved", async () => {
+  const id = `a2d_inflight_${suffix}`;
+  await put("lineupRosterSuggestions/"+id,base);
+  let entered, resume;
+  const waiting = new Promise(r=>{entered=r;});
+  const paused = new Promise(r=>{resume=r;});
+  responses.push(async payload => { entered(); await paused; return payload.tokens.map(()=>({success:true})); });
+  const running = functions.notifyNewLineupRosterSuggestion(event(id,base));
+  try {
+    await Promise.race([waiting,running.then(()=>{throw Error("FCM did not pause");})]);
+    const leases = await db.collection("playerMergeAutomationLocks").get();
+    assert.equal(leases.size,1);
+    assert.equal(leases.docs[0].get("kind"),"lineup-suggestion-push");
+    assert.equal(leases.docs[0].get("token"),leases.docs[0].id);
+    await assert.rejects(()=>db.runTransaction(async tx=>{
+      const active=await tx.get(db.collection("playerMergeAutomationLocks").limit(1));
+      if (!active.empty) throw Error("AUTOMATION_ACTIVE");
+      tx.create(db.doc("playerMergeLocks/global"),{token:"exclusive"});
+    }),/AUTOMATION_ACTIVE/);
+  } finally { resume(); }
+  await running;
+  assert.equal((await read("lineupSuggestionPushDeliveries/"+id)).status,"completed");
+  assert.equal((await db.collection("playerMergeAutomationLocks").get()).empty,true);
+  assert.equal((await db.doc("playerMergeLocks/global").get()).exists,false);
 });

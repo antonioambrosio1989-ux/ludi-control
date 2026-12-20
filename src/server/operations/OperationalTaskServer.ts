@@ -1,4 +1,5 @@
 import "server-only";
+import { assertPlayerWriteUnlocked } from "@/src/server/player/PlayerWriteCoordination";
 import { randomUUID } from "node:crypto";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import type { OperationalTask } from "@/src/types/OperationalTask";
@@ -86,6 +87,7 @@ export async function createOperationalTask(uid: string, input: unknown) {
     repeatOriginAtMs: data.dueAtMs,
   };
   await adminDb.runTransaction(async (transaction) => {
+    await assertPlayerWriteUnlocked(adminDb, transaction);
     transaction.create(tasks().doc(task.id), task);
     enqueue(transaction, task, now);
   });
@@ -101,6 +103,7 @@ export async function mutateOperationalTask(
   const now = Date.now();
   let nextId: string | null = null;
   await adminDb.runTransaction(async (transaction) => {
+    await assertPlayerWriteUnlocked(adminDb, transaction);
     const ref = tasks().doc(id);
     const snapshot = await transaction.get(ref);
     const task = snapshot.data() as OperationalTask | undefined;

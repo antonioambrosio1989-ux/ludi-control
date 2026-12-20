@@ -1,4 +1,5 @@
 import "server-only";
+import { assertPlayerWriteUnlocked } from "@/src/server/player/PlayerWriteCoordination";
 
 import {
   createHash,
@@ -101,7 +102,7 @@ export async function enqueueUploadedFileForCleanup({
 
   const now = Date.now();
 
-  await adminDb
+  const ref = adminDb
     .collection(
       CLEANUP_QUEUE_COLLECTION,
     )
@@ -109,8 +110,10 @@ export async function enqueueUploadedFileForCleanup({
       createQueueDocumentId(
         normalizedKey,
       ),
-    )
-    .set(
+    );
+  await adminDb.runTransaction(async tx => {
+    await assertPlayerWriteUnlocked(adminDb, tx);
+    tx.set(ref,
       {
         key:
           normalizedKey,
@@ -151,4 +154,5 @@ export async function enqueueUploadedFileForCleanup({
         merge: true,
       },
     );
+  });
 }

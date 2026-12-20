@@ -1,4 +1,5 @@
 import "server-only";
+import { withPlayerWriteLease } from "../../player/PlayerWriteCoordination";
 import { consumePredictionCredit } from "@/src/server/games/FreePredictionCarnetServer";
 import { resolveCurrentGamesSeasonId } from "@/src/server/games/GamesEntitlementServer";
 
@@ -59,7 +60,11 @@ type PerfectTicketCandidate = {
   userId: string;
 };
 
-export async function syncPerfectPredictionWinnerNotifications(
+export async function syncPerfectPredictionWinnerNotifications(filter: PerfectTicketSyncFilter = {}): Promise<number> {
+  return withPlayerWriteLease(adminDb, "prediction-notifications", () => syncPerfectPredictionWinnerNotificationsUnderLease(filter));
+}
+
+async function syncPerfectPredictionWinnerNotificationsUnderLease(
   filter: PerfectTicketSyncFilter = {},
 ): Promise<number> {
   const submissionsReference =
@@ -447,6 +452,10 @@ export async function getPredictionConfig(gameId: string) {
 }
 
 export async function savePredictionConfig(input: { gameId: string; competitionId: string; adminUid: string }) {
+  return withPlayerWriteLease(adminDb, "prediction-config", () => savePredictionConfigUnderLease(input));
+}
+
+async function savePredictionConfigUnderLease(input: { gameId: string; competitionId: string; adminUid: string }) {
   const competition = await adminDb.collection("competitions").doc(input.competitionId).get();
   if (!competition.exists || competition.data()?.status !== "active") throw new Error("ACTIVE_COMPETITION_REQUIRED");
   await adminDb.collection(CONFIGS).doc(input.gameId).set({
@@ -589,7 +598,11 @@ export async function previewPredictionRound(gameId: string, competitionId: stri
   };
 }
 
-export async function publishPredictionRound(input: {
+export async function publishPredictionRound(input: { gameId: string; competitionId: string; matchweek: number; adminUid: string }) {
+  return withPlayerWriteLease(adminDb, "prediction-publish", () => publishPredictionRoundUnderLease(input));
+}
+
+async function publishPredictionRoundUnderLease(input: {
   gameId: string;
   competitionId: string;
   matchweek: number;
@@ -1041,6 +1054,10 @@ async function getPredictionSeasonLeaderboard({
 }
 
 export async function savePredictionTicket(gameId: string, uid: string, selections: PredictionSelection[]) {
+  return withPlayerWriteLease(adminDb, "prediction-submit", () => savePredictionTicketUnderLease(gameId, uid, selections));
+}
+
+async function savePredictionTicketUnderLease(gameId: string, uid: string, selections: PredictionSelection[]) {
   const gamesSeasonId = await resolveCurrentGamesSeasonId();
   if (!gamesSeasonId) throw new Error("CARNET_UNAVAILABLE");
   const ticket = await getPredictionTicket(gameId, uid);

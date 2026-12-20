@@ -1,3 +1,4 @@
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import { NextRequest, NextResponse } from "next/server";
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
 import {
@@ -11,6 +12,8 @@ import {
 export const runtime = "nodejs";
 type Context = { params: Promise<{ gameId: string }> };
 function failure(error: unknown) {
+  const maintenance = playerWriteMaintenanceResponse(error);
+  if (maintenance) return maintenance;
   const code = error instanceof Error ? error.message : "UNKNOWN_ERROR";
   const labels: Record<string, string> = {
     ACTIVE_COMPETITION_REQUIRED: "Seleziona una competizione attiva.",

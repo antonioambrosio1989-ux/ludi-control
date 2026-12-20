@@ -1,4 +1,5 @@
 import "server-only";
+import { assertPlayerWriteUnlocked } from "@/src/server/player/PlayerWriteCoordination";
 import { randomBytes } from "node:crypto";
 import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
@@ -71,16 +72,15 @@ export async function mutateFriendGroup({
   if (action !== "create" && (!id || !/^[a-f0-9]{16}$/.test(id)))
     throw new Error("GROUP_NOT_AVAILABLE");
   const groupId = action === "create" ? randomBytes(8).toString("hex") : id!;
-  const profile = await adminDb.collection("users").doc(uid).get();
-  const displayName = String(
-    profile.data()?.displayName ?? "Partecipante",
-  ).slice(0, 40);
   const validName = action === "create" ? normalizeFriendGroupName(name) : null;
   await adminDb.runTransaction(async (transaction) => {
-    const [groupSnapshot, indexSnapshot] = await Promise.all([
+    await assertPlayerWriteUnlocked(adminDb, transaction);
+    const [groupSnapshot, indexSnapshot, profile] = await Promise.all([
       transaction.get(groupRef(groupId)),
       transaction.get(indexRef(uid, season)),
+      transaction.get(adminDb.collection("users").doc(uid)),
     ]);
+    const displayName = String(profile.data()?.displayName ?? "Partecipante").slice(0, 40);
     const group = groupSnapshot.data() as Group | undefined;
     const groupIds = (indexSnapshot.data()?.groupIds ?? []) as string[];
     if (action === "create") {

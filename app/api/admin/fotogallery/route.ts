@@ -1,4 +1,6 @@
 import "server-only";
+import { withPlayerWriteLease } from "@/src/server/player/PlayerWriteCoordination";
+import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import { buildGalleryMatchSlug, galleryLinksForSeason, galleryRouteCompetition } from "@/src/lib/gallery/publicLinks";
 import { NextRequest } from "next/server";
 import { FieldValue, type DocumentData } from "firebase-admin/firestore";
@@ -62,19 +64,21 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const {seasonId,competitionId,matchId,phase} = body ?? {};
     if (!valid(seasonId)||!valid(competitionId)||!valid(matchId)||(phase!=="regular"&&phase!=="final")) return reply({error:"Dati non validi."},400);
-    if (!await allowedSeason(seasonId,competitionId)) return reply({error:"Stagione attiva non valida."},409);
-    const match = await adminDb.collection(phase==="regular"?"matches":"finalStageMatches").doc(matchId).get();
-    if (!match.exists || match.get("seasonId")!==seasonId || match.get("published")!==true || ["cancelled","walkover"].includes(String(match.get("status")))) return reply({error:"Partita non disponibile."},404);
-    const metadata = await resolveMatch(match.id,phase,match.data()!,competitionId);
-    if (!metadata) return reply({error:"Squadre non disponibili."},409);
-    const albumId = galleryAlbumId(seasonId,phase,matchId);
-    const ref = adminDb.collection("galleryAlbums").doc(albumId);
-    await adminDb.runTransaction(async tx=>{
-      const [existing, season, currentMatch, retired] = await Promise.all([tx.get(ref),tx.get(adminDb.collection("seasons").doc(seasonId)),tx.get(match.ref),tx.get(adminDb.collection("galleryMaintenanceTombstones").doc(albumId))]);
-      if (retired.exists) throw new Error("Album scaduto definitivamente");
-      if (season.get("status")!=="active" || season.get("competitionId")!==competitionId || currentMatch.get("seasonId")!==seasonId || currentMatch.get("published")!==true || ["cancelled","walkover"].includes(String(currentMatch.get("status"))) || String(currentMatch.get("homeTeamId"))!==metadata.homeTeamId || String(currentMatch.get("awayTeamId"))!==metadata.awayTeamId || (phase==="final" && currentMatch.get("competition")!==match.get("competition"))) throw new Error("Contesto cambiato");
-      if (!existing.exists) tx.create(ref,{...metadata, matchId, competitionId,seasonId,status:"draft",photoCount:0,coverPhotoId:null,createdAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
+    return await withPlayerWriteLease(adminDb, "gallery-draft", async () => {
+      if (!await allowedSeason(seasonId,competitionId)) return reply({error:"Stagione attiva non valida."},409);
+      const match = await adminDb.collection(phase==="regular"?"matches":"finalStageMatches").doc(matchId).get();
+      if (!match.exists || match.get("seasonId")!==seasonId || match.get("published")!==true || ["cancelled","walkover"].includes(String(match.get("status")))) return reply({error:"Partita non disponibile."},404);
+      const metadata = await resolveMatch(match.id,phase,match.data()!,competitionId);
+      if (!metadata) return reply({error:"Squadre non disponibili."},409);
+      const albumId = galleryAlbumId(seasonId,phase,matchId);
+      const ref = adminDb.collection("galleryAlbums").doc(albumId);
+      await adminDb.runTransaction(async tx=>{
+        const [existing, season, currentMatch, retired] = await Promise.all([tx.get(ref),tx.get(adminDb.collection("seasons").doc(seasonId)),tx.get(match.ref),tx.get(adminDb.collection("galleryMaintenanceTombstones").doc(albumId))]);
+        if (retired.exists) throw new Error("Album scaduto definitivamente");
+        if (season.get("status")!=="active" || season.get("competitionId")!==competitionId || currentMatch.get("seasonId")!==seasonId || currentMatch.get("published")!==true || ["cancelled","walkover"].includes(String(currentMatch.get("status"))) || String(currentMatch.get("homeTeamId"))!==metadata.homeTeamId || String(currentMatch.get("awayTeamId"))!==metadata.awayTeamId || (phase==="final" && currentMatch.get("competition")!==match.get("competition"))) throw new Error("Contesto cambiato");
+        if (!existing.exists) tx.create(ref,{...metadata, matchId, competitionId,seasonId,status:"draft",photoCount:0,coverPhotoId:null,createdAt:FieldValue.serverTimestamp(),updatedAt:FieldValue.serverTimestamp()});
+      });
+      return reply({albumId});
     });
-    return reply({albumId});
-  } catch(error) { console.error("Gallery draft",error); return reply({error:"Impossibile creare la bozza."},500); }
+  } catch(error) { const maintenance = playerWriteMaintenanceResponse(error); if (maintenance) return maintenance;  console.error("Gallery draft",error); return reply({error:"Impossibile creare la bozza."},500); }
 }

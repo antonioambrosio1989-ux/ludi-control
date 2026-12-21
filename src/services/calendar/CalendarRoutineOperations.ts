@@ -82,9 +82,20 @@ export function planRoutineChanges(matches: readonly Match[], command: CalendarR
   if (changes.length > MAX_ROUTINE_CHANGES) return reject("Troppe partite da pubblicare in una singola transazione.");
   for (const m of changes) {
     if (!isRoutinePending(m)) return reject(`Partita ${m.id} non pubblicabile dal calendario: cronologia sportiva protetta.`);
-    if (m.calendarRecovery && m.status !== "scheduled") return reject(`Programmare il recupero ${m.id} prima della prima pubblicazione.`);
     if (m.status === "scheduled" && (!validDate(m.date) || !isMatchTime(m.time))) return reject(`Completare data e orario della partita ${m.id}.`);
   }
   // Already published matches (including completed ones) are not rewritten. A postponed match can be published as postponed.
   return changes.map(m => ({ matchId: m.id, patch: { published: true } }));
+}
+
+/** Render server errors without exposing long generated fixture IDs in the admin UI. */
+export function formatCalendarRoutineError(message: string, matches: readonly Match[], teamName: (id: string) => string | undefined): string {
+  const byId = new Map(matches.map(match => [String(match.id), match]));
+  return message.replace(/\b(?:reorg-[a-f0-9]{64}-[1-9]\d*|[A-Za-z0-9_-]{20,})\b/g, id => {
+    const match = byId.get(id);
+    if (!match) return /^reorg-[a-f0-9]{64}-[1-9]\d*$/.test(id) ? "recupero non identificato" : id;
+    const home = teamName(String(match.displayInverted ? match.awayTeamId : match.homeTeamId)) || "Squadra non identificata";
+    const away = teamName(String(match.displayInverted ? match.homeTeamId : match.awayTeamId)) || "Squadra non identificata";
+    return `${home} – ${away}`;
+  });
 }

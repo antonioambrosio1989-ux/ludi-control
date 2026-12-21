@@ -6,7 +6,8 @@ import { resolveSurvivorSelectedMatch } from "@/src/services/games/survivor/Surv
 import { currentRomeDateTimeKey, isSurvivorRoundClosedAt } from "@/src/services/games/survivor/SurvivorTime";
 import { resolveCollectiveSurvivorRound, shouldConsumeSurvivorTeam } from "@/src/services/games/survivor/SurvivorRoundRules";
 import { isSurvivorRoundMatchTerminal, resolveSurvivorWinnerUserId } from "@/src/services/games/survivor/SurvivorProgressRules";
-import { gameRoundKey, gameWeekDate, gameWeekNumber, weeklyGameWindow } from "@/src/services/games/WeeklyGameSession";
+import { gameRoundKey, gameWeekDate, gameWeekNumber } from "@/src/services/games/WeeklyGameSession";
+import { survivorWeekWindow } from "@/src/services/games/survivor/SurvivorWeek";
 import { getRoundReport, initialCalendarState, legacyRounds, updateCalendarState,
   type SurvivorCalendarState, type SurvivorRound, type SourceMatch, type SourceReport } from "@/src/services/games/survivor/SurvivorCalendarRounds";
 import { resolveSurvivorOutcome, type SurvivorChoice, type SurvivorPlayerStatus, type SurvivorRuntime } from "@/src/types/GamesSurvivor";
@@ -90,21 +91,23 @@ async function prepareRuntime(tx:Transaction, gameId:string, uid:string) {
   const entries:EditionEntry[]=entryDocs.docs.map(d=>({...d.data() as EntryData,id:d.id})).filter(e=>e.id.startsWith(`${gameId}_${season.id}_`));
   const now=currentRomeDateTimeKey();
   const today=now.slice(0,10);
-  const window=weeklyGameWindow(today);
+  const initialWindow=survivorWeekWindow(today);
   const weekNumber=gameWeekNumber(today);
-  if (!window || weekNumber===null) throw new Error("INVALID_GAME_DATE");
+  if (!initialWindow || weekNumber===null) throw new Error("INVALID_GAME_DATE");
   const legacyCurrent=realMatchweek(published,reports);
   const historicNumbers=entries.flatMap(e=>Object.keys(e.choices??{}).filter(k=>/^mw\d+$/.test(k)).map(k=>positive(k.slice(2))).filter((n):n is number=>n!==null));
   // Existing choices provide a fallback start when old configurations lack it.
   const legacyStart=(config.seasonId===season.id ? positive(config.startMatchweek):null) ??
     (historicNumbers.length?Math.min(...historicNumbers):null);
   const stored=config.weeklyState as SurvivorCalendarState | null | undefined;
-  if (stored && stored.seasonId===season.id && (!Array.isArray(stored.rounds) || !weeklyGameWindow(stored.startDate) ||
+  if (stored && stored.seasonId===season.id && (!Array.isArray(stored.rounds) || survivorWeekWindow(stored.startDate)?.monday !== stored.startDate ||
+      (stored.fullWeekFrom !== undefined && survivorWeekWindow(stored.fullWeekFrom)?.monday !== stored.fullWeekFrom) ||
       (stored.legacyRounds!==null && !Array.isArray(stored.legacyRounds)))) throw new Error("SURVIVOR_STATE_INVALID");
   const state0=stored?.seasonId===season.id ? stored : initialCalendarState({
     seasonId:season.id,now,matches:published,entries,legacyStart,legacyCurrent,
   });
   const state=updateCalendarState({state:state0,now,matches,reports,entries,legacyStart,legacyCurrent});
+  const window=survivorWeekWindow(today, initialWindow.monday >= (state.fullWeekFrom ?? state.startDate))!;
   const beforeCutover=today<state.startDate;
   let rounds:SurvivorRound[];
   let current:SurvivorRound|undefined;
@@ -113,7 +116,8 @@ async function prepareRuntime(tx:Transaction, gameId:string, uid:string) {
     rounds=legacyRounds(published,legacyStart,Math.max(legacyCurrent,...historicNumbers));
     current=rounds.find(r=>r.number===legacyCurrent);
     // Do not open a future sporting round during the transition.
-    if (current && !current.matches.some(m=>m.date>=window.monday && m.date<window.endExclusive)) current=undefined;
+    const legacyWindow=survivorWeekWindow(today,false)!;
+    if (current && !current.matches.some(m=>m.date>=legacyWindow.monday && m.date<legacyWindow.endExclusive)) current=undefined;
   } else {
     rounds=[...(state.legacyRounds??[]),...state.rounds];
     current=state.rounds.find(r=>r.number===weekNumber);
@@ -133,7 +137,7 @@ async function prepareRuntime(tx:Transaction, gameId:string, uid:string) {
   const runtime:SurvivorRuntime={
     gameId,competitionId,competitionName:String(config.competitionName??competitionId),
     seasonId:season.id,seasonName:String(season.data().name??season.id),
-    matchweek:roundNumber,sessionId,closesAtLabel,isLocked,
+    matchweek:roundNumber,sessionId,weekEndExclusive:window.endExclusive,closesAtLabel,isLocked,
     canEdit:!isLocked && ["active","qualified"].includes(evaluation.status),
     status:evaluation.status,
     matches:(current?.matches??[]).map(m=>{

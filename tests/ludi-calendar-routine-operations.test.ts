@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "vitest";
 import type { Match } from "../src/types/Match";
 import { isRoutinePending, requiresProtectedCalendar, routineBaseline, makeRoutineScheduleCommand, makeRoutinePublicationCommand,
-  parseCalendarRoutineCommand, planRoutineChanges } from "../src/services/calendar/CalendarRoutineOperations";
+  parseCalendarRoutineCommand, planRoutineChanges, formatCalendarRoutineError } from "../src/services/calendar/CalendarRoutineOperations";
 import { handleCalendarRoutine } from "../src/server/calendar/CalendarRoutineOperationsHttp";
 const seasonId = "season";
 const m = (id: string, matchweek: number, extra: Partial<Match> = {}): Match => ({ id, seasonId, matchweek, matchweekId: `mw${matchweek}`,
@@ -40,6 +40,23 @@ describe("C4.2A: protected routine calendar planner", () => {
   it("publishes organizational week, not the sporting week", () => {
     assert.deepEqual(planRoutineChanges(rows(), publish()), [{ matchId: "pending", patch: { published: true } }]);
     assert.deepEqual(planRoutineChanges(rows(), publish(rows(), 12)), [{ matchId: "other", patch: { published: true } }]);
+  });
+  it("publishes an unscheduled new recovery and schedules it later without changing publication or sporting identity", () => {
+    const recovery = m(`reorg-${"a".repeat(64)}-1`, 13, { calendarMatchweek: 11, calendarRecovery: true, status: "postponed", date: "", time: "" });
+    const matches = [played(), recovery];
+    assert.deepEqual(planRoutineChanges(matches, publish(matches, 11)), [{ matchId: recovery.id, patch: { published: true } }]);
+    const visible = { ...recovery, published: true };
+    assert.deepEqual(planRoutineChanges([played(), visible], scheduled(visible)), [{ matchId: recovery.id, patch: schedule }]);
+    const invalid = { ...recovery, status: "scheduled" as const };
+    assert.throws(() => planRoutineChanges([played(), invalid], publish([played(), invalid], 11)), /data e orario/);
+  });
+  it("renders recovery IDs as the displayed team pair and hides unknown generated IDs", () => {
+    const id = `reorg-${"b".repeat(64)}-2`;
+    const recovery = m(id, 13, { displayInverted: true });
+    const name = (id: string) => ({ A: "Oxford", B: "Wigan" } as Record<string, string>)[id];
+    assert.equal(formatCalendarRoutineError(`Partita ${id} non pubblicabile.`, [recovery], name), "Partita Wigan – Oxford non pubblicabile.");
+    assert.equal(formatCalendarRoutineError(`Partita ${id} non pubblicabile.`, [], name), "Partita recupero non identificato non pubblicabile.");
+    assert.equal(formatCalendarRoutineError("Calendario cambiato.", [], name), "Calendario cambiato.");
   });
   it("does not rewrite historical published rows", () => {
     const matches = rows(); assert.deepEqual(planRoutineChanges(matches, publish(matches, 11)), []);

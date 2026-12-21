@@ -1,4 +1,4 @@
-import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
+import { FieldPath, FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
 import { assertPlayerMergeUnlocked } from "../../services/player/playerMergeWriteGuard";
 import { mapMatch } from "../../lib/firestore/mappers/MatchDocumentMapper";
 import { calendarApplyWriteEnabled } from "./CalendarReorganizationApplyGate";
@@ -60,11 +60,26 @@ async function verifyGameAndWithdrawalEvidence(db: Firestore, tx: Transaction, s
   if (configs.size > EVIDENCE_LIMIT || (competitionConfigs?.size ?? 0) > EVIDENCE_LIMIT) reject("Configurazioni Survivor oltre il limite.");
   const allConfigs = new Map([...configs.docs, ...(competitionConfigs?.docs ?? [])].map(doc => [doc.id, doc.data()]));
   const today = romeGameDate();
-  // Only fully migrated, frozen editions may bypass the old dynamic sporting-week guard.
+  // An empty edition has no sporting-round choices to protect. Frozen editions
+  // already use their own immutable weekly schedule. Retain the legacy guard
+  // only when real entry documents exist for a not-yet-frozen edition.
   const frozen = allConfigs.size > 0 && [...allConfigs.values()].every(config =>
     config.weeklyState?.seasonId === snapshot.seasonId && Array.isArray(config.weeklyState.legacyRounds) &&
     Array.isArray(config.weeklyState.rounds) && typeof config.weeklyState.startDate === "string" && config.weeklyState.startDate <= today);
-  if (!frozen && (allConfigs.size > 0 || !entries.empty)) assertSurvivorRoundsPreserved(snapshot.matches, changes);
+  if (!frozen) {
+    // Older entries may have no seasonId field. The runtime scopes them by
+    // document ID, so use the same prefix as a second, bounded check.
+    let hasLegacyEntries = !entries.empty;
+    if (!hasLegacyEntries) {
+      for (const id of allConfigs.keys()) {
+        const prefix = `${id}_${snapshot.seasonId}_`;
+        const found = await tx.get(db.collection("gamesSurvivorEntries")
+          .orderBy(FieldPath.documentId()).startAt(prefix).endBefore(prefix.slice(0, -1) + "`").limit(1));
+        if (!found.empty) { hasLegacyEntries = true; break; }
+      }
+    }
+    if (hasLegacyEntries) assertSurvivorRoundsPreserved(snapshot.matches, changes);
+  }
 }
 
 /** Do not make a late, previously invisible fixture enter an already processed sporting week. */

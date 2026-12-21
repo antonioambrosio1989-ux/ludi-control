@@ -40,6 +40,7 @@ export type SurvivorRuntime = {
   seasonName: string;
   matchweek: number;
   sessionId?: string;
+  weekEndExclusive?: string;
   closesAtLabel: string;
   isLocked: boolean;
   canEdit: boolean;

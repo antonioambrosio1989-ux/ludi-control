@@ -439,10 +439,30 @@ describe("C4.2A – real program and publication after reorganization", () => {
     const before = await state(); await savedRoutine(await routineSchedule("cd", { ...slot, date: "2026-10-12", time: "22:30" }), ["cd"]);
     unchangedExcept(before, await state(), ["matches/cd"]);
   });
-  it("rejects a partial new Survivor sporting round spread across organizational weeks", async () => {
+  it("permits partial sporting-week publication for an empty Survivor edition without changing its config", async () => {
     await seed(teams4, [...pendingRows(), match("future-ab", 3, "A", "B", false, { calendarMatchweek: 4 })]);
     await db.doc("gamesSurvivorConfigs/demo").set({ seasonId, status: "active" });
-    await refusedRoutine(await routinePublication(3), 409, /Survivor incompleto/);
+    const before = await state();
+    await savedRoutine(await routinePublication(3), ["cd"]);
+    unchangedExcept(before, await state(), ["matches/cd"]);
+  });
+  it("preserves legacy Survivor with existing entries, including entries without seasonId", async () => {
+    for (const entry of [{ seasonId, choices: {} }, { choices: {} }]) {
+      await seed(teams4, [...pendingRows(), match("future-ab", 3, "A", "B", false, { calendarMatchweek: 4 })]);
+      await db.doc("gamesSurvivorConfigs/demo").set({ seasonId, status: "active" });
+      await db.doc(`gamesSurvivorEntries/demo_${seasonId}_player`).set(entry);
+      await refusedRoutine(await routinePublication(3), 409, /Survivor incompleto/);
+    }
+  });
+  it("allows publication independently of an already frozen weekly Survivor edition", async () => {
+    await seed(teams4, [...pendingRows(), match("future-ab", 3, "A", "B", false, { calendarMatchweek: 4 })]);
+    await db.doc("gamesSurvivorConfigs/demo").set({ seasonId, status: "active", weeklyState: {
+      seasonId, startDate: "2026-01-05", legacyRounds: [], rounds: [],
+    } });
+    await db.doc(`gamesSurvivorEntries/demo_${seasonId}_player`).set({ seasonId, choices: {} });
+    const before = await state();
+    await savedRoutine(await routinePublication(3), ["cd"]);
+    unchangedExcept(before, await state(), ["matches/cd"]);
   });
   it("rejects late publication after a sporting week has been processed", async () => {
     await seed(teams4, pendingRows()); await db.doc(`seasons/${seasonId}/officialMatchweekClosures/mw4`).set({ matchweek: 4, status: "closed" });
@@ -582,9 +602,19 @@ describe("Calendar recovery final - full League One proposal", () => {
     for(const id of created) {
       assert.equal(after.get("matches/"+id)?.data.calendarRecovery,true);
       assert.equal(after.get("matches/"+id)?.data.published,false);
-      await savedRoutine(await routineSchedule(id),[id]);
     }
     await savedRoutine(await routinePublication(11),created);
+    for(const id of created) {
+      const row = (await state()).get("matches/"+id)?.data;
+      assert.ok(row);
+      assert.deepEqual(withoutUpdatedAt(row),withoutUpdatedAt({...after.get("matches/"+id)?.data,published:true}));
+      await savedRoutine(await routineSchedule(id),[id]);
+      const scheduled = (await state()).get("matches/"+id)?.data;
+      assert.equal(scheduled?.published,true);
+      assert.equal(scheduled?.status,"scheduled");
+      assert.equal(scheduled?.calendarMatchweek,row?.calendarMatchweek);
+      assert.equal(scheduled?.matchweek,row?.matchweek);
+    }
     assert.deepEqual((await state()).get("matchweekAwards/historic12"),before.get("matchweekAwards/historic12"));
     assert.deepEqual((await state()).get("officialCommunications/historic11"),before.get("officialCommunications/historic11"));
   }, 90000);

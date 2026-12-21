@@ -38,7 +38,7 @@ import {
 } from "@/src/services/match/FirebaseMatchLifecycleService";
 
 import { getCalendarMatchweek, hasCalendarOverride } from "@/src/services/calendar/CalendarPlacement";
-import { requiresProtectedCalendar, isRoutinePending } from "@/src/services/calendar/CalendarRoutineOperations";
+import { requiresProtectedCalendar, isRoutinePending, formatCalendarRoutineError } from "@/src/services/calendar/CalendarRoutineOperations";
 import { displayMatchPair } from "@/src/services/match/MatchDisplayOrientation";
 import type { Match } from "@/src/types/Match";
 import { auth } from "@/src/lib/firebase";
@@ -2074,7 +2074,7 @@ async function handleCreateMatch() {
       </section>
 
       {actionSuccess && (
-        <div className="mb-5 rounded-[16px] border border-green-200 bg-green-50 p-4 text-sm font-bold text-green-700">
+        <div className="mb-5 min-w-0 max-w-full [overflow-wrap:anywhere] rounded-[16px] border border-green-200 bg-green-50 p-4 text-sm font-bold text-green-700">
           {
             actionSuccess
           }
@@ -2082,10 +2082,8 @@ async function handleCreateMatch() {
       )}
 
       {actionError && (
-        <div className="mb-5 rounded-[16px] border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
-          {
-            actionError
-          }
+        <div role="alert" className="mb-5 min-w-0 max-w-full [overflow-wrap:anywhere] rounded-[16px] border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
+          {formatCalendarRoutineError(actionError, matches, id => teamById.get(id)?.aliasName?.trim() || teamById.get(id)?.name?.trim())}
         </div>
       )}
 
@@ -2094,7 +2092,7 @@ async function handleCreateMatch() {
           Caricamento partite...
         </div>
       ) : error ? (
-        <div className="rounded-[16px] border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
+        <div className="min-w-0 max-w-full [overflow-wrap:anywhere] rounded-[16px] border border-red-200 bg-red-50 p-4 text-sm font-bold text-red-700">
           {error}
         </div>
       ) : !currentSeason ? (

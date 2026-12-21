@@ -1,4 +1,5 @@
-import { belongsToGameWindow, gameRoundKey, gameWeekDate, gameWeekNumber, weeklyGameWindow } from "../WeeklyGameSession";
+import { belongsToGameWindow, gameRoundKey, gameWeekDate, gameWeekNumber } from "../WeeklyGameSession";
+import { survivorWeekWindow } from "./SurvivorWeek";
 
 export type SourceMatch = { id: string } & Record<string, unknown>;
 export type SourceReport = Record<string, unknown>;
@@ -14,6 +15,7 @@ export type SurvivorRound = {
 export type SurvivorCalendarState = {
   seasonId: string;
   startDate: string;
+  fullWeekFrom?: string; // earlier persisted sessions retain their original five-day window
   legacyRounds: SurvivorRound[] | null; // null until the legacy cutover
   rounds: SurvivorRound[];
 };
@@ -43,8 +45,8 @@ function makeRound(number: number, matches: SourceMatch[]): SurvivorRound | null
     .sort((a,b) => kickoff(a).localeCompare(kickoff(b)) || a.id.localeCompare(b.id));
   return unique.length ? { number, closesAt: kickoff(unique[0]), matches: unique, neutralIds: [] } : null;
 }
-export function weeklyRound(matches: SourceMatch[], monday: string): SurvivorRound | null {
-  const window = weeklyGameWindow(monday), number = gameWeekNumber(monday);
+export function weeklyRound(matches: SourceMatch[], monday: string, fullWeek = true): SurvivorRound | null {
+  const window = survivorWeekWindow(monday, fullWeek), number = gameWeekNumber(monday);
   if (!window || window.monday !== monday || number === null) return null;
   return makeRound(number, matches.filter(m => isEligible(m) && belongsToGameWindow(String(m.date ?? ""), window)));
 }
@@ -60,21 +62,22 @@ export function initialCalendarState(input: {
   seasonId: string; now: string; matches: SourceMatch[]; entries: HistoricalChoice[];
   legacyStart: number | null; legacyCurrent: number | null;
 }): SurvivorCalendarState {
-  const window = weeklyGameWindow(input.now.slice(0,10));
+  const window = survivorWeekWindow(input.now.slice(0,10));
   if (!window) throw new Error("INVALID_GAME_DATE");
   const round = weeklyRound(input.matches, window.monday);
   // Never create a new live round after its kickoff, or in parallel to an
   // already selected legacy round for this civil week.
   const legacyCurrent = input.legacyCurrent;
   const picked = new Set(input.entries.flatMap(e => Object.keys(e.choices ?? {}).filter(k => /^mw\d+$/.test(k)).map(k => Number(k.slice(2)))));
-  const legacyStartedThisWeek = [...picked, ...(legacyCurrent===null?[]:[legacyCurrent])].some(number=>{
+  const legacyStartedThisWeek = input.entries.length > 0 && [...picked, ...(legacyCurrent===null?[]:[legacyCurrent])].some(number=>{
     const legacy = legacyRounds(input.matches,number,number)[0];
     return !!legacy && belongsToGameWindow(legacy.closesAt.slice(0,10),window) &&
       (legacy.closesAt<=input.now || picked.has(number));
   });
   const defer = input.now.slice(0,10) >= window.endExclusive ||
     (!!round && round.closesAt <= input.now) || legacyStartedThisWeek;
-  return { seasonId: input.seasonId, startDate: defer ? nextMonday(window.monday) : window.monday,
+  const startDate = defer ? nextMonday(window.monday) : window.monday;
+  return { seasonId: input.seasonId, startDate, fullWeekFrom: startDate,
     legacyRounds: input.legacyStart === null || input.entries.length === 0 ? [] : null, rounds: [] };
 }
 function reportIsNeutral(report: SourceReport | undefined, windowStart: string | null, match: SourceMatch | undefined) {
@@ -91,8 +94,21 @@ export function updateCalendarState(input: {
   state: SurvivorCalendarState; now: string; matches: SourceMatch[]; reports: Map<string,SourceReport>;
   entries: HistoricalChoice[]; legacyStart: number | null; legacyCurrent: number | null;
 }): SurvivorCalendarState {
-  const { state, now, matches, reports } = input;
+  const { now, matches, reports } = input;
   const today = now.slice(0,10);
+  const currentMonday = survivorWeekWindow(today)?.monday;
+  if (!currentMonday) throw new Error("INVALID_GAME_DATE");
+  // Keep old history and never extend a round that has already locked.
+  // With no participants, an open round can safely adopt the full week now.
+  const currentRound = input.state.rounds.find(r => r.number === gameWeekNumber(currentMonday));
+  const oldWindow = survivorWeekWindow(currentMonday, false)!;
+  const keepCurrent = input.entries.length > 0 || today >= oldWindow.endExclusive ||
+    (!!currentRound && now >= currentRound.closesAt);
+  const transition = keepCurrent ? nextMonday(currentMonday) : currentMonday;
+  const fullWeekFrom = input.state.fullWeekFrom ??
+    (transition < input.state.startDate ? input.state.startDate : transition);
+  const state = { ...input.state, fullWeekFrom };
+  const windowFor = (monday: string) => survivorWeekWindow(monday, monday >= fullWeekFrom);
   if (today < state.startDate) return state;
   const published = matches.filter(m => m.published !== false);
   let historical = state.legacyRounds;
@@ -116,15 +132,15 @@ export function updateCalendarState(input: {
   // Backfill only civil weeks with dated fixtures, never enumerate synthetic
   // sporting numbers. Missing/holiday weeks are not rounds.
   const candidateMondays = new Set(published.flatMap(m => {
-    const w=weeklyGameWindow(String(m.date ?? ""));
+    const w=survivorWeekWindow(String(m.date ?? ""));
     return w && w.monday >= state.startDate && w.monday <= today ? [w.monday] : [];
   }));
   for (const monday of candidateMondays) {
-    const candidate = weeklyRound(published,monday);
+    const candidate = weeklyRound(published,monday,monday >= fullWeekFrom);
     if (!candidate) continue;
     const existing = rounds.get(candidate.number);
     if (!existing) rounds.set(candidate.number,candidate);
-    else if (now < existing.closesAt && today < (weeklyGameWindow(monday)?.endExclusive ?? "")) {
+    else if (now < existing.closesAt && today < (windowFor(monday)?.endExclusive ?? "")) {
       // The weekly schedule may still be published in batches before kickoff.
       // Keep every already visible fixture (and every pick); accept added fixtures
       // until the first cutoff only. Never move an established cutoff forward.
@@ -136,7 +152,7 @@ export function updateCalendarState(input: {
     }
   }
   function reconcile(round: SurvivorRound): SurvivorRound {
-    const date=gameWeekDate(round.number), window=date?weeklyGameWindow(date):null;
+    const date=gameWeekDate(round.number), window=date?windowFor(date):null;
     const neutral=new Set(round.neutralIds);
     let cutoff=round.closesAt;
     for (const m of round.matches) {

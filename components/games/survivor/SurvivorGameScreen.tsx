@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { CheckCircle2, Clock3, LockKeyhole, ShieldCheck, Skull, Trophy } from "lucide-react";
 import Image from "next/image";
 import AppShell from "@/components/ui/AppShell";
-import { gameWeekLabel } from "@/src/services/games/WeeklyGameSession";
+import { survivorWeekLabel } from "@/src/services/games/survivor/SurvivorWeek";
 import { currentRomeDateTimeKey } from "@/src/services/games/survivor/SurvivorTime";
 import TeamLogo from "@/components/common/TeamLogo";
 import { useAuth } from "@/src/hooks/useAuth";
@@ -180,7 +180,7 @@ export default function SurvivorGameScreen({ gameId, demoMode = false }: { gameI
       <div className="mt-4 flex items-justify gap-3 rounded-[18px] bg-[#F5F5F2] p-3">
         <Clock3 size={20} className="shrink-0 text-[#0B5FFF]" />
         <div>
-            <p className="text-xs font-black text-[#06142E]">{gameWeekLabel(runtime.matchweek)}</p>
+            <p className="text-xs font-black text-[#06142E]">{survivorWeekLabel(runtime.matchweek, runtime.weekEndExclusive)}</p>
             <p className="mt-1 text-[10px] font-black text-[#06142E]/45">{runtime.matches.length ? `Scelta modificabile fino al ${formatKickoff(runtime.closesAtLabel)}` : "Nessuna partita in programma"}
             </p>
             </div>

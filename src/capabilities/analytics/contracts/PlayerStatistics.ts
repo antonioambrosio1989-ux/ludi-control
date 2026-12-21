@@ -13,6 +13,7 @@ export type StatsReportReference = {
     | "published";
 
   data: {
+    status?: string;
     homePresentPlayerIds:
       string[];
 

@@ -30,6 +30,8 @@ import AdminPlayerMergePanel from "./AdminPlayerMergePanel";
 const SHOW_PLAYER_MERGE = false;
 
 import AdminPlayerForm from "./AdminPlayerForm";
+import PlayerRatingTimeline from "./PlayerRatingTimeline";
+import { usesSeason202627Rating } from "@/src/services/rating/LudiRatingPolicy";
 
 import PlayerResidualCleanupPanel from "./PlayerResidualCleanupPanel";
 
@@ -44,6 +46,7 @@ export default function AdminPlayersScreen() {
   const {
     selectedCompetitionId,
     activeCompetitions,
+    currentSeason,
   } =
     useCompetition();
 
@@ -391,6 +394,7 @@ export default function AdminPlayersScreen() {
         : undefined;
 
     return (
+      <>
       <AdminPlayerForm
         formRef={
           editFormRef
@@ -481,6 +485,11 @@ export default function AdminPlayersScreen() {
           handleSubmit
         }
       />
+      {editingPlayer && currentSeason && usesSeason202627Rating(currentSeason.id) && (
+        <PlayerRatingTimeline key={currentSeason.id + "|" + editingPlayer.id}
+          seasonId={currentSeason.id} playerId={editingPlayer.id} />
+      )}
+      </>
     );
   }
 

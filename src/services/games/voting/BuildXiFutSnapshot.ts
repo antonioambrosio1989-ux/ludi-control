@@ -1,3 +1,5 @@
+import { usesSeason202627Rating } from "@/src/services/rating/LudiRatingPolicy";
+import type { RatedPlayer } from "@/src/services/rating/RatingPlayerBuilder";
 import {
   resolveFutCard,
   type FutCardResolution,
@@ -58,6 +60,7 @@ export function buildBuildXiFutSnapshot({
   players,
   matchweekAwards,
   finalStagePlayers,
+  officialRatings,
   nowMs = Date.now(),
 }: {
   playerId: string;
@@ -74,26 +77,9 @@ export function buildBuildXiFutSnapshot({
   players: PlainDoc[];
   matchweekAwards: PlainDoc[];
   finalStagePlayers: PlainDoc[];
+  officialRatings?: ReadonlyMap<string, RatedPlayer>;
   nowMs?: number;
 }): BuildXiFutSnapshot {
-  const regularMatches =
-    matches.map(
-      (entry) => ({
-        id:
-          entry.id,
-        ...entry.data,
-      }),
-    ) as unknown as Match[];
-
-  const regularReports =
-    reports.map(
-      (entry) => ({
-        id:
-          entry.id,
-        ...entry.data,
-      }),
-    ) as unknown as CloudMatchReport[];
-
   const visibleFinalStageMatches =
     finalStageMatches
       .filter(
@@ -111,108 +97,129 @@ export function buildBuildXiFutSnapshot({
         }),
       ) as unknown as FinalStageMatch[];
 
-  const visibleFinalStageMatchIds =
-    new Set(
-      visibleFinalStageMatches.map(
-        (match) =>
-          String(
-            match.id,
-          ),
-      ),
-    );
+  const ratedPlayer = usesSeason202627Rating(seasonId)
+    ? requireOfficialBuildXiRating(officialRatings, playerId)
+    : (() => {
+      const regularMatches =
+        matches.map(
+          (entry) => ({
+            id:
+              entry.id,
+            ...entry.data,
+          }),
+        ) as unknown as Match[];
 
-  const visibleFinalStageReports =
-    finalStageReports
-      .filter(
-        (entry) =>
-          entry.data.status ===
-            "published" &&
-          (
-            !entry.data.seasonId ||
-            entry.data.seasonId ===
-              seasonId
-          ) &&
-          visibleFinalStageMatchIds.has(
-            String(
-              entry.data.matchId ??
+      const regularReports =
+        reports.map(
+          (entry) => ({
+            id:
+              entry.id,
+            ...entry.data,
+          }),
+        ) as unknown as CloudMatchReport[];
+
+      const visibleFinalStageMatchIds =
+        new Set(
+          visibleFinalStageMatches.map(
+            (match) =>
+              String(
+                match.id,
+              ),
+          ),
+        );
+
+      const visibleFinalStageReports =
+        finalStageReports
+          .filter(
+            (entry) =>
+              entry.data.status ===
+                "published" &&
+              (
+                !entry.data.seasonId ||
+                entry.data.seasonId ===
+                  seasonId
+              ) &&
+              visibleFinalStageMatchIds.has(
+                String(
+                  entry.data.matchId ??
+                    entry.id,
+                ),
+              ),
+          )
+          .map(
+            (entry) => ({
+              id:
                 entry.id,
-            ),
-          ),
-      )
-      .map(
-        (entry) => ({
-          id:
-            entry.id,
-          ...entry.data,
-        }),
-      ) as unknown as CloudFinalStageMatchReport[];
+              ...entry.data,
+            }),
+          ) as unknown as CloudFinalStageMatchReport[];
 
-  const mappedTeams =
-    teams.map(
-      (entry) => ({
-        id:
-          entry.id,
-        ...entry.data,
-      }),
-    ) as unknown as Team[];
+      const mappedTeams =
+        teams.map(
+          (entry) => ({
+            id:
+              entry.id,
+            ...entry.data,
+          }),
+        ) as unknown as Team[];
 
-  const calculated =
-    calculateFirebasePlayerStats({
-      playerId,
-      matches:
-        regularMatches,
-      reports:
-        regularReports,
-      finalStageMatches:
-        visibleFinalStageMatches,
-      finalStageReports:
-        visibleFinalStageReports,
-      teams:
-        mappedTeams,
-      role,
-    });
-
-  const ratedPlayer =
-    buildPlayerRatings({
-      seasonPlayers: [
-        {
+      const calculated =
+        calculateFirebasePlayerStats({
           playerId,
-          teamId,
+          matches:
+            regularMatches,
+          reports:
+            regularReports,
+          finalStageMatches:
+            visibleFinalStageMatches,
+          finalStageReports:
+            visibleFinalStageReports,
+          teams:
+            mappedTeams,
           role,
-          baseRating:
-            toFiniteNumber(
-              baseRating,
-            ),
-        },
-      ],
-      statistics: [
-        {
-          playerId,
-          teamId,
-          goals:
-            calculated.stats.goals,
-          assists:
-            calculated.stats.assists,
-          mvp:
-            calculated.stats.mvp,
-          appearances:
-            calculated.stats.appearances,
-          averageRating:
-            calculated.stats.averageVote ??
-            0,
-          yellowCards:
-            calculated.stats.yellowCards,
-          redCards:
-            calculated.stats.redCards,
-          cleanSheetCount:
-            calculated.stats.cleanSheets,
-          goalsConceded:
-            0,
-          ratingVariation:
-            calculated.stats.ratingVariation,
-        },
-      ],
-    })[0];
+        });
+
+      return buildPlayerRatings({
+          seasonPlayers: [
+            {
+              playerId,
+              teamId,
+              role,
+              baseRating:
+                toFiniteNumber(
+                  baseRating,
+                ),
+            },
+          ],
+          statistics: [
+            {
+              playerId,
+              teamId,
+              goals:
+                calculated.stats.goals,
+              assists:
+                calculated.stats.assists,
+              mvp:
+                calculated.stats.mvp,
+              appearances:
+                calculated.stats.appearances,
+              averageRating:
+                calculated.stats.averageVote ??
+                0,
+              yellowCards:
+                calculated.stats.yellowCards,
+              redCards:
+                calculated.stats.redCards,
+              cleanSheetCount:
+                calculated.stats.cleanSheets,
+              goalsConceded:
+                0,
+              ratingVariation:
+                calculated.stats.ratingVariation,
+            },
+          ],
+        })[0];
+    })();
 
   if (
     !ratedPlayer?.hasRating ||
@@ -266,6 +273,16 @@ export function buildBuildXiFutSnapshot({
           false,
       }),
   };
+}
+
+
+function requireOfficialBuildXiRating(
+  ratings: ReadonlyMap<string, RatedPlayer> | undefined,
+  playerId: string,
+): RatedPlayer {
+  const rating = ratings?.get(playerId);
+  if (!rating || rating.playerId !== playerId) throw new Error("BUILD_XI_OFFICIAL_RATING_UNAVAILABLE");
+  return rating;
 }
 
 function resolveMonthlyAward({

@@ -1,3 +1,4 @@
+import { usesSeason202627Rating } from "@/src/services/rating/LudiRatingPolicy";
 import type {
   MatchEngine,
   EngineExecutionResult,
@@ -64,7 +65,9 @@ export class MatchProcessingOrchestrator {
         );
     }
 
-    if (this.engines.rating) {
+    // Diagnostic-only legacy rating is not persisted or consumed by the UI.
+    // Modern rating is calculated by the official season read path instead.
+    if (this.engines.rating && !usesSeason202627Rating(context.season.id)) {
       rating =
         await this.executeEngine(
           this.engines.rating,

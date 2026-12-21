@@ -1,4 +1,6 @@
 import "server-only";
+import { usesSeason202627Rating } from "@/src/services/rating/LudiRatingPolicy";
+import { getFreshOfficialSeasonRatings } from "@/src/server/public/PublicSeasonSummaryServer";
 import { assertGameWriteUnlocked, assertVotingReferencesCurrent, withVotingWrite } from "@/src/server/games/PlayerMergeGameWriteGuard";
 
 
@@ -1166,6 +1168,8 @@ export async function buildEligibleCandidates(
       ),
     ]);
 
+  const officialRatings = await loadBuildXiOfficialRatings(poll.seasonId);
+
   const roster =
     seasonPlayers.filter(
       (entry) =>
@@ -1416,6 +1420,7 @@ export async function buildEligibleCandidates(
 
         const futSnapshot =
           buildBuildXiFutSnapshot({
+            officialRatings,
             playerId,
             teamId,
             role:
@@ -2003,6 +2008,8 @@ async function prepareBuildXiPublicationCandidates(
       ? competition.logoUrl.trim()
       : undefined;
 
+  const officialRatings = await loadBuildXiOfficialRatings(poll.seasonId);
+
   const futSnapshots =
     new Map<
       string,
@@ -2038,6 +2045,7 @@ async function prepareBuildXiPublicationCandidates(
 
     const futSnapshot =
       buildBuildXiFutSnapshot({
+        officialRatings,
         playerId:
           candidate.playerId,
         teamId:
@@ -3862,6 +3870,14 @@ function parseRomeKickoffMs(date: string, time: string): number | null {
   let utc = wall - offset(wall);
   utc = wall - offset(utc);
   return utc;
+}
+
+// Snapshot only when generating candidates or preparing a new publication.
+// The historical publication workflow never refreshes an already published poll.
+async function loadBuildXiOfficialRatings(seasonId: string) {
+  if (!usesSeason202627Rating(seasonId)) return undefined;
+  const ratings = await getFreshOfficialSeasonRatings(seasonId);
+  return new Map(ratings.map(row => [row.playerId, row]));
 }
 
 async function loadCollection(name: string): Promise<PlainDoc[]> {

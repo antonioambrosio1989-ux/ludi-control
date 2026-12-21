@@ -29,6 +29,7 @@ export type Match = {
   awayTeamId: string | number;
 
   date: string;
+  originalScheduledDate?: string;
   time: string;
   venue: string;
 

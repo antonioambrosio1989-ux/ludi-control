@@ -1,3 +1,4 @@
+import { usesSeason202627Rating } from "@/src/services/rating/LudiRatingPolicy";
 import {
   buildPlayerRatings,
   buildTeamStrength,
@@ -34,6 +35,11 @@ export class RatingEngineAdapter
   execute(
     context: MatchProcessingContext,
   ): RatingProcessingResult {
+    // This adapter receives only regular-season match analytics, not the
+    // complete published season (POTW, final stage, withdrawal boundary).
+    if (usesSeason202627Rating(context.season.id)) {
+      throw new Error("OFFICIAL_RATING_REQUIRES_COMPLETE_SEASON");
+    }
     const analytics =
       this.getAnalyticsResult();
 

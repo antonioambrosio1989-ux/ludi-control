@@ -1,3 +1,6 @@
+import { isTemporaryMatchPlayerId } from "@/src/services/match/TemporaryMatchPlayer";
+import { usesSeason202627Rating } from "./LudiRatingPolicy";
+import { includeSeasonPotwBonus, type SeasonRatingContext } from "./LudiSeasonRatingContext";
 import {
   RatingEngine,
   type PlayerRatingResult,
@@ -50,6 +53,7 @@ export type RatedPlayer = {
 };
 
 type BuildPlayerRatingsParams = {
+  ratingContext?: SeasonRatingContext;
   seasonPlayers: RatingSeasonPlayer[];
 
   statistics:
@@ -88,6 +92,7 @@ function getBaseRating(
 }
 
 export function buildPlayerRatings({
+  ratingContext,
   seasonPlayers,
   statistics,
 }: BuildPlayerRatingsParams): RatedPlayer[] {
@@ -104,7 +109,7 @@ export function buildPlayerRatings({
       ),
     );
 
-  return seasonPlayers.map(
+  return seasonPlayers.filter(player => !ratingContext || !usesSeason202627Rating(ratingContext.seasonId) || !isTemporaryMatchPlayerId(player.playerId)).map(
     (seasonPlayer) => {
       const playerId =
         normalizePlayerId(
@@ -115,6 +120,10 @@ export function buildPlayerRatings({
         statisticsByPlayerId.get(
           playerId,
         );
+
+      const ratingVariation = includeSeasonPotwBonus(
+        ratingContext, playerId, playerStatistics?.ratingVariation ?? 0,
+      );
 
       const baseRating =
         getBaseRating(
@@ -160,10 +169,7 @@ export function buildPlayerRatings({
           trend:
             "stable",
 
-          performanceScore:
-            playerStatistics
-              ?.ratingVariation ??
-            0,
+          performanceScore: ratingVariation,
 
           hasRating: false,
         };
@@ -223,10 +229,7 @@ export function buildPlayerRatings({
                     ?.redCards ??
                   0,
 
-                ratingVariation:
-                  playerStatistics
-                    ?.ratingVariation ??
-                  0,
+                ratingVariation,
               },
             });
 

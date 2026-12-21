@@ -1,3 +1,4 @@
+import { assertRatingSeason, calculateContextMatchRatingDelta, type SeasonRatingContext } from "@/src/services/rating/LudiSeasonRatingContext";
 import { isTemporaryMatchPlayerId } from "@/src/services/match/TemporaryMatchPlayer";
 import type {
   PlayerSeasonStatistics,
@@ -34,6 +35,7 @@ type PlayerStatisticsAggregate = {
 
 export type PlayerStatisticsCalculatorInput = {
   seasonId: string;
+  ratingContext?: SeasonRatingContext;
   matches: StatsMatchReference[];
   reports: StatsReportReference[];
 };
@@ -172,44 +174,6 @@ function convertAggregateToStatistics(
   };
 }
 
-function calculateMatchRatingVariation({
-  vote,
-  isMvp,
-}: {
-  vote?: number;
-  isMvp: boolean;
-}): number {
-  let variation =
-    isMvp ? 1 : 0;
-
-  if (
-    vote === undefined ||
-    !Number.isFinite(vote)
-  ) {
-    return variation;
-  }
-
-  if (vote >= 9) {
-    variation += 1;
-  } else if (vote >= 8) {
-    variation += 0.75;
-  } else if (vote >= 7) {
-    variation += 0.5;
-  } else if (vote === 6.5) {
-    variation += 0.25;
-  } else if (vote === 5.5) {
-    variation -= 0.25;
-  } else if (vote === 5) {
-    variation -= 0.5;
-  } else if (vote === 4.5) {
-    variation -= 0.75;
-  } else if (vote <= 4) {
-    variation -= 1;
-  }
-
-  return variation;
-}
-
 export const PlayerStatisticsCalculator = {
   calculate(
     input: PlayerStatisticsCalculatorInput,
@@ -218,7 +182,9 @@ export const PlayerStatisticsCalculator = {
       reports,
       matches,
       seasonId,
+      ratingContext,
     } = input;
+    assertRatingSeason(ratingContext, seasonId);
 
     const matchingReports =
       getPublishedReportsForSeason({
@@ -305,8 +271,11 @@ export const PlayerStatisticsCalculator = {
               normalizedPlayerId;
 
             const matchRatingVariation =
-              calculateMatchRatingVariation(
+              calculateContextMatchRatingDelta(
                 {
+                  context: ratingContext,
+                  seasonId,
+                  walkover: report.data.status === "walkover",
                   vote:
                     hasVote
                       ? performance.vote

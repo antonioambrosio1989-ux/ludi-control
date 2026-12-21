@@ -1,5 +1,5 @@
 import { isArchivedMatchPlayerId } from "@/src/services/match/TemporaryMatchPlayer";
-import { buildPlayerRatings } from "@/src/services/rating/RatingPlayerBuilder";
+import { buildPlayerRatings, type RatedPlayer } from "@/src/services/rating/RatingPlayerBuilder";
 import { calculateFirebasePlayerStats } from "@/src/services/stats/FirebasePlayerStatsCalculator";
 import type { PlayerSeasonStatistics } from "@/src/capabilities/analytics";
 import type { SeasonPlayer } from "@/src/types/SeasonPlayer";
@@ -14,6 +14,7 @@ function compute<T>(factory: () => T, dependencies: unknown[] = []): T {
 }
 export function buildMvpEntries({
   seasonId,
+  officialRatings,
   seasonPlayers,
   players,
   matches,
@@ -21,6 +22,7 @@ export function buildMvpEntries({
   teams,
 }: {
   seasonId: string;
+  officialRatings?: RatedPlayer[];
   seasonPlayers: SeasonPlayer[];
   players: PlayerProfile[];
   matches: Match[];
@@ -29,7 +31,7 @@ export function buildMvpEntries({
 }): MvpCarouselEntry[] {
   const currentSeason = { id: seasonId };
   const playerStatistics = compute<PlayerSeasonStatistics[]>(() => {
-    if (!currentSeason?.id) {
+    if (officialRatings || !currentSeason?.id) {
       return [];
     }
 
@@ -84,7 +86,7 @@ export function buildMvpEntries({
    * nell'anagrafica globale del giocatore
    * alla sua presenza stagionale.
    */
-  const ratedPlayers = compute(() => {
+  const ratedPlayers = officialRatings ?? compute(() => {
     const playerProfilesById = new Map(
       players.map((player) => [String(player.id), player]),
     );

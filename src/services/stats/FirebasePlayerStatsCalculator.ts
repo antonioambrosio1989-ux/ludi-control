@@ -1,3 +1,4 @@
+import { calculateContextMatchRatingDelta, type SeasonRatingContext } from "@/src/services/rating/LudiSeasonRatingContext";
 import { isTemporaryMatchPlayerId } from "@/src/services/match/TemporaryMatchPlayer";
 
 import type {
@@ -80,8 +81,15 @@ export type FirebasePlayerMatchHistoryItem = {
   isMvp: boolean;
 };
 
+type RatingRosterEntry = {
+  playerId: string; teamId: string; initialTeamId?: string;
+  transferHistory?: { effectiveDate: string; fromTeamId: string; toTeamId: string }[];
+};
+
 type CalculateInput = {
+  seasonPlayers?: readonly RatingRosterEntry[];
   playerId: string;
+  ratingContext?: SeasonRatingContext;
 
   matches:
     Match[];
@@ -120,58 +128,6 @@ function roundAverage(
   );
 }
 
-function calculateRatingVariation({
-  vote,
-  isMvp,
-}: {
-  vote?: number;
-  isMvp: boolean;
-}): number {
-  const variation =
-    isMvp ? 1 : 0;
-
-  if (
-    vote === undefined ||
-    !Number.isFinite(vote)
-  ) {
-    return variation;
-  }
-
-  if (vote >= 9) {
-    return variation + 1;
-  }
-
-  if (vote >= 8) {
-    return variation + 0.75;
-  }
-
-  if (vote >= 7) {
-    return variation + 0.5;
-  }
-
-  if (vote === 6.5) {
-    return variation + 0.25;
-  }
-
-  if (vote === 5.5) {
-    return variation - 0.25;
-  }
-
-  if (vote === 5) {
-    return variation - 0.5;
-  }
-
-  if (vote === 4.5) {
-    return variation - 0.75;
-  }
-
-  if (vote <= 4) {
-    return variation - 1;
-  }
-
-  return variation;
-}
-
 function getMatchTimestamp(
   match:
     | Match
@@ -191,6 +147,8 @@ function getMatchTimestamp(
 
 export function calculateFirebasePlayerStats({
   playerId,
+  ratingContext,
+  seasonPlayers,
   matches,
   reports,
   finalStageMatches = [],
@@ -245,6 +203,36 @@ export function calculateFirebasePlayerStats({
         ],
       ),
     );
+
+  const registeredPlayer = seasonPlayers?.find(
+    (entry) => String(entry.playerId) === normalizedPlayerId,
+  );
+
+  // In un calcolo individuale lo storico è immutabile: lo ordiniamo una sola volta.
+  const sortedTransfers = [...(registeredPlayer?.transferHistory ?? [])]
+    .sort((a, b) => a.effectiveDate.localeCompare(b.effectiveDate));
+  const teamByDate = new Map<string, string>();
+
+  /** L'assenza di dati rosa mantiene la compatibilita con i chiamanti esistenti. */
+  function officialTeamOnDate(date: string): string | null {
+    if (!seasonPlayers) return null;
+    if (!registeredPlayer) return "";
+    const cached = teamByDate.get(date);
+    if (cached !== undefined) return cached;
+    const transfers = sortedTransfers;
+    let teamId = String(
+      registeredPlayer.initialTeamId ?? transfers[0]?.fromTeamId ?? registeredPlayer.teamId,
+    );
+    for (const transfer of transfers) {
+      if (transfer.effectiveDate > date) break;
+      if (String(transfer.fromTeamId) !== teamId) {
+        throw new Error(`Storico trasferimenti incoerente per ${normalizedPlayerId}`);
+      }
+      teamId = String(transfer.toTeamId);
+    }
+    teamByDate.set(date, teamId);
+    return teamId;
+  }
 
   let appearances = 0;
 
@@ -354,6 +342,21 @@ export function calculateFirebasePlayerStats({
       awayPresent;
 
     if (!isPresent) {
+      continue;
+    }
+
+    // La partecipazione per un'altra squadra resta nel tabellino,
+    // ma non contribuisce a presenze, voti, gol, assist o rating.
+    const officialTeamId = officialTeamOnDate(
+  "originalScheduledDate" in match &&
+    typeof match.originalScheduledDate === "string"
+    ? match.originalScheduledDate
+    : match.date
+);
+    const appearanceTeamId = homePresent
+      ? String(match.homeTeamId)
+      : String(match.awayTeamId);
+    if (officialTeamId !== null && officialTeamId !== appearanceTeamId) {
       continue;
     }
 
@@ -574,7 +577,9 @@ export function calculateFirebasePlayerStats({
     }
 
     ratingVariation +=
-      calculateRatingVariation({
+      calculateContextMatchRatingDelta({
+        context: ratingContext,
+        seasonId: String(match.seasonId),
         vote:
           performance?.status ===
           "rated"

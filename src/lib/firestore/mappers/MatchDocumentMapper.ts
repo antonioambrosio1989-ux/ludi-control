@@ -57,6 +57,9 @@ export function mapMatch(
         ? data.date
         : "",
 
+    originalScheduledDate:
+      typeof data.originalScheduledDate === "string" ? data.originalScheduledDate : undefined,
+
     time:
       typeof data.time === "string"
         ? data.time

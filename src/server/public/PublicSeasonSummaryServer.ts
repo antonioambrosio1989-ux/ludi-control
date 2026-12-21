@@ -1,4 +1,9 @@
 import "server-only";
+import { usesSeason202627Rating, type PotwRatingPublication } from "@/src/services/rating/LudiRatingPolicy";
+import { buildOfficialSeasonRatings } from "@/src/services/rating/OfficialSeasonRatings";
+import type { SeasonPlayer } from "@/src/types/SeasonPlayer";
+import { mapPlayer } from "@/src/lib/firestore/mappers/PlayerDocumentMapper";
+
 import { unstable_cache } from "next/cache";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import { mapMatch } from "@/src/lib/firestore/mappers/MatchDocumentMapper";
@@ -15,85 +20,87 @@ import type { CompetitionMatch } from "@/src/types/CompetitionMatch";
 import type { MatchWizardData } from "@/src/types/MatchWizardData";
 
 // This cache contains only published sporting data. Private collections and users never enter it.
-export const getPublicSeasonData = unstable_cache(
-  async (seasonId: string) => {
-    const season = await adminDb.collection("seasons").doc(seasonId).get();
-    if (!season.exists) throw new Error("SEASON_NOT_FOUND");
-    const [regular, reports, finals, finalReports, entries, teamDocs] =
-      await Promise.all([
-        adminDb
-          .collection("matches")
-          .where("seasonId", "==", seasonId)
-          .where("published", "==", true)
-          .get(),
-        adminDb
-          .collection("matchReports")
-          .where("seasonId", "==", seasonId)
-          .where("status", "==", "published")
-          .get(),
-        adminDb
-          .collection("finalStageMatches")
-          .where("seasonId", "==", seasonId)
-          .where("published", "==", true)
-          .get(),
-        adminDb
-          .collection("finalStageMatchReports")
-          .where("seasonId", "==", seasonId)
-          .where("status", "==", "published")
-          .get(),
-        season.ref.collection("teamEntries").get(),
-        adminDb.collection("teams").get(),
-      ]);
-    const rawMatches = regular.docs.map((d) => mapMatch(d.id, d.data()));
-    const rawPublishedReports = reports.docs.map(
-      (d) => d.data() as CloudMatchReport,
-    );
-    const { matches, reports: publishedReports } = await getWithdrawalPublishedInputs({
-      seasonId,
-      matches: rawMatches,
-      reports: rawPublishedReports,
-    });
-    const finalStageMatches = finals.docs.map(
-      (d) => ({ ...d.data(), id: d.id }) as FinalStageMatch,
-    );
-    const finalStageReports = finalReports.docs.map(
-      (d) => d.data() as CloudFinalStageMatchReport,
-    );
-    const competitionId = String(season.data()?.competitionId ?? "");
-    const teamIds = entries.docs.map((d) => String(d.data().teamId ?? d.id));
-    const teams = teamDocs.docs.map((d) => ({
-      id: d.id,
-      name: String(d.data().name ?? "Squadra"),
-      aliasName: d.data().aliasName ?? null,
-      logoUrl: d.data().logoUrl ?? null,
-      shortName: d.data().shortName ?? null,
-    })) as Team[];
-    const standings = calculateStandings(matches, publishedReports, {
-      competitionId,
-      teamIds,
-    });
-    const movement = Object.fromEntries(
-      buildStandingsMovementMap({
-        standings,
-        matches,
-        reports: publishedReports,
-        competitionId,
-      }),
-    );
-    return {
-      matches,
-      publishedReports,
-      originalPublishedReports: rawPublishedReports,
-      excludedSportingMatchIds: rawMatches.filter(m => !matches.some(current => current.id === m.id)).map(m => m.id),
-      finalStageMatches,
-      finalStageReports,
-      teams,
+async function loadPublicSeasonData(seasonId: string) {
+  const season = await adminDb.collection("seasons").doc(seasonId).get();
+  if (!season.exists) throw new Error("SEASON_NOT_FOUND");
+  const [regular, reports, finals, finalReports, entries, teamDocs] =
+    await Promise.all([
+      adminDb
+        .collection("matches")
+        .where("seasonId", "==", seasonId)
+        .where("published", "==", true)
+        .get(),
+      adminDb
+        .collection("matchReports")
+        .where("seasonId", "==", seasonId)
+        .where("status", "==", "published")
+        .get(),
+      adminDb
+        .collection("finalStageMatches")
+        .where("seasonId", "==", seasonId)
+        .where("published", "==", true)
+        .get(),
+      adminDb
+        .collection("finalStageMatchReports")
+        .where("seasonId", "==", seasonId)
+        .where("status", "==", "published")
+        .get(),
+      season.ref.collection("teamEntries").get(),
+      adminDb.collection("teams").get(),
+    ]);
+  const rawMatches = regular.docs.map((d) => mapMatch(d.id, d.data()));
+  const rawPublishedReports = reports.docs.map(
+    (d) => d.data() as CloudMatchReport,
+  );
+  const { matches, reports: publishedReports } = await getWithdrawalPublishedInputs({
+    seasonId,
+    matches: rawMatches,
+    reports: rawPublishedReports,
+  });
+  const finalStageMatches = finals.docs.map(
+    (d) => ({ ...d.data(), id: d.id }) as FinalStageMatch,
+  );
+  const finalStageReports = finalReports.docs.map(
+    (d) => d.data() as CloudFinalStageMatchReport,
+  );
+  const competitionId = String(season.data()?.competitionId ?? "");
+  const teamIds = entries.docs.map((d) => String(d.data().teamId ?? d.id));
+  const teams = teamDocs.docs.map((d) => ({
+    id: d.id,
+    name: String(d.data().name ?? "Squadra"),
+    aliasName: d.data().aliasName ?? null,
+    logoUrl: d.data().logoUrl ?? null,
+    shortName: d.data().shortName ?? null,
+  })) as Team[];
+  const standings = calculateStandings(matches, publishedReports, {
+    competitionId,
+    teamIds,
+  });
+  const movement = Object.fromEntries(
+    buildStandingsMovementMap({
       standings,
-      movement,
+      matches,
+      reports: publishedReports,
       competitionId,
-      computedAt: new Date().toISOString(),
-    };
-  },
+    }),
+  );
+  return {
+    matches,
+    publishedReports,
+    originalPublishedReports: rawPublishedReports,
+    excludedSportingMatchIds: rawMatches.filter(m => !matches.some(current => current.id === m.id)).map(m => m.id),
+    finalStageMatches,
+    finalStageReports,
+    teams,
+    standings,
+    movement,
+    competitionId,
+    computedAt: new Date().toISOString(),
+  };
+}
+
+export const getPublicSeasonData = unstable_cache(
+  loadPublicSeasonData,
   ["public-season-v1"],
   { revalidate: 15 },
 );
@@ -218,8 +225,12 @@ export async function getPublicPlayerSummary(
     data.originalPublishedReports,
     new Set(data.excludedSportingMatchIds),
   );
+  const ratingVariation = usesSeason202627Rating(seasonId)
+    ? (await cachedOfficialRatings(seasonId)).find(row => row.playerId === String(playerId))?.performanceScore ?? 0
+    : sporting.ratingVariation;
   return {
     ...sporting,
+    ratingVariation,
     yellowCards: sporting.yellowCards + preserved.yellowCards,
     redCards: sporting.redCards + preserved.redCards,
     directRedCards: sporting.directRedCards + preserved.directRedCards,
@@ -227,13 +238,65 @@ export async function getPublicPlayerSummary(
   };
 }
 
+
+async function loadOfficialRatings(
+  seasonId: string,
+  data: Awaited<ReturnType<typeof getPublicSeasonData>>,
+  roster: SeasonPlayer[],
+  profiles: ReturnType<typeof mapPlayer>[],
+) {
+  const awards = await adminDb.collection("matchweekAwards").where("seasonId", "==", seasonId)
+    .where("status", "==", "published").get();
+  return buildOfficialSeasonRatings({
+    seasonId, seasonPlayers: roster, players: profiles, matches: data.matches,
+    reports: data.publishedReports, finalStageMatches: data.finalStageMatches,
+    finalStageReports: data.finalStageReports, teams: data.teams,
+    publications: awards.docs.map(d => ({ ...d.data(), id: d.id }) as PotwRatingPublication),
+  });
+}
+
+
+// Build XI freezes the result on publication. Never freeze a cached rating.
+async function loadFreshOfficialSeasonRatings(seasonId: string) {
+  if (!usesSeason202627Rating(seasonId)) throw new Error("RATING_SEASON_UNSUPPORTED");
+  const [data, roster, players] = await Promise.all([
+    loadPublicSeasonData(seasonId),
+    adminDb.collection("seasonPlayers").where("seasonId", "==", seasonId).get(),
+    adminDb.collection("players").get(),
+  ]);
+  return loadOfficialRatings(seasonId, data,
+    roster.docs.map(d => ({ ...d.data(), id: d.id }) as SeasonPlayer),
+    players.docs.map(d => mapPlayer(d)));
+}
+
+export function getFreshOfficialSeasonRatings(seasonId: string) {
+  return loadFreshOfficialSeasonRatings(seasonId);
+}
+
+const cachedOfficialRatings = unstable_cache(
+  async (seasonId: string) => {
+    if (!usesSeason202627Rating(seasonId)) throw new Error("RATING_SEASON_UNSUPPORTED");
+    const [data, roster, players] = await Promise.all([
+      getPublicSeasonData(seasonId),
+      adminDb.collection("seasonPlayers").where("seasonId", "==", seasonId).get(),
+      adminDb.collection("players").get(),
+    ]);
+    return loadOfficialRatings(seasonId, data,
+      roster.docs.map(d => ({ ...d.data(), id: d.id }) as SeasonPlayer),
+      players.docs.map(d => mapPlayer(d)));
+  },
+  ["official-season-rating-202627-v1"],
+  { revalidate: 15 },
+);
+
+export function getOfficialSeasonRatings(seasonId: string) {
+  return cachedOfficialRatings(seasonId);
+}
+
 export const getPublicMvpSummary = unstable_cache(
   async (seasonId: string) => {
     const { buildMvpEntries } = await import(
       "@/src/application/public-summary/buildMvpEntries"
-    );
-    const { mapPlayer } = await import(
-      "@/src/lib/firestore/mappers/PlayerDocumentMapper"
     );
     const data = await getPublicSeasonData(seasonId);
     const [roster, players] = await Promise.all([
@@ -243,21 +306,20 @@ export const getPublicMvpSummary = unstable_cache(
         .get(),
       adminDb.collection("players").get(),
     ]);
+    const seasonPlayers = roster.docs.map(d => ({ ...d.data(), id: d.id }) as SeasonPlayer);
+    const profiles = players.docs.map(d => mapPlayer(d));
+    const officialRatings = usesSeason202627Rating(seasonId)
+      ? await loadOfficialRatings(seasonId, data, seasonPlayers, profiles) : undefined;
     return buildMvpEntries({
       seasonId,
-      seasonPlayers: roster.docs.map(
-        (d) =>
-          ({
-            ...d.data(),
-            id: d.id,
-          }) as import("@/src/types/SeasonPlayer").SeasonPlayer,
-      ),
-      players: players.docs.map((d) => mapPlayer(d)),
+      seasonPlayers,
+      players: profiles,
+      officialRatings,
       matches: data.matches,
       reports: data.publishedReports,
       teams: data.teams,
     });
   },
-  ["public-mvp-v1"],
+  ["public-mvp-rating-v2"],
   { revalidate: 30 },
 );

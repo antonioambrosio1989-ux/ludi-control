@@ -1,3 +1,5 @@
+import type { LudiWeekDateRange } from "@/src/services/calendar/LudiWeekDateRange";
+
 export type MatchweekAwardsStatus =
   | "draft"
   | "published";
@@ -30,6 +32,7 @@ export type GoalOfTheWeekSelection = { matchId: string; playerId: string };
 
 export type MatchweekAwardsPublication = {
   calendarAwardMatchIds?: string[];
+  calendarAwardDateRange?: LudiWeekDateRange;
   goalOfTheWeek?: GoalOfTheWeekSelection;
   id: string;
 
@@ -73,6 +76,7 @@ export type MatchweekAwardsPublication = {
 
 export type SaveMatchweekAwardsInput = {
   reviewedAwardMatchIds?: string[];
+  reviewedAwardDateRange?: LudiWeekDateRange;
   seasonId: string;
   matchweek: number;
 

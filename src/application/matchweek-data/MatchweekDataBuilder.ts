@@ -121,7 +121,9 @@ export class MatchweekDataBuilder {
     players,
     teams,
     seasonPlayers,
+    countPerMatch = false,
   }: {
+    countPerMatch?: boolean;
     matchweek:
       number;
 
@@ -479,6 +481,20 @@ teamId:
         continue;
       }
 
+      const presentInMatch = new Set<string>();
+      function countPresence(player: MatchweekAwardPlayer, explicit = false) {
+        if (countPerMatch) {
+          if (!presentInMatch.has(player.playerId)) {
+            player.appearances += 1;
+            presentInMatch.add(player.playerId);
+          }
+        } else if (explicit) {
+          player.appearances += 1;
+        } else {
+          player.appearances = Math.max(player.appearances, 1);
+        }
+      }
+
       const homeTeamId =
         String(
           match.homeTeamId,
@@ -507,13 +523,12 @@ teamId:
             ),
           )
       ) {
-        getPlayer({
+        countPresence(getPlayer({
           playerId,
 
           teamId:
             homeTeamId,
-        }).appearances +=
-          1;
+        }), true);
       }
 
       /*
@@ -534,13 +549,12 @@ teamId:
             ),
           )
       ) {
-        getPlayer({
+        countPresence(getPlayer({
           playerId,
 
           teamId:
             awayTeamId,
-        }).appearances +=
-          1;
+        }), true);
       }
 
       /*
@@ -606,11 +620,7 @@ teamId:
            * Compatibilità con vecchi report
            * privi degli array presenze.
            */
-          scorer.appearances =
-            Math.max(
-              scorer.appearances,
-              1,
-            );
+          countPresence(scorer);
         }
 
         /*
@@ -639,11 +649,7 @@ teamId:
           assistant.assists +=
             1;
 
-          assistant.appearances =
-            Math.max(
-              assistant.appearances,
-              1,
-            );
+          countPresence(assistant);
         }
       }
 
@@ -685,11 +691,7 @@ teamId:
         mvpPlayer.mvp +=
           1;
 
-        mvpPlayer.appearances =
-          Math.max(
-            mvpPlayer.appearances,
-            1,
-          );
+        countPresence(mvpPlayer);
       }
 
       /*
@@ -724,11 +726,7 @@ teamId:
          * la presenza, anche per vecchi report
          * senza presentPlayerIds.
          */
-        player.appearances =
-          Math.max(
-            player.appearances,
-            1,
-          );
+        countPresence(player);
 
         if (
           performance.status ===

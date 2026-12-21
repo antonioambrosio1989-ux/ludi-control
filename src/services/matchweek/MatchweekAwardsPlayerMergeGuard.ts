@@ -23,7 +23,7 @@ function normalizeLineup(value: unknown): Record<string, unknown> {
     outfieldPlayerIds: value.outfieldPlayerIds ?? [...value.defenderPlayerIds, ...value.forwardPlayerIds],
   };
 }
-const allowedInput = ["reviewedAwardMatchIds", "seasonId", "matchweek", "suggestedMvpPlayerId", "confirmedMvpPlayerId", "confirmedMvpPlayer", "suggestedLineup", "confirmedLineup", "confirmedTeamOfWeekPlayers", "topFiveConfirmed", "playerOfTheWeekConfirmed", "topFiveImageUrl", "topFiveImageKey", "playerOfTheWeekImageUrl", "playerOfTheWeekImageKey", "ludiWeekPublished", "ludiWeekInstagramPostIds", "status"];
+const allowedInput = ["reviewedAwardDateRange", "reviewedAwardMatchIds", "seasonId", "matchweek", "suggestedMvpPlayerId", "confirmedMvpPlayerId", "confirmedMvpPlayer", "suggestedLineup", "confirmedLineup", "confirmedTeamOfWeekPlayers", "topFiveConfirmed", "playerOfTheWeekConfirmed", "topFiveImageUrl", "topFiveImageKey", "playerOfTheWeekImageUrl", "playerOfTheWeekImageKey", "ludiWeekPublished", "ludiWeekInstagramPostIds", "status"];
 const stringFields = ["suggestedMvpPlayerId", "confirmedMvpPlayerId", "topFiveImageUrl", "topFiveImageKey", "playerOfTheWeekImageUrl", "playerOfTheWeekImageKey"];
 export function normalizeMatchweekAwards(input: unknown): Record<string, unknown> {
   if (!record(input) || !keys(input, allowedInput) || typeof input.seasonId !== "string" ||

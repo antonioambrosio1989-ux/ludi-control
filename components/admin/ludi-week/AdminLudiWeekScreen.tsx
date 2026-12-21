@@ -10,6 +10,7 @@ import {
 
 import AppShell from "@/components/ui/AppShell";
 import { awardMatchesForWeek, awardMatchIds, awardsAssigned } from "@/src/services/calendar/CalendarAwardMembership";
+import { parseLudiWeekDateRange, readLudiWeekDateScope, resolveLudiWeekDateMatches, type LudiWeekDateRange } from "@/src/services/calendar/LudiWeekDateRange";
 import { getCalendarMatchweek } from "@/src/services/calendar/CalendarPlacement";
 import type { MatchweekAwardsPublication } from "@/src/types/MatchweekAwardsPublication";
 import GoalOfTheWeekEditor from "./GoalOfTheWeekEditor";
@@ -233,17 +234,25 @@ export default function MatchweekAdmin() {
       publishedAwardRows,
     ]);
 
+  // An extraordinary publication can also target an incomplete sporting week.
+  // Keep the existing latest-completed default; all other choices are explicit.
+  const availableMatchweeks = useMemo(() => [...new Set([
+    ...completedMatchweeks,
+    ...matches.filter(match => !match.matchType || match.matchType === "regularSeason")
+      .map(match => getCalendarMatchweek(match)).filter(week => Number.isSafeInteger(week) && week > 0),
+  ])].sort((a,b) => a-b), [matches, completedMatchweeks]);
+
   const effectiveMatchweek =
     selectedMatchweek !==
       null &&
-    completedMatchweeks.includes(
+    availableMatchweeks.includes(
       selectedMatchweek,
     )
       ? selectedMatchweek
       : completedMatchweeks.at(
             -1,
           ) ??
-        null;
+        availableMatchweeks[0] ?? null;
 
   const [instagramRefreshKey, setInstagramRefreshKey] = useState(0);
   const [loadedSelectionKey, setLoadedSelectionKey] = useState("");
@@ -251,11 +260,53 @@ export default function MatchweekAdmin() {
   const selectionKey = `${currentSeasonId ?? ""}:${effectiveMatchweek ?? ""}`;
   const selectionKeyRef = useRef(selectionKey);
   useEffect(() => { selectionKeyRef.current = selectionKey; }, [selectionKey]);
-  const awardPublication = publishedAwardRows.find(row => row.matchweek === effectiveMatchweek) ??
-    (loadedAwardPublication?.key === selectionKey ? loadedAwardPublication.publication : undefined);
-  const awardMatches = useMemo(() => effectiveMatchweek === null ? [] :
-    awardMatchesForWeek(matches, effectiveMatchweek, awardPublication), [matches, effectiveMatchweek, awardPublication]);
+  const awardPublication = loadedAwardPublication?.key === selectionKey
+    ? loadedAwardPublication.publication
+    : publishedAwardRows.find(row => row.matchweek === effectiveMatchweek);
+  const [periodDraft, setPeriodDraft] = useState<{ key: string; enabled: boolean; from: string; to: string }>();
+  const [gotwBusy, setGotwBusy] = useState(false);
+  const frozenDateScope = useMemo(() => readLudiWeekDateScope(awardPublication), [awardPublication]);
+  const scopeLocked = !!frozenDateScope || awardsAssigned(awardPublication) || awardPublication?.calendarAwardMatchIds !== undefined;
+  const scopeBusy = isSavingTopFive || isSavingPlayerOfTheWeek || isPublishing || gotwBusy;
+  const currentDraft = periodDraft?.key === selectionKey ? periodDraft : undefined;
+  const dateMode = !!frozenDateScope || (!scopeLocked && currentDraft?.enabled === true);
+  const from = frozenDateScope?.range.from ?? currentDraft?.from ?? "";
+  const to = frozenDateScope?.range.to ?? currentDraft?.to ?? "";
+  const dateRange = useMemo((): LudiWeekDateRange | undefined => {
+    if (!dateMode) return undefined;
+    try { return parseLudiWeekDateRange({ from, to }); } catch { return undefined; }
+  }, [dateMode, from, to]);
+  const datePlan = useMemo(() => dateRange && currentSeasonId && effectiveMatchweek !== null
+    ? resolveLudiWeekDateMatches(matches, reports, currentSeasonId, effectiveMatchweek, dateRange, frozenDateScope?.matchIds)
+    : undefined, [matches, reports, currentSeasonId, effectiveMatchweek, dateRange, frozenDateScope]);
+  const scopeReady = dateMode ? datePlan?.ready === true : effectiveMatchweek !== null && completedMatchweeks.includes(effectiveMatchweek);
+  const awardMatches = useMemo(() => effectiveMatchweek === null ? [] : dateMode
+    ? datePlan?.matches ?? []
+    : awardMatchesForWeek(matches, effectiveMatchweek, awardPublication), [matches, effectiveMatchweek, awardPublication, dateMode, datePlan]);
   const reviewedAwardMatchIds = awardMatchIds(awardMatches);
+
+  function changePeriod(enabled: boolean, start: string, end: string) {
+    if (scopeLocked || scopeBusy || loadedSelectionKey !== selectionKey) return;
+    setPeriodDraft({ key: selectionKey, enabled, from: start, to: end });
+    setConfirmedGoalkeeperPlayerId("");
+    setConfirmedOutfieldPlayerIds([]);
+    setConfirmedMvpPlayerId("");
+    setPublicationMessage(null);
+  }
+
+  async function reloadAwardPublication() {
+    if (!currentSeasonId || effectiveMatchweek === null) return;
+    try {
+      const publication = await FirebaseMatchweekAwardsRepository.getByMatchweek({ seasonId: currentSeasonId, matchweek: effectiveMatchweek });
+      if (selectionKeyRef.current === selectionKey) setLoadedAwardPublication({ key: selectionKey, publication });
+    } catch {
+      if (selectionKeyRef.current === selectionKey) {
+        setLoadedSelectionKey("");
+        setPublicationMessage("Premio salvato. Ricarica la pagina per verificare il periodo congelato.");
+      }
+    }
+  }
+
   const goalPost = useInstagramFeaturePost("gotw", effectiveMatchweek, selectedCompetition?.id, instagramRefreshKey);
 
   /*
@@ -278,6 +329,7 @@ export default function MatchweekAdmin() {
           effectiveMatchweek,
 
         matches: awardMatches,
+        countPerMatch: dateMode,
 
         reports:
           reports.map(
@@ -302,6 +354,7 @@ export default function MatchweekAdmin() {
     }, [
       effectiveMatchweek,
       awardMatches,
+      dateMode,
       reports,
       players,
       teams,
@@ -336,6 +389,7 @@ export default function MatchweekAdmin() {
   ].filter(Boolean);
 
   const missingPublicationRequirements: string[] = [];
+  if (!scopeReady) missingPublicationRequirements.push(dateMode ? "Periodo da verificare" : "Matchweek non completa");
   if (isLoadingPublication || loadedSelectionKey !== selectionKey) {
     missingPublicationRequirements.push("Caricamento dello stato della Matchweek in corso");
   }
@@ -359,6 +413,7 @@ export default function MatchweekAdmin() {
   }
 
   const canPublishSelection =
+    scopeReady && !scopeBusy &&
     !isLoadingPublication &&
     loadedSelectionKey === selectionKey &&
     topFiveConfirmed &&
@@ -514,6 +569,7 @@ export default function MatchweekAdmin() {
     if (
       !currentSeasonId ||
       effectiveMatchweek === null ||
+      !scopeReady || scopeBusy ||
       !confirmedTopFiveIsComplete ||
       isLoadingPublication || loadedSelectionKey !== selectionKey ||
       isSavingTopFive ||
@@ -556,6 +612,7 @@ export default function MatchweekAdmin() {
         seasonId: currentSeasonId,
         matchweek: effectiveMatchweek,
         reviewedAwardMatchIds,
+        ...(dateRange ? { reviewedAwardDateRange: dateRange } : {}),
         suggestedMvpPlayerId: legacySuggestions.suggestedMvpPlayerId,
         suggestedLineup: legacySuggestions.suggestedLineup,
         confirmedLineup: {
@@ -593,6 +650,7 @@ export default function MatchweekAdmin() {
 
       if (selectionKeyRef.current !== selectionKey) return;
       setTopFiveConfirmed(true);
+      await reloadAwardPublication();
       setPlayerOfTheWeekConfirmed(false);
       setConfirmedMvpPlayerId("");
       setPublicationMessage(
@@ -613,6 +671,7 @@ export default function MatchweekAdmin() {
     if (
       !currentSeasonId ||
       effectiveMatchweek === null ||
+      !scopeReady || scopeBusy ||
       !topFiveConfirmed ||
       isLoadingPublication || loadedSelectionKey !== selectionKey ||
       playerOfTheWeekConfirmed ||
@@ -674,6 +733,7 @@ export default function MatchweekAdmin() {
         seasonId: currentSeasonId,
         matchweek: effectiveMatchweek,
         reviewedAwardMatchIds,
+        ...(dateRange ? { reviewedAwardDateRange: dateRange } : {}),
         suggestedMvpPlayerId: legacySuggestions.suggestedMvpPlayerId,
         confirmedMvpPlayerId,
         confirmedMvpPlayer:
@@ -714,6 +774,7 @@ export default function MatchweekAdmin() {
 
       if (selectionKeyRef.current !== selectionKey) return;
       setPlayerOfTheWeekConfirmed(true);
+      await reloadAwardPublication();
       setPublicationMessage(
         "Player of the Week confermato definitivamente e reso pubblico. Ora puoi caricare le immagini.",
       );
@@ -858,13 +919,14 @@ export default function MatchweekAdmin() {
       if (selectionKeyRef.current !== selectionKey) {
         throw new Error("La competizione o la matchweek è cambiata. Verifica la selezione e riprova.");
       }
-      if (!completedMatchweeks.includes(effectiveMatchweek)) {
+      if (!scopeReady) {
         throw new Error("La matchweek non è completa.");
       }
       await FirebaseMatchweekAwardsRepository.save({
         seasonId: currentSeasonId,
         matchweek: effectiveMatchweek,
         reviewedAwardMatchIds,
+        ...(dateRange ? { reviewedAwardDateRange: dateRange } : {}),
         suggestedMvpPlayerId: legacySuggestions.suggestedMvpPlayerId,
         confirmedMvpPlayerId,
         confirmedMvpPlayer:
@@ -1010,15 +1072,50 @@ export default function MatchweekAdmin() {
           <>
             <MatchweekSelector
               matchweeks={
-                completedMatchweeks
+                availableMatchweeks
               }
               selectedMatchweek={
                 effectiveMatchweek
               }
-              onChange={
-                setSelectedMatchweek
-              }
+              disabled={scopeBusy}
+              onChange={setSelectedMatchweek}
             />
+
+            <section className="space-y-3 rounded-[22px] bg-white p-5 shadow-[0_10px_24px_rgba(6,20,46,0.08)]">
+              <h2 className="text-xl font-black text-[#06142E]">Partite considerate</h2>
+              <label className="block text-sm font-bold text-[#06142E]">
+                <select className="mt-1 w-full rounded-xl border border-[#06142E]/15 bg-white p-3" aria-label="Modalità Ludi Week"
+                  value={dateMode ? "dates" : "week"} disabled={scopeLocked || scopeBusy || loadedSelectionKey !== selectionKey}
+                  onChange={event => changePeriod(event.target.value === "dates", from, to)}>
+                  <option value="week">Matchweek – ordinaria</option>
+                  <option value="dates">Periodo personalizzato – straordinaria</option>
+                </select>
+              </label>
+              {dateMode && <>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <label className="text-sm font-bold text-[#06142E]">Dal
+                    <input type="date" className="mt-1 w-full min-w-0 rounded-xl border border-[#06142E]/15 p-3" value={from}
+                      disabled={scopeLocked || scopeBusy || loadedSelectionKey !== selectionKey} onChange={event => changePeriod(true, event.target.value, to)} />
+                  </label>
+                  <label className="text-sm font-bold text-[#06142E]">Al
+                    <input type="date" className="mt-1 w-full min-w-0 rounded-xl border border-[#06142E]/15 p-3" value={to}
+                      disabled={scopeLocked || scopeBusy || loadedSelectionKey !== selectionKey} onChange={event => changePeriod(true, from, event.target.value)} />
+                  </label>
+                </div>
+                {!dateRange && <p className="text-sm font-bold text-amber-800">Seleziona un intervallo valido, estremi inclusi.</p>}
+                {datePlan && <>
+                  <p className="text-sm font-bold text-[#06142E]">{datePlan.matches.length} partite disputate con tabellino pubblicato</p>
+                  {!!datePlan.pendingMatchIds.length && <p className="text-sm font-bold text-amber-800">{datePlan.pendingMatchIds.length} gare in attesa di un tabellino valido. Conferma sospesa.</p>}
+                  {!!datePlan.invalidMatchIds.length && <p className="text-sm font-bold text-red-700">{datePlan.invalidMatchIds.length} riferimenti o date incoerenti. Conferma sospesa.</p>}
+                  {datePlan.matches.map(match => {
+                    const name = (id: string | number) => teams.find(team => String(team.id) === String(id))?.name ?? String(id);
+                    return <p key={match.id} className="rounded-lg bg-[#06142E]/5 p-2 text-sm text-[#06142E]">{match.date.split("-").reverse().join("/")} · {name(match.homeTeamId)} – {name(match.awayTeamId)} · MW {matches.find(row => row.id === match.id)?.matchweek ?? "—"}</p>;
+                  })}
+                </>}
+              </>}
+              {scopeLocked && <p className="text-xs font-bold text-[#06142E]/60">Criterio congelato: i premi già assegnati non cambiano periodo.</p>}
+              {!dateMode && !scopeReady && <p className="text-sm font-bold text-amber-800">Matchweek non completa. Puoi utilizzare il periodo personalizzato se non hai ancora assegnato premi.</p>}
+            </section>
 
             {/* =================================================
                 PUBBLICAZIONE
@@ -1071,17 +1168,17 @@ export default function MatchweekAdmin() {
               selectedGoalkeeperPlayerId={confirmedGoalkeeperPlayerId}
               selectedOutfieldPlayerIds={confirmedOutfieldPlayerIds}
               confirmed={topFiveConfirmed}
-              disabled={isLoadingPublication || loadedSelectionKey !== selectionKey}
+              disabled={!scopeReady || scopeBusy || isLoadingPublication || loadedSelectionKey !== selectionKey}
               isSaving={isSavingTopFive}
               isComplete={confirmedTopFiveIsComplete}
               onConfirm={() => { void confirmTopFive(); }}
               onClear={() => {
-                if (topFiveConfirmed || isSavingTopFive || loadedSelectionKey !== selectionKey) return;
+                if (!scopeReady || scopeBusy || topFiveConfirmed || isSavingTopFive || loadedSelectionKey !== selectionKey) return;
                 setConfirmedGoalkeeperPlayerId("");
                 setConfirmedOutfieldPlayerIds([]);
               }}
               onSelect={(candidate) => {
-                if (topFiveConfirmed || isSavingTopFive || loadedSelectionKey !== selectionKey) return;
+                if (!scopeReady || scopeBusy || topFiveConfirmed || isSavingTopFive || loadedSelectionKey !== selectionKey) return;
                 if (candidate.role === "Portiere") {
                   setConfirmedGoalkeeperPlayerId((current) => current === candidate.playerId ? "" : candidate.playerId);
                   return;
@@ -1100,7 +1197,7 @@ export default function MatchweekAdmin() {
 
             <SuggestedMvpCandidatesCard
               candidates={topFiveConfirmed ? mvpCandidates.filter((candidate) => confirmedTopFivePlayerIds.includes(candidate.playerId)) : []}
-              disabled={!topFiveConfirmed || loadedSelectionKey !== selectionKey}
+              disabled={!scopeReady || scopeBusy || !topFiveConfirmed || loadedSelectionKey !== selectionKey}
               confirmed={
                 playerOfTheWeekConfirmed
               }
@@ -1121,16 +1218,20 @@ export default function MatchweekAdmin() {
             />
 
             {currentSeasonId && loadedSelectionKey === selectionKey && <GoalOfTheWeekEditor
-              key={selectionKey}
+              key={`${selectionKey}:${dateMode ? `${from}:${to}` : "week"}`}
+              disabled={!scopeReady || scopeBusy && !gotwBusy}
+              reviewedAwardDateRange={dateRange}
+              reviewedAwardMatchIds={reviewedAwardMatchIds}
+              onBusyChange={setGotwBusy}
               seasonId={currentSeasonId}
               matchweek={effectiveMatchweek}
               initial={savedGotw}
-              onSaved={next => { if (selectionKeyRef.current === selectionKey) { setSavedGotw(next); void FirebaseMatchweekAwardsRepository.getByMatchweek({ seasonId: currentSeasonId, matchweek: effectiveMatchweek }).then(publication => { if (selectionKeyRef.current === selectionKey) setLoadedAwardPublication({ key: selectionKey, publication }); }).catch(() => setLoadedSelectionKey("")); } }}
+              onSaved={async next => { if (selectionKeyRef.current === selectionKey) { setSavedGotw(next); await reloadAwardPublication(); } }}
               options={awardMatches.map(match => {
                 const report = reports.find(row => row.matchId === match.id);
                 const name = (id: string | number) => teams.find(team => String(team.id) === String(id))?.name ?? String(id);
                 const scorerIds = goalOfTheWeekScorerIds(match, report, currentSeasonId, effectiveMatchweek);
-                return { id: match.id, label: `${name(match.homeTeamId)} – ${name(match.awayTeamId)}`,
+                return { id: match.id, label: `${dateMode ? match.date.split("-").reverse().join("/") + " · " : ""}${name(match.homeTeamId)} – ${name(match.awayTeamId)}`,
                   players: scorerIds.flatMap(id => {
                     const player = players.find(row => String(row.id) === id);
                     return player ? [{ id, label: `${player.lastName} ${player.firstName}` }] : [];
@@ -1169,7 +1270,9 @@ function MatchweekSelector({
   matchweeks,
   selectedMatchweek,
   onChange,
+  disabled = false,
 }: {
+  disabled?: boolean;
   matchweeks:
     number[];
 
@@ -1189,6 +1292,7 @@ function MatchweekSelector({
       </label>
 
       <select
+        disabled={disabled}
         value={
           selectedMatchweek
         }

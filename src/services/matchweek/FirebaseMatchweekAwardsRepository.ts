@@ -1,3 +1,4 @@
+import { readLudiWeekDateScope } from "@/src/services/calendar/LudiWeekDateRange";
 import {
   collection,
   doc,
@@ -148,8 +149,10 @@ function mapPublication(
   documentId: string,
   data: Record<string, unknown>,
 ): MatchweekAwardsPublication {
+  const dateScope = readLudiWeekDateScope(data);
   return {
     id: documentId,
+    ...(dateScope ? { calendarAwardDateRange: dateScope.range } : {}),
     ...(data.calendarAwardMatchIds === undefined ? {} : { calendarAwardMatchIds: data.calendarAwardMatchIds as string[] }),
     goalOfTheWeek: (() => {
       const value = data.goalOfTheWeek;

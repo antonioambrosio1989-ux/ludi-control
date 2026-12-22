@@ -12,6 +12,8 @@ import {
 import AppShell from "@/components/ui/AppShell";
 import TeamLogo from "@/components/common/TeamLogo";
 import PlayerPhotoUploader from "@/components/admin/players/PlayerPhotoUploader";
+import QuickAssistMatchAction from "@/components/admin/matches/QuickAssistMatchAction";
+import QuickAssistSessionAction, { makeQuickAssistSessionItem } from "@/components/admin/matches/QuickAssistSessionAction";
 import {
   FirebaseMatchReportRepository,
   type CloudMatchReport,
@@ -2087,6 +2089,15 @@ async function handleCreateMatch() {
         </div>
       )}
 
+      {!isLoading && !error && currentSeason?.status === "active" && (
+        <QuickAssistSessionAction key={`${currentSeasonId}:${effectiveSelectedMatchweek}`}
+          items={filteredMatches.flatMap(match => makeQuickAssistSessionItem(
+            match, publishedReportsByMatchId.get(match.id), "regular", currentSeasonId, {
+              [String(match.homeTeamId)]: getTeam(match, "home")?.aliasName || getTeam(match, "home")?.name || "Squadra casa",
+              [String(match.awayTeamId)]: getTeam(match, "away")?.aliasName || getTeam(match, "away")?.name || "Squadra ospite",
+            }, formatItalianDate(match.date)
+          ))}/>
+      )}
       {isLoading ? (
         <div className="ludi-card p-6 text-center text-sm font-bold text-[#06142E]/50">
           Caricamento partite...
@@ -2266,6 +2277,17 @@ async function handleCreateMatch() {
                         : "Elimina"}
                     </button>
                   </div>
+
+                  <QuickAssistMatchAction
+                    phase="regular"
+                    match={match}
+                    report={publishedReport}
+                    activeSeasonId={currentSeason?.status === "active" ? currentSeasonId : undefined}
+                    teamNames={{
+                      [String(match.homeTeamId)]: getTeam(match, "home")?.aliasName || getTeam(match, "home")?.name || "Squadra casa",
+                      [String(match.awayTeamId)]: getTeam(match, "away")?.aliasName || getTeam(match, "away")?.name || "Squadra ospite",
+                    }}
+                  />
 
                   {publishedWithoutPhoto && (
                     <div className="mt-3 rounded-[12px] border border-amber-200 bg-amber-50 p-3">

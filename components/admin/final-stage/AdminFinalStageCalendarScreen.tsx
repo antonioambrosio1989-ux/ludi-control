@@ -7,6 +7,9 @@ import {
 } from "react";
 
 import AppShell from "@/components/ui/AppShell";
+import QuickAssistMatchAction from "@/components/admin/matches/QuickAssistMatchAction";
+import QuickAssistSessionAction, { makeQuickAssistSessionItem } from "@/components/admin/matches/QuickAssistSessionAction";
+import { FirebaseFinalStageMatchReportRepository, type CloudFinalStageMatchReport } from "@/src/services/final-stage/FirebaseFinalStageMatchReportRepository";
 
 import {
   FirebaseFinalStageMatchRepository,
@@ -338,6 +341,29 @@ const currentSeasonId =
     useState<
       FinalStageMatch[]
     >([]);
+
+  const [assistReports, setAssistReports] = useState<{ seasonId: string; reports: CloudFinalStageMatchReport[] } | null>(null);
+  const [assistReportsError, setAssistReportsError] = useState<{ seasonId: string; message: string } | null>(null);
+  const assistReportsById = useMemo(() => new Map(
+    (assistReports?.seasonId === currentSeasonId ? assistReports?.reports ?? [] : []).map(r => [r.matchId, r]),
+  ), [assistReports, currentSeasonId]);
+  useEffect(() => {
+    if (!currentSeasonId || currentSeason?.status !== "active") return;
+    let active = true;
+    const unsubscribe = FirebaseFinalStageMatchReportRepository.subscribePublished(
+      reports => {
+        if (!active) return;
+        setAssistReports({ seasonId: currentSeasonId, reports: reports.filter(r => r.seasonId === currentSeasonId || r.seasonId === undefined) });
+        setAssistReportsError(null);
+      },
+      error => {
+        if (!active) return;
+        setAssistReports(null);
+        setAssistReportsError({ seasonId: currentSeasonId, message: error.message });
+      },
+    );
+    return () => { active = false; unsubscribe(); };
+  }, [currentSeasonId, currentSeason?.status]);
 
   const [
     selectedCompetition,
@@ -1883,6 +1909,18 @@ const sortedTeams =
           </select>
         </div>
 
+        {currentSeason?.status === "active" && assistReportsError && assistReportsError.seasonId === currentSeasonId && (
+          <p role="alert" className="mt-2 text-xs font-bold text-red-700">Assist: {assistReportsError.message}</p>
+        )}
+        {!isLoading && currentSeason?.status === "active" && (
+          <QuickAssistSessionAction key={`${currentSeasonId}:${selectedCompetition}`}
+            items={visibleMatches.flatMap(match => makeQuickAssistSessionItem(
+              match, assistReportsById.get(match.id), "final", currentSeasonId, {
+                [String(match.homeTeamId)]: teamsById.get(String(match.homeTeamId))?.aliasName || teamsById.get(String(match.homeTeamId))?.name || "Squadra casa",
+                [String(match.awayTeamId)]: teamsById.get(String(match.awayTeamId))?.aliasName || teamsById.get(String(match.awayTeamId))?.name || "Squadra ospite",
+              }, match.date
+            ))}/>
+        )}
         {isLoading ? (
           <p className="py-10 text-center text-sm font-bold text-[#06142E]/45">
             Caricamento...
@@ -2000,6 +2038,16 @@ const sortedTeams =
                         Elimina
                       </button>
                     </div>
+                    <QuickAssistMatchAction
+                      phase="final"
+                      match={match}
+                      report={assistReportsById.get(match.id)}
+                      activeSeasonId={currentSeason?.status === "active" ? currentSeasonId : undefined}
+                      teamNames={{
+                        [String(match.homeTeamId)]: homeTeam?.aliasName || homeTeam?.name || "Squadra casa",
+                        [String(match.awayTeamId)]: awayTeam?.aliasName || awayTeam?.name || "Squadra ospite",
+                      }}
+                    />
                   </article>
                 );
               },

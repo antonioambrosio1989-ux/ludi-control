@@ -152,7 +152,9 @@ export async function POST(request: NextRequest) {
       if (stored.status === "live") throw new Error("LIVE_MATCH");
       const lease = await tx.get(adminDb.collection("matchPublicationLocks").doc(seasonId));
       if ((lease.data()?.expiresAtMs ?? 0) > Date.now()) throw new Error("PUBLICATION_BUSY");
-      if (expectedVersion !== undefined && expectedVersion !== Number(existing?.version ?? 0)) throw new Error("STALE_VERSION");
+      // A quick-assist revision must never be overwritten by a versionless editor.
+      if ((existing?.assistReview !== undefined && expectedVersion === undefined) ||
+          (expectedVersion !== undefined && expectedVersion !== Number(existing?.version ?? 0))) throw new Error("STALE_VERSION");
       const version = Number(payload.version);
       const versionRef = reportRef.collection("versions").doc(String(version));
       if ((await tx.get(versionRef)).exists) throw new Error("VERSION_EXISTS");

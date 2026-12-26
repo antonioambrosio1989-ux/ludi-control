@@ -1,3 +1,4 @@
+import { assertSeasonPlayerWritesAvailable } from "../player/IndividualDeletionSeasonWriteGuard";
 import type { Firestore, Transaction } from "firebase-admin/firestore";
 import { isArchivedMatchPlayerId } from "./TemporaryMatchPlayer";
 
@@ -47,4 +48,12 @@ export async function assertMatchReportReferencesAvailable(
   if (markers.some(marker => marker.exists)) {
     throw new Error("STALE_REPORT_PLAYER");
   }
+}
+
+/** Server mutation entry point: both global and season-scoped markers. */
+export async function assertSeasonMatchReportReferencesAvailable(
+  db: Firestore, tx: Transaction, seasonId: string, report: unknown,
+): Promise<void> {
+  await assertMatchReportReferencesAvailable(db, tx, report);
+  await assertSeasonPlayerWritesAvailable(db, tx, seasonId, collectMatchReportMergeableIds(report));
 }

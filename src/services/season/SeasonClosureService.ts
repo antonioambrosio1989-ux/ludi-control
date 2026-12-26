@@ -1,6 +1,11 @@
+import { fetchOfficialPenaltyStandings } from "@/src/services/standings/OfficialPenaltyStandingsClient";
+import {
+  selectClosureStandings, getTitlePlayoffCandidateTeamIds,
+  assertPenaltyTitleEligibility, assertClosureProjectionUnchanged,
+} from "@/src/services/season/PenaltyAwareSeasonClosure";
+
 import {
   calculateStandings,
-  type StandingRow,
 } from "@/src/services/standings/StandingsCalculator";
 
 import {
@@ -260,6 +265,9 @@ static async prepareRegularSeasonClosure(
    * ========================================================
    */
 
+  const officialPenaltyStandings =
+    await fetchOfficialPenaltyStandings(normalizedSeasonId);
+
   const matches =
     await FirebaseMatchRepository.getBySeason(
       normalizedSeasonId,
@@ -315,7 +323,7 @@ static async prepareRegularSeasonClosure(
     );
 
   if (
-    incompleteMatches.length >
+    officialPenaltyStandings === null && incompleteMatches.length >
     0
   ) {
     throw new Error(
@@ -388,16 +396,8 @@ static async prepareRegularSeasonClosure(
    */
 
   const standings =
-    calculateStandings(
-      regularSeasonMatches,
-      reports,
-      {
-        competitionId,
-
-        teamIds:
-          seasonTeamIds,
-      },
-    );
+    selectClosureStandings(officialPenaltyStandings, seasonTeamIds, () =>
+      calculateStandings(regularSeasonMatches, reports, { competitionId, teamIds: seasonTeamIds }));
 
   const championStanding =
     standings[0];
@@ -420,6 +420,9 @@ static async prepareRegularSeasonClosure(
     getTitlePlayoffCandidateTeamIds(
       standings,
     );
+
+  assertPenaltyTitleEligibility(officialPenaltyStandings, standings, candidateTeamIds,
+    seasonTeams.map(entry => ({teamId: String(entry.teamId), status: entry.status})), titlePlayoffMatches);
 
   /*
    * Nessuna parità al primo posto:
@@ -617,7 +620,10 @@ if (
      * ========================================================
      */
 
-    const matches =
+    const officialPenaltyStandings =
+    await fetchOfficialPenaltyStandings(normalizedSeasonId);
+
+  const matches =
       await FirebaseMatchRepository.getBySeason(
         normalizedSeasonId,
       );
@@ -712,7 +718,7 @@ const titlePlayoffMatches =
       );
 
     if (
-      incompleteMatches.length >
+      officialPenaltyStandings === null && incompleteMatches.length >
       0
     ) {
       throw new Error(
@@ -749,16 +755,8 @@ const seasonTeamIds =
      */
 
     const standings =
-  calculateStandings(
-    regularSeasonMatches,
-    reports,
-    {
-      competitionId,
-
-      teamIds:
-        seasonTeamIds,
-    },
-  );
+  selectClosureStandings(officialPenaltyStandings, seasonTeamIds, () =>
+      calculateStandings(regularSeasonMatches, reports, { competitionId, teamIds: seasonTeamIds }));
 
     const championStanding =
       standings[0];
@@ -792,6 +790,9 @@ const playoffCandidateTeamIds =
   getTitlePlayoffCandidateTeamIds(
     standings,
   );
+
+  assertPenaltyTitleEligibility(officialPenaltyStandings, standings, playoffCandidateTeamIds,
+    seasonTeams.map(entry => ({teamId: String(entry.teamId), status: entry.status})), titlePlayoffMatches);
 
 let championTeamId =
   String(
@@ -870,6 +871,8 @@ if (
      * ========================================================
      */
 
+   await assertClosureProjectionUnchanged(officialPenaltyStandings,
+    () => fetchOfficialPenaltyStandings(normalizedSeasonId));
    await PlayerAchievementsService.assignRegularSeasonChampion({
   seasonId:
     normalizedSeasonId,
@@ -1339,140 +1342,6 @@ await FirebaseSeasonRepository.closeRegularSeason(
  *   di scegliere arbitrariamente la seconda partecipante.
  * ============================================================
  */
-
-function getTitlePlayoffCandidateTeamIds(
-  standings:
-    StandingRow[],
-):
-  | [
-      string,
-      string,
-    ]
-  | undefined {
-  const firstStanding =
-    standings[0];
-
-  if (
-    !firstStanding
-  ) {
-    throw new Error(
-      "Impossibile determinare la squadra campione della Regular Season.",
-    );
-  }
-
-  const topPoints =
-    firstStanding.points;
-
-  const teamsTiedForFirst =
-    standings.filter(
-      (
-        standing,
-      ) =>
-        standing.points ===
-        topPoints,
-    );
-
-  /*
-   * Nessuno spareggio.
-   */
-
-  if (
-    teamsTiedForFirst.length <
-    2
-  ) {
-    return undefined;
-  }
-
-  /*
-   * ========================================================
-   * DUE SQUADRE
-   * ========================================================
-   */
-
-  if (
-    teamsTiedForFirst.length ===
-    2
-  ) {
-    return [
-      String(
-        teamsTiedForFirst[0]
-          .teamId,
-      ),
-
-      String(
-        teamsTiedForFirst[1]
-          .teamId,
-      ),
-    ];
-  }
-
-  /*
-   * ========================================================
-   * TRE O PIÙ SQUADRE
-   * ========================================================
-   */
-
-  const playoffCandidates =
-    [
-      ...teamsTiedForFirst,
-    ].sort(
-      (
-        first,
-        second,
-      ) =>
-        second.goalDifference -
-        first.goalDifference,
-    );
-
-  const firstCandidate =
-    playoffCandidates[0];
-
-  const secondCandidate =
-    playoffCandidates[1];
-
-  const thirdCandidate =
-    playoffCandidates[2];
-
-  if (
-    !firstCandidate ||
-    !secondCandidate
-  ) {
-    throw new Error(
-      "Impossibile determinare le squadre ammesse allo spareggio.",
-    );
-  }
-
-  /*
-   * Il regolamento usa la differenza reti
-   * per individuare le prime due.
-   *
-   * Se il confine tra seconda e terza
-   * non è univoco, non scegliamo
-   * arbitrariamente.
-   */
-
-  if (
-    thirdCandidate &&
-    secondCandidate
-      .goalDifference ===
-      thirdCandidate
-        .goalDifference
-  ) {
-    throw new Error(
-      "Tre o più squadre sono a pari punti al primo posto e la differenza reti non determina in modo univoco le due squadre ammesse allo spareggio. È necessario risolvere manualmente la situazione prima della chiusura.",
-    );
-  }
-
-  return [
-    String(
-      firstCandidate.teamId,
-    ),
-
-    String(
-      secondCandidate.teamId,
-    ),
-  ];
-}
 
 /*
  * ============================================================

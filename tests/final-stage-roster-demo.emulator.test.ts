@@ -311,3 +311,25 @@ describe("R4.4D Final Stage demo transaction", () => {
   });
 
 });
+
+describe("M04E4E3A - protezione B2 rose finali", () => {
+  it("blocca import, sostituzione, modifica e rimozione; consente dopo rimozione marker", async () => {
+    const marker = db.doc("individualPlayerSeasonTombstones/sp_" + Buffer.from(JSON.stringify([seasonId,row(32).playerId])).toString("base64url"));
+    await marker.set({synthetic:true});
+    try {
+      await expect(writeFinalStageRosterDemo(db,{seasonId,players:[row(31),row(32)]})).rejects.toThrow("INDIVIDUAL_SEASON_ARCHIVED");
+      expect((await roster()).size).toBe(0);
+    } finally {await marker.delete();}
+    expect(await writeFinalStageRosterDemo(db,{seasonId,players:[row(32)]})).toEqual({created:1,removed:0});
+    const reg=(await roster()).docs[0];
+    const identity={seasonId,finalStagePlayerId:reg.id,expectedPlayerId:row(32).playerId};
+    await marker.set({synthetic:true});
+    try {
+      await expect(writeFinalStageRosterDemo(db,{seasonId,replaceTeamId:teamId,players:[row(31)]})).rejects.toThrow("INDIVIDUAL_SEASON_ARCHIVED");
+      await expect(editFinalStageRosterDemo(db,{...identity,action:"update",teamId,role:"Difensore"})).rejects.toThrow("INDIVIDUAL_SEASON_ARCHIVED");
+      await expect(editFinalStageRosterDemo(db,{...identity,action:"remove"})).rejects.toThrow("INDIVIDUAL_SEASON_ARCHIVED");
+      expect((await roster()).docs.map(d=>d.id)).toEqual([reg.id]);
+    } finally {await marker.delete();}
+    expect(await editFinalStageRosterDemo(db,{...identity,action:"remove"})).toEqual({updated:0,removed:1});
+  });
+});

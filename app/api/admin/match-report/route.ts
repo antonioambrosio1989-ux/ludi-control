@@ -4,7 +4,8 @@ import { FieldValue } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
 import { assertPlayerMergeUnlocked } from "@/src/services/player/playerMergeWriteGuard";
-import { assertMatchReportReferencesAvailable } from "@/src/services/match/MatchReportPlayerMergeGuard";
+import { assertRecoveredMatchReferences } from "@/src/services/match/MatchIdentityRecovery";
+import { assertSeasonMatchReportReferencesAvailable } from "@/src/services/match/MatchReportPlayerMergeGuard";
 import { prepareShadowIndex, stageShadowIndex } from "@/src/services/player/playerMergeShadowIndex";
 import type { MatchWizardData } from "@/src/types/MatchWizardData";
 
@@ -54,6 +55,7 @@ function nextVersion(existing: Record<string, unknown> | undefined): number {
 const errors: Record<string, string> = {
   PLAYER_MERGE_BUSY: "Unione o ripristino giocatori in corso. Riprova dopo la conclusione.",
   REPORT_TOO_LARGE: "Il tabellino contiene troppi identificativi da verificare.",
+  INDIVIDUAL_SEASON_ARCHIVED: "Il tabellino contiene un giocatore archiviato in questa stagione. Ricarica e correggi i riferimenti.",
   STALE_REPORT_PLAYER: "Il tabellino contiene un riferimento non valido a un giocatore unificato o archiviato. Aggiorna la pagina e correggi i riferimenti prima di salvare.",
   STALE_MATCH: "La partita o la sua stagione è cambiata. Aggiorna la pagina.",
   SEASON_CLOSED: "La stagione è conclusa e non può essere modificata.",
@@ -118,7 +120,8 @@ export async function POST(request: NextRequest) {
         if (existing?.status !== "published" || existing.data?.mvpPlayerId !== expectedMvp ||
             Number(existing.version ?? 0) !== expectedVersion || existing.data?.mvpPhotoUrl) throw new Error("STALE_MVP");
         if (!record(existing.data)) throw new Error("STALE_MVP");
-        await assertMatchReportReferencesAvailable(adminDb, tx, existing.data);
+        assertRecoveredMatchReferences(existing, existing.data, expectedVersion);
+        await assertSeasonMatchReportReferencesAvailable(adminDb, tx, seasonId, existing.data);
         const updatedAt = FieldValue.serverTimestamp();
         const shadow = await prepareShadowIndex(adminDb, tx);
         stageShadowIndex(adminDb, tx, shadow, [{path: reportRef.path, after: {...existing, data: {...existing.data, mvpPhotoUrl: photoUrl}, updatedAt}}]);
@@ -129,7 +132,8 @@ export async function POST(request: NextRequest) {
       // Validate again in this narrowed branch rather than trusting a cast of JSON.
       if (!reportValid(report)) throw new Error("STALE_MATCH");
       if (action === "draft" && existing?.status === "published") return { ok: true, version: currentVersion(existing) };
-      await assertMatchReportReferencesAvailable(adminDb, tx, report);
+      assertRecoveredMatchReferences(existing, report, expectedVersion);
+      await assertSeasonMatchReportReferencesAvailable(adminDb, tx, seasonId, report);
       const payload = {
         matchId, seasonId, status: action === "draft" ? "draft" : "published",
         version: action === "draft" ? currentVersion(existing) : nextVersion(existing),

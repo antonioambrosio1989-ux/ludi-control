@@ -229,3 +229,16 @@ test("AS5: errore concorrente nella seconda gara non altera la prima o la coda",
   matchId=first;
   expect((await reportRef().get()).get("data.performances.helper.assists")).toBe(1);
 });
+
+test.each(["regular","final"] as const)("M04E4E3B assist %s: B2 blocca versione, job e storico",async phase=>{
+  await seed(phase);
+  const marker=db.doc("individualPlayerSeasonTombstones/sp_"+Buffer.from(JSON.stringify([seasonId,"helper"])).toString("base64url"));
+  await marker.set({synthetic:true});
+  const before=(await reportRef(phase).get()).data(), job=(await jobRef(phase).get()).data();
+  expect(await call("save",{},phase)).toMatchObject({status:409,data:{code:"INDIVIDUAL_SEASON_ARCHIVED"}});
+  expect((await reportRef(phase).get()).data()).toEqual(before);
+  expect((await jobRef(phase).get()).data()).toEqual(job);
+  expect((await reportRef(phase).collection("versions").get()).empty).toBe(true);
+  await marker.delete();
+  expect((await call("save",{},phase)).status).toBe(200);
+});

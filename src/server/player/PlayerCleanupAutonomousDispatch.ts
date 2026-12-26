@@ -1,3 +1,4 @@
+import { assertPlayerWriteUnlocked, PLAYER_WRITE_MUTEX } from "./PlayerWriteCoordination";
 import {productionRole,assertProductionEnabled} from "./PlayerCleanupProductionContext";
 import { createHash, randomUUID } from "node:crypto";
 import { FieldPath, type Firestore, type Transaction } from "firebase-admin/firestore";
@@ -96,7 +97,7 @@ async function enqueue(db:Firestore,actor:string,id:string,input:Payload,nonce?:
   const stored=p.phase==="execute"?await getStoredJob(db,actor,id):undefined;
   if(p.phase==="execute"&&stored?.binding.planDigest!==p.planDigest)throw Error("JOB_BINDING_MISMATCH");
   return db.runTransaction(async tx=>{
-    await active(db,tx,actor);
+    await active(db,tx,actor); await assertPlayerWriteUnlocked(db,tx);
     const snap=await tx.get(r);
     if(snap.exists){
       const {row}=decode(db,snap.data(),id,p.phase);
@@ -168,6 +169,11 @@ async function finish(db:Firestore,id:string,phase:Phase,token:string,result?:Re
   assertAutonomousJobWorker(db);
   const r=ref(db,id,phase);
   return db.runTransaction(async tx=>{
+    // A failed legacy worker may hold its own lock while it journals the failure.
+    // Never let it write under an individual deletion or another job lock.
+    const mutex=await tx.get(db.doc(PLAYER_WRITE_MUTEX));
+    if(mutex.exists && (mutex.get("action")!=="cleanup-autonomous-job" || mutex.get("jobId")!==id)) throw Error("PLAYER_MERGE_BUSY");
+    await assertProductionEnabled(db,tx);
     const {row}=decode(db,(await tx.get(r)).data(),id,phase);
     if(row.status!=="running"||row.workerToken!==token)throw Error("DISPATCH_LOCK_NOT_OWNED");
     const next:Row={...row,status:result?"succeeded":"review_required",workerToken:null,...(result?{result}:{})};
@@ -189,7 +195,7 @@ async function processRequest(db:Firestore,id:string,phase:Phase,execution?:stri
   const r=ref(db,id,phase),token=randomUUID();
   const claim=await db.runTransaction(async tx=>{
     const {row,payload}=decode(db,(await tx.get(r)).data(),id,phase);
-    await active(db,tx,row.adminUid);
+    await active(db,tx,row.adminUid); await assertPlayerWriteUnlocked(db,tx);
     if(execution===undefined ? row.launch!==undefined :
         row.launch?.state!=="bound"||row.launch.executionName!==execution)
       throw Error("DISPATCH_EXECUTION_MISMATCH");
@@ -238,7 +244,7 @@ export async function dispatchFixedCleanupRequest(db:Firestore,actor:string,id:s
   const execution=await launch();
   if(!executionName(db,execution))throw Error("DISPATCH_INVALID_EXECUTION");
   return db.runTransaction(async tx=>{
-    await active(db,tx,actor);
+    await active(db,tx,actor); await assertPlayerWriteUnlocked(db,tx);
     const {row}=decode(db,(await tx.get(r)).data(),id,p.phase);
     if(row.adminUid!==actor||row.status!=="pending"||row.expiresAtMs<=Date.now()||
        row.launch?.state!=="reserved"||row.launch.nonce!==nonce)

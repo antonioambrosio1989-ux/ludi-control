@@ -1,3 +1,4 @@
+import { assertSeasonPlayerWritesAvailable, SEASON_ARCHIVED_CODE, SEASON_ARCHIVED_MESSAGE } from "@/src/services/player/IndividualDeletionSeasonWriteGuard";
 import { prepareShadowIndex, stageShadowIndex } from "@/src/services/player/playerMergeShadowIndex";
 import { assertPlayerMergeUnlocked, assertExistingRosterPlayers, PLAYER_MERGE_BUSY, PLAYER_MERGE_MISSING } from "@/src/services/player/playerMergeWriteGuard";
 import "server-only";
@@ -80,6 +81,7 @@ export async function POST(request: NextRequest) {
         throw new Error("ISCRIZIONE_INVALID");
       if (playerId !== expectedPlayerId) throw new Error("STALE_ROSTER_IDENTITY");
       await assertExistingRosterPlayers(adminDb, tx, [playerId]);
+      await assertSeasonPlayerWritesAvailable(adminDb, tx, seasonId, [playerId]);
       const seasonRef = adminDb.collection("seasons").doc(seasonId);
       const teamRef = seasonRef.collection("teamEntries").doc(teamId);
       const registryRef = adminDb.collection("seasonPlayerKeys").doc(registryId(seasonId, playerId));
@@ -235,6 +237,7 @@ export async function POST(request: NextRequest) {
   } catch (error) {
     const code = error instanceof Error ? error.message : "UNKNOWN";
     const messages: Record<string, string> = {
+      [SEASON_ARCHIVED_CODE]: SEASON_ARCHIVED_MESSAGE,
       [PLAYER_MERGE_BUSY]: "Unione o ripristino in corso. Riprovare dopo la conclusione.",
       [PLAYER_MERGE_MISSING]: "Profilo giocatore non disponibile. Aggiornare la pagina.",
       STALE_ROSTER_IDENTITY: "Iscrizione modificata: aggiornare la pagina e ripetere l’operazione.",

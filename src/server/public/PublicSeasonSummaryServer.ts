@@ -8,6 +8,7 @@ import { unstable_cache } from "next/cache";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import { mapMatch } from "@/src/lib/firestore/mappers/MatchDocumentMapper";
 import { getWithdrawalPublishedInputs } from "./WithdrawalPublishedBoundary";
+import { getOfficialPenaltyStandings } from "@/src/server/standings/OfficialPenaltyStandingsServer";
 import { calculateStandings } from "@/src/services/standings/StandingsCalculator";
 import { buildStandingsMovementMap } from "@/src/services/standings/StandingsMovement";
 import { calculateFirebasePlayerStats } from "@/src/services/stats/FirebasePlayerStatsCalculator";
@@ -72,11 +73,12 @@ async function loadPublicSeasonData(seasonId: string) {
     logoUrl: d.data().logoUrl ?? null,
     shortName: d.data().shortName ?? null,
   })) as Team[];
-  const standings = calculateStandings(matches, publishedReports, {
+  const penaltyStandings = await getOfficialPenaltyStandings(adminDb,seasonId);
+  const standings = penaltyStandings?.rows ?? calculateStandings(matches, publishedReports, {
     competitionId,
     teamIds,
   });
-  const movement = Object.fromEntries(
+  const movement = penaltyStandings?.movement ?? Object.fromEntries(
     buildStandingsMovementMap({
       standings,
       matches,
@@ -94,6 +96,7 @@ async function loadPublicSeasonData(seasonId: string) {
     teams,
     standings,
     movement,
+    penaltiesConfigured: penaltyStandings !== null,
     competitionId,
     computedAt: new Date().toISOString(),
   };
@@ -101,7 +104,7 @@ async function loadPublicSeasonData(seasonId: string) {
 
 export const getPublicSeasonData = unstable_cache(
   loadPublicSeasonData,
-  ["public-season-v1"],
+  ["public-season-m03d3a"],
   { revalidate: 15 },
 );
 
@@ -203,6 +206,7 @@ export async function getPublicSeasonSummary(seasonId: string) {
     teams: data.teams,
     standings: data.standings,
     movement: data.movement,
+    penaltiesConfigured: data.penaltiesConfigured,
     matches,
     computedAt: data.computedAt,
   };

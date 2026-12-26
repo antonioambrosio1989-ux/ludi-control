@@ -1,3 +1,4 @@
+import { assertVotingSeasonReferencesCurrent } from "./IndividualVotingSeasonWriteGuard";
 import { assertPlayerWriteUnlocked, withPlayerWriteLease } from "../player/PlayerWriteCoordination";
 import { isArchivedMatchPlayerId } from "../../services/match/TemporaryMatchPlayer";
 import { type Firestore, type Transaction } from "firebase-admin/firestore";
@@ -27,7 +28,7 @@ export function withVotingWrite<T>(db: Firestore, work: () => Promise<T>): Promi
 export function votingMergeableIds(ids: readonly unknown[]): string[] {
   return [...new Set(ids.filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,180}$/.test(id)))];
 }
-export async function assertVotingReferencesCurrent(db: Firestore, reader: Firestore | Transaction, ids: readonly unknown[]): Promise<void> {
+export async function assertVotingReferencesCurrent(db: Firestore, reader: Firestore | Transaction, ids: readonly unknown[], seasonId?: string): Promise<void> {
   // A converted guest keeps match history only, unlike an ordinary temporary player.
   if (ids.some(id => typeof id === "string" && isArchivedMatchPlayerId(id.trim()))) throw new Error("STALE_VOTING_PLAYER");
   const unique = votingMergeableIds(ids);
@@ -35,4 +36,5 @@ export async function assertVotingReferencesCurrent(db: Firestore, reader: Fires
   if (!unique.length) return;
   const markers = await reader.getAll(...unique.map(id => db.doc(`playerMergeTombstones/${id}`)));
   if (markers.some(marker => marker.exists)) throw new Error("STALE_VOTING_PLAYER");
+  if (seasonId !== undefined) await assertVotingSeasonReferencesCurrent(db, reader, seasonId, unique);
 }

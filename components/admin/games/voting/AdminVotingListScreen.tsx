@@ -309,10 +309,10 @@ export default function AdminVotingListScreen({
       <main className="min-h-screen bg-white pb-28">
         <button
           type="button"
-          onClick={() => router.push("/admin/games")}
+          onClick={() => router.push("/admin/votazioni")}
           className="mb-5 flex items-center gap-2 text-xs font-black uppercase text-[#06142E]/55"
         >
-          <ChevronLeft size={17} /> Games
+          <ChevronLeft size={17} /> Votazioni
         </button>
 
         <header>

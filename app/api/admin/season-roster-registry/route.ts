@@ -1,3 +1,4 @@
+import { assertSeasonPlayerWritesAvailable, SEASON_ARCHIVED_CODE, SEASON_ARCHIVED_MESSAGE } from "@/src/services/player/IndividualDeletionSeasonWriteGuard";
 import { prepareShadowIndex, stageShadowIndex, shadowIndexEnabled } from "@/src/services/player/playerMergeShadowIndex";
 import { assertPlayerMergeUnlocked, assertExistingRosterPlayers, PLAYER_MERGE_BUSY, PLAYER_MERGE_MISSING } from "@/src/services/player/playerMergeWriteGuard";
 import { NextRequest, NextResponse } from "next/server";
@@ -59,6 +60,7 @@ async function createOne(input: Input): Promise<string> {
   await adminDb.runTransaction(async tx => {
     await assertPlayerMergeUnlocked(adminDb, tx);
     await assertExistingRosterPlayers(adminDb, tx, [input.playerId]);
+    await assertSeasonPlayerWritesAvailable(adminDb, tx, input.seasonId, [input.playerId]);
     const [season, team, key, existing, shirt] = await Promise.all([
       tx.get(seasonRef), tx.get(teamRef), tx.get(keyRef),
       tx.get(adminDb.collection("seasonPlayers").where("seasonId", "==", input.seasonId).where("playerId", "==", input.playerId).limit(1)),
@@ -117,6 +119,7 @@ async function createManyAtomic(inputs: Input[]): Promise<number> {
     await assertPlayerMergeUnlocked(adminDb, tx);
     // Tutte le letture precedono ogni scrittura, anche in caso di retry.
     await assertExistingRosterPlayers(adminDb, tx, inputs.map(x => x.playerId));
+    await assertSeasonPlayerWritesAvailable(adminDb, tx, seasonId, inputs.map(x => x.playerId));
     const season = await tx.get(seasonRef);
     if (!season.exists || !["draft", "active"].includes(season.get("status")) || season.get("regularSeasonClosed") === true)
       throw new Error("Stagione non modificabile.");
@@ -174,6 +177,7 @@ async function removeOne(seasonPlayerId: string, expectedPlayerId: string): Prom
     const playerId = roster.get("playerId");
     if (playerId !== expectedPlayerId) throw new Error("Iscrizione modificata: aggiornare la pagina e ripetere l’operazione.");
     if (!validId(seasonId) || !validId(playerId)) throw new Error("Identità iscrizione non valida.");
+    await assertSeasonPlayerWritesAvailable(adminDb, tx, seasonId, [playerId]);
     const seasonRef = adminDb.doc(`seasons/${seasonId}`);
     const keyRef = adminDb.doc(`seasonPlayerKeys/${registryId(seasonId, playerId)}`);
     const [season, key, transfers] = await Promise.all([
@@ -335,6 +339,7 @@ async function registerLineupGuest(body: Record<string, unknown>, adminUid: stri
     const playerId = existingPlayerId ?? freshPlayerRef.id;
     if ((await tx.get(adminDb.doc(`playerMergeTombstones/${playerId}`))).exists)
       throw new Error(PLAYER_MERGE_MISSING);
+    await assertSeasonPlayerWritesAvailable(adminDb, tx, seasonId as string, [playerId]);
     const identityHash = createHash("sha256")
       .update(JSON.stringify([competitionId, normalizeIdentityPart(first), normalizeIdentityPart(last), year]))
       .digest("hex");
@@ -502,6 +507,7 @@ export async function POST(request: NextRequest) {
     console.error("Roster registry operation refused:", err);
     const code = err instanceof Error ? err.message : "Operazione negata.";
     return reply({ error: code === PLAYER_MERGE_BUSY ? "Unione o ripristino in corso. Riprovare dopo la conclusione." :
-      code === PLAYER_MERGE_MISSING ? "Profilo giocatore non disponibile. Aggiornare la pagina." : code }, 409);
+      code === PLAYER_MERGE_MISSING ? "Profilo giocatore non disponibile. Aggiornare la pagina." :
+      code === SEASON_ARCHIVED_CODE ? SEASON_ARCHIVED_MESSAGE : code }, 409);
   }
 }

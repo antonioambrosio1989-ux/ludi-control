@@ -3,6 +3,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import { Plus, Save, Trash2 } from "lucide-react";
 import AppShell from "@/components/ui/AppShell";
+import StandingsPenaltyPanel from "./StandingsPenaltyPanel";
 import { useCompetition } from "@/src/contexts/CompetitionContext";
 import { useSeasons } from "@/src/hooks/useSeasons";
 import { useSeasonTeams } from "@/src/hooks/useSeasonTeams";
@@ -57,7 +58,10 @@ export default function AdminStandingsScreen() {
       {error ? <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-700">{error}</p>
         : loading ? <p className="rounded-xl bg-white p-5 text-center text-sm font-semibold text-slate-500">Caricamento configurazione classifica...</p>
         : season && selectedCompetitionId ? (
+          <>
           <StandingsEditor key={season.id} season={season} competitionId={selectedCompetitionId} competitionName={selectedCompetition?.name ?? selectedCompetitionId} teamCount={teamCount} primaryColor={primaryColor} />
+          {season.isCurrent && season.status === "active" && !season.regularSeasonClosed && <StandingsPenaltyPanel key={season.id+":"+selectedCompetitionId} seasonId={season.id} competitionId={selectedCompetitionId}/>}
+          </>
         ) : <p className="rounded-xl bg-white p-5 text-center text-sm font-semibold text-slate-500">Nessuna stagione disponibile.</p>}
     </AppShell>
   );

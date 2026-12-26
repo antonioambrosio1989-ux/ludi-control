@@ -5,7 +5,8 @@ import { adminDb } from "@/src/lib/firebaseAdmin";
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
 import { playerWriteMaintenanceResponse } from "@/src/lib/playerWriteMaintenanceResponse";
 import { assertPlayerMergeUnlocked } from "@/src/services/player/playerMergeWriteGuard";
-import { assertMatchReportReferencesAvailable } from "@/src/services/match/MatchReportPlayerMergeGuard";
+import { assertRecoveredMatchReferences } from "@/src/services/match/MatchIdentityRecovery";
+import { assertSeasonMatchReportReferencesAvailable } from "@/src/services/match/MatchReportPlayerMergeGuard";
 import { prepareShadowIndex, stageShadowIndex } from "@/src/services/player/playerMergeShadowIndex";
 import {
   inspectQuickAssistReport, planQuickAssistReview,
@@ -32,6 +33,7 @@ const messages: Record<string, string> = {
   ARCHIVE_BUSY: "Archivio storico in lavorazione. Riprova dopo la conclusione.",
   REPORT_NOT_ELIGIBLE: "Solo i tabellini pubblicati di partite disputate sono modificabili.",
   PUBLICATION_BUSY: "Elaborazione del tabellino o della stagione non conclusa.",
+  INDIVIDUAL_SEASON_ARCHIVED: "Il tabellino contiene un giocatore archiviato in questa stagione. Ricarica il tabellino.",
   STALE_REPORT_PLAYER: "Riferimenti giocatori modificati. Verifica il tabellino.",
   REPORT_TOO_LARGE: "Troppi riferimenti giocatori nel tabellino.",
   VERSION_EXISTS: "La prossima versione esiste già. Verifica lo storico.",
@@ -110,7 +112,8 @@ export async function POST(request: NextRequest) {
       if (!save) return { ok: true, ...preview };
 
       const plan = planQuickAssistReview(match, report, save);
-      await assertMatchReportReferencesAvailable(adminDb, tx, plan.data);
+      assertRecoveredMatchReferences(current, plan.data, save.expectedVersion);
+      await assertSeasonMatchReportReferencesAvailable(adminDb, tx, seasonId, plan.data);
       if (plan.noChange) return { ok: true, version: plan.version, state: plan.assistReview.state, changedPlayers: 0 };
       const previousRef = reportRef.collection("versions").doc(String(report.version));
       const versionRef = reportRef.collection("versions").doc(String(plan.version));

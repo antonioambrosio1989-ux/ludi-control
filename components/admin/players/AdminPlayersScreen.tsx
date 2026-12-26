@@ -34,6 +34,7 @@ import PlayerRatingTimeline from "./PlayerRatingTimeline";
 import { usesSeason202627Rating } from "@/src/services/rating/LudiRatingPolicy";
 
 import PlayerResidualCleanupPanel from "./PlayerResidualCleanupPanel";
+import {IndividualDeletionInspectionPanel,IndividualDeletionArchiveRegister,LegacyDeletionArchiveRegister} from "./IndividualDeletionInspectionPanel";
 
 
 /*
@@ -51,6 +52,7 @@ export default function AdminPlayersScreen() {
     useCompetition();
 
   const [mergeOperationsBusy, setMergeOperationsBusy] = useState(false);
+  const [deletionInspection,setDeletionInspection]=useState<{competitionId:string;playerId:string}|null>(null);
 
   const editFormRef =
     useRef<HTMLFormElement | null>(
@@ -618,13 +620,18 @@ export default function AdminPlayersScreen() {
           AUDIT RESIDUI
           ====================================================== */}
 
-      {!mergeMode &&
-        !formMode && (
-        <PlayerResidualCleanupPanel
-          autonomousDemo={process.env.NEXT_PUBLIC_LUDI_CLEANUP_AUTONOMOUS_REAL==="a12"?"production":undefined}
-          key={selectedCompetitionId ?? "no-competition"}
-          competitionId={selectedCompetitionId}
-        />
+      {!mergeMode && !formMode && selectedCompetitionId && (
+        <>
+          <IndividualDeletionArchiveRegister key={selectedCompetitionId} competitionId={selectedCompetitionId}/>
+          <LegacyDeletionArchiveRegister key={"legacy:"+selectedCompetitionId} competitionId={selectedCompetitionId}/>
+          {process.env.NEXT_PUBLIC_LUDI_LEGACY_CLEANUP_RETIRED!=="1"&&<details className="mb-4 rounded-xl border border-slate-200 p-3">
+            <summary className="text-xs font-bold">Registro e strumenti precedenti (transizione)</summary>
+            <PlayerResidualCleanupPanel
+              key={selectedCompetitionId}
+              competitionId={selectedCompetitionId}
+            />
+          </details>}
+        </>
       )}
 
 
@@ -753,6 +760,11 @@ export default function AdminPlayersScreen() {
                             : "Modifica"}
                         </button>
 
+                        {!mergeMode && !formMode && selectedCompetitionId === player.competitionId && (
+                          <button type="button" className="rounded-[11px] px-3 py-2 text-[10px] font-black uppercase text-red-700"
+                            onClick={()=>setDeletionInspection({competitionId:player.competitionId,playerId:player.id})}>Elimina</button>
+                        )}
+
                         {player.photoUrl?.trim() && (
                           <button
                             type="button"
@@ -771,6 +783,9 @@ export default function AdminPlayersScreen() {
                     </div>
                   </article>
 
+                  {!mergeMode && !formMode && deletionInspection?.competitionId===selectedCompetitionId &&
+                    deletionInspection?.playerId===player.id && player.competitionId===selectedCompetitionId &&
+                    <IndividualDeletionInspectionPanel key={player.competitionId+":"+player.id} competitionId={player.competitionId} playerId={player.id} onClose={()=>setDeletionInspection(null)}/>}
                   {isEditing &&
                     renderPlayerForm()}
                 </div>

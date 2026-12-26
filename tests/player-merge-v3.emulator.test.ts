@@ -514,3 +514,69 @@ it("V3-G: real Firestore cursor scans more than 500 docs and detects last-page n
     for(let i=0;i<refs.length;i+=200){const batch=db.batch();for(const ref of refs.slice(i,i+200))batch.delete(ref);await batch.commit();}
   }
 }, 120000);
+
+// M04E4E3D real API tests: same isolated demo and legacy mutex.
+describe("M04E4E3D individual season archive interoperability",()=>{
+  it("M04E4E3D rejects both identities and stale merge confirmation; unrelated archive is allowed",async()=>{
+    const {individualSeasonDeletionTombstone}=await import("@/src/services/player/IndividualDeletionTombstone");
+    const x=await seed();
+    const m=(id:string)=>individualSeasonDeletionTombstone(id,"demo",x.season,randomUUID());
+    const unrelated=m("unrelated_"+x.tag);
+    const unrelatedRef=db.doc(unrelated.path);
+    await unrelatedRef.set(unrelated.after);
+    try {
+      const p=await request("preview",x.target,x.source);expect(p.status).toBe(200);
+      for(const id of [x.source,x.target]){
+        const marker=m(id),ref=db.doc(marker.path);
+        await ref.set(marker.after);
+        try{
+          const preview=await request("preview",x.target,x.source);
+          expect(preview.status).toBe(409);expect(preview.data.error).toContain("B2");
+          const apply=await request("apply",x.target,x.source,p.data.planDigest);
+          expect(apply.status).toBe(409);expect(apply.data.error).toContain("B2");
+          expect((await db.doc(`players/${x.source}`).get()).exists).toBe(true);
+          expect((await db.doc(`seasonPlayers/${x.roster}`).get()).get("playerId")).toBe(x.source);
+          expect((await ref.get()).data()).toEqual(marker.after);
+          expect((await db.doc("playerMergeLocks/global").get()).exists).toBe(false);
+        }finally{await ref.delete();}
+      }
+      const refreshed=await request("preview",x.target,x.source);expect(refreshed.status).toBe(200);
+      const applied=await request("apply",x.target,x.source,refreshed.data.planDigest);expect(applied.status).toBe(200);
+      expect((await unrelatedRef.get()).data()).toEqual(unrelated.after);
+    }finally{await unrelatedRef.delete();}
+  });
+  it("M04E4E3D blocks malformed markers without changing either profile",async()=>{
+    const x=await seed(),ref=db.doc("individualPlayerSeasonTombstones/malformed_"+x.tag);
+    await ref.set({broken:true});
+    try{
+      const p=await request("preview",x.target,x.source);expect(p.status).toBe(409);expect(p.data.error).toContain("incoerente");
+      expect((await db.doc(`players/${x.source}`).get()).exists).toBe(true);
+    }finally{await ref.delete();}
+  });
+  it("M04E4E3D blocks old merge restoration for either archived identity, then allows exact restore",async()=>{
+    const {individualSeasonDeletionTombstone,individualDeletionTombstone}=await import("@/src/services/player/IndividualDeletionTombstone");
+    const x=await mergedForRestore();
+    const p=await restore("restore-preview",x.auditId);expect(p.status).toBe(200);
+    for(const id of [x.source,x.target]){
+      const marker=individualSeasonDeletionTombstone(id,"demo",x.season,randomUUID()),ref=db.doc(marker.path);
+      await ref.set(marker.after);
+      try{
+        const q=await restore("restore-preview",x.auditId);expect(q.status).toBe(409);expect(q.data.error).toContain("B2");
+        const r=await restore("restore-apply",x.auditId,p.data.restoreDigest);expect(r.status).toBe(409);expect(r.data.error).toContain("B2");
+        expect((await db.doc(`players/${x.source}`).get()).exists).toBe(false);
+        expect((await db.doc(`playerMergeAudits/${x.auditId}`).get()).get("status")).toBe("completed");
+        expect((await ref.get()).data()).toEqual(marker.after);
+      }finally{await ref.delete();}
+    }
+    const global=individualDeletionTombstone(x.target,"demo",randomUUID()),globalRef=db.doc(global.path);
+    await globalRef.set(global.after);
+    try{
+      const q=await restore("restore-preview",x.auditId);expect(q.status).toBe(409);expect(q.data.error).toContain("principale");
+      expect((await globalRef.get()).data()).toEqual(global.after);
+    }finally{await globalRef.delete();}
+    const fresh=await restore("restore-preview",x.auditId);expect(fresh.status).toBe(200);
+    const r=await restore("restore-apply",x.auditId,fresh.data.restoreDigest);expect(r.status).toBe(200);
+    expect((await db.doc(`players/${x.source}`).get()).exists).toBe(true);
+    expect((await db.doc(`playerMergeAudits/${x.auditId}`).get()).get("status")).toBe("restored");
+  });
+});

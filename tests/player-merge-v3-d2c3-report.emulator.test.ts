@@ -407,3 +407,45 @@ describe("V3-D2C4B2B Hall of Champions transactional protection", () => {
     await archiveRef().delete();
   });
 });
+
+describe("M04E4E3B - B2 tabellini e premi", () => {
+  const scoped = (sid: string, pid: string) => db.doc("individualPlayerSeasonTombstones/sp_" + Buffer.from(JSON.stringify([sid,pid])).toString("base64url"));
+  it.each(["regular", "final"] as const)("blocca tabellino %s in ogni slot B2 senza pubblicazione", async phase => {
+    await scoped(seasonId, oldId).set({synthetic:true});
+    const variants: Array<(r: MatchWizardData) => void> = [
+      r=>{r.homePresentPlayerIds.push(oldId);},r=>{r.awayPresentPlayerIds.push(oldId);},
+      r=>{r.performances[oldId]=performance(playerId);},r=>{r.performances.other=performance(oldId);},
+      r=>{r.goals[0].scorerPlayerId=oldId;},r=>{r.goals[0].assistPlayerId=oldId;},r=>{r.mvpPlayerId=oldId;},
+    ];
+    for(const alter of variants) {
+      const report=makeReport();alter(report);
+      for(const action of ["draft","publish"] as const) {
+        expect(await call(action,phase,{report})).toMatchObject({status:409,data:{code:"INDIVIDUAL_SEASON_ARCHIVED"}});
+        await expectNoPublication(phase);
+      }
+    }
+    const archived=createTemporaryLineupGuestId({teamId:"home",guestId:"archived-"+"a".repeat(64),name:"Demo Archivio",role:"Attaccante"});
+    const report=makeReport();report.homePresentPlayerIds.push(archived);report.performances[archived]=performance(archived);
+    expect((await call("draft",phase,{report})).status).toBe(200);
+  });
+  it("blocca correzione foto MVP archiviato e consente dopo ripristino marker", async()=>{
+    expect((await call("publish","regular")).status).toBe(200);
+    await scoped(seasonId,playerId).set({synthetic:true});
+    const payload={expectedVersion:1,expectedMvpPlayerId:playerId,photoUrl:"https://example.test/mvp.jpg"};
+    expect(await call("mvp-photo","regular",payload)).toMatchObject({status:409,data:{code:"INDIVIDUAL_SEASON_ARCHIVED"}});
+    expect((await reportRef("regular").get()).get("data.mvpPhotoUrl")).toBeUndefined();
+    await scoped(seasonId,playerId).delete();
+    expect((await call("mvp-photo","regular",payload)).status).toBe(200);
+  });
+  it("premi B2 bloccati, altra stagione e temporanei autentici consentiti",async()=>{
+    await scoped(seasonId,oldId).set({synthetic:true});
+    const award=makeAwards();
+    award.suggestedMvpPlayerId=oldId;
+    expect(await callAwards(award)).toMatchObject({status:409,data:{code:"INDIVIDUAL_SEASON_ARCHIVED"}});
+    expect((await awardsRef().get()).exists).toBe(false);
+    await scoped("another-season",playerId).set({synthetic:true});
+    const corrected=makeAwards();
+    corrected.suggestedMvpPlayerId=createTemporaryLineupGuestId({teamId:"home",guestId:"guest",name:"Demo Guest",role:"Difensore"});
+    expect((await callAwards(corrected)).status).toBe(200);
+  });
+});

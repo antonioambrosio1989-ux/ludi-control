@@ -9,8 +9,10 @@ import {
 } from "react";
 
 import { useRouter } from "next/navigation";
-import { doc, getDoc } from "firebase/firestore";
+import { doc, getDoc, getDocFromServer, getDocsFromServer, collection, query, where } from "firebase/firestore";
 import { db } from "@/src/lib/firebase";
+import { classifyAttendanceRoster, filteredPrefill, replaceTemporaryAttendance, deduplicateAttendanceEntries } from "@/src/services/match/MatchAttendanceRoster";
+import type { SeasonPlayer } from "@/src/types/SeasonPlayer";
 import { createTemporaryLineupGuestId } from "@/src/services/match/TemporaryMatchPlayer";
 import dynamic from "next/dynamic";
 
@@ -69,7 +71,7 @@ type PrefillLineupSide = { playerIds?: unknown; guestPlayers?: unknown; approved
 function prefillIdsFromLineupSide(value: PrefillLineupSide | undefined, expectedTeamId: string): string[] {
   if (!value || String(value.teamId) !== expectedTeamId) return [];
   const rosterIds = Array.isArray(value.playerIds)
-    ? value.playerIds.filter((id): id is string => typeof id === "string" && id.length > 0)
+    ? value.playerIds.filter((id): id is string => typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id))
     : [];
   const approved = new Set(Array.isArray(value.approvedGuestIds) ? value.approvedGuestIds : []);
   const guests = Array.isArray(value.guestPlayers) ? value.guestPlayers : [];
@@ -85,6 +87,19 @@ function prefillIdsFromLineupSide(value: PrefillLineupSide | undefined, expected
     })];
   });
   return [...new Set([...rosterIds, ...guestIds])];
+}
+
+
+async function currentLineupPrefill(value: PrefillLineupSide | undefined, teamId: string, seasonId: string, competitionId: string, rows: SeasonPlayer[]) {
+  const ids = prefillIdsFromLineupSide(value, teamId);
+  const rosterIds = ids.filter(id => /^[A-Za-z0-9_-]{1,128}$/.test(id));
+  if (rosterIds.length > 100) throw Error("Formazione troppo estesa.");
+  const profiles = (await Promise.all(rosterIds.map(id => getDocFromServer(doc(db, "players", id))))).flatMap(snap => {
+    if (!snap.exists()) return [];
+    const p = snap.data();
+    return [{id:snap.id, firstName:p.firstName, lastName:p.lastName, competitionId:p.competitionId}];
+  });
+  return filteredPrefill(ids, rows, profiles, seasonId, teamId, competitionId);
 }
 
 function MatchStepLoading() {
@@ -135,6 +150,7 @@ export default function AdminMatchWizard({
   } = useTeams();
 
   const {
+    players,
     isLoading: playersLoading,
     error: playersError,
     refresh: refreshPlayers,
@@ -146,6 +162,8 @@ export default function AdminMatchWizard({
   ] = useState<Match | FinalStageMatch | null>(
     null,
   );
+
+  const [matchCompetitionId, setMatchCompetitionId] = useState<string>();
 
   const isFinalStage =
     mode === "finalStage";
@@ -354,13 +372,6 @@ awayPenalties:
     }
 
     return seasonPlayers
-      .filter(
-        (
-          entry,
-        ) =>
-          entry.status !==
-          "withdrawn",
-      )
       .map(
         (
           entry,
@@ -384,7 +395,7 @@ awayPenalties:
             entry.shirtNumber,
 
           status:
-            "active" as const,
+            entry.status,
         }),
       );
   }, [
@@ -403,16 +414,17 @@ awayPenalties:
         return [];
       }
 
-      return wizardRoster
+      return deduplicateAttendanceEntries(wizardRoster
   .filter(
     (entry) =>
+      entry.seasonId === match.seasonId &&
       String(
         entry.teamId,
       ) ===
       String(
         match.homeTeamId,
       ),
-  )
+  ))
         .sort(
           (
             firstEntry,
@@ -447,16 +459,17 @@ awayPenalties:
         return [];
       }
 
-      return wizardRoster
+      return deduplicateAttendanceEntries(wizardRoster
   .filter(
     (entry) =>
+      entry.seasonId === match.seasonId &&
       String(
         entry.teamId,
       ) ===
       String(
         match.awayTeamId,
       ),
-  )
+  ))
         .sort(
           (
             firstEntry,
@@ -599,9 +612,11 @@ setFinalStageSeasonMatches(
   loadedFinalStageMatches,
 );
 
-        setMatch(
-          loadedMatch,
-        );
+        const seasonSnap = await getDoc(doc(db, "seasons", loadedMatch.seasonId));
+        if (!isActive) return;
+        const competition = seasonSnap.data()?.competitionId;
+        setMatchCompetitionId(typeof competition === "string" && competition.trim() ? competition : undefined);
+        setMatch(loadedMatch);
 
         setWizardData(
           (currentData) => ({
@@ -719,19 +734,26 @@ async function loadStoredReport() {
           // Prefill una sola volta e soltanto in assenza di un tabellino cloud/locale.
           // La selezione resta libera; in seguito prevale sempre il tabellino salvato.
           const [lineupSnap, matchSnap] = await Promise.all([
-            getDoc(doc(db, "matchLineups", matchId)),
-            getDoc(doc(db, "matches", matchId)),
+            getDocFromServer(doc(db, "matchLineups", matchId)),
+            getDocFromServer(doc(db, "matches", matchId)),
           ]);
           if (!isActive) return;
           if (lineupSnap.exists() && matchSnap.exists()) {
             const sides = lineupSnap.data();
             const currentMatch = matchSnap.data();
-            const homePresentPlayerIds = prefillIdsFromLineupSide(
-              sides.home as PrefillLineupSide | undefined, String(currentMatch.homeTeamId),
-            );
-            const awayPresentPlayerIds = prefillIdsFromLineupSide(
-              sides.away as PrefillLineupSide | undefined, String(currentMatch.awayTeamId),
-            );
+            const seasonId = String(currentMatch.seasonId);
+            const [seasonSnap, rosterSnap] = await Promise.all([
+              getDocFromServer(doc(db, "seasons", seasonId)),
+              getDocsFromServer(query(collection(db, "seasonPlayers"), where("seasonId", "==", seasonId))),
+            ]);
+            const competitionId = seasonSnap.data()?.competitionId;
+            if (typeof competitionId !== "string" || !competitionId.trim()) throw Error("Competizione non verificata.");
+            const rows = rosterSnap.docs.map(snap => ({...snap.data(), id:snap.id}) as SeasonPlayer);
+            const [homePresentPlayerIds, awayPresentPlayerIds] = await Promise.all([
+              currentLineupPrefill(sides.home, String(currentMatch.homeTeamId), seasonId, competitionId, rows),
+              currentLineupPrefill(sides.away, String(currentMatch.awayTeamId), seasonId, competitionId, rows),
+            ]);
+            if (!isActive) return;
             setWizardData((currentData) => ({
               ...currentData, homePresentPlayerIds, awayPresentPlayerIds,
             }));
@@ -965,12 +987,12 @@ awayPenalties:
     );
 
   const winnerRoster =
-    winnerTeamId ===
+    (winnerTeamId ===
     String(
       match.homeTeamId,
     )
       ? homeSeasonPlayers
-      : awaySeasonPlayers;
+      : awaySeasonPlayers).filter(entry => classifyAttendanceRoster([entry], players, [], match.seasonId, winnerTeamId, matchCompetitionId).current.length === 1);
 
   const winnerPresentPlayerIds =
     winnerRoster.map(
@@ -1052,12 +1074,12 @@ awayPenalties:
             );
 
       const winnerRoster =
-        winnerTeamId ===
+        (winnerTeamId ===
         String(
           match.homeTeamId,
         )
           ? homeSeasonPlayers
-          : awaySeasonPlayers;
+          : awaySeasonPlayers).filter(entry => classifyAttendanceRoster([entry], players, [], match.seasonId, winnerTeamId, matchCompetitionId).current.length === 1);
 
       const regularSeasonMatch =
       match as Match;
@@ -1854,6 +1876,15 @@ requiresExtraTimeBeforePenalties={
       {currentStep ===
         "attendance" && (
         <AttendanceStep
+          matchId={matchId}
+          competitionId={matchCompetitionId}
+          onReplaceTemporary={(side, oldId, target) => {
+            const teamId = String(side === "home" ? match.homeTeamId : match.awayTeamId);
+            const roster = side === "home" ? homeSeasonPlayers : awaySeasonPlayers;
+            const eligible = classifyAttendanceRoster(roster, players, [], match.seasonId, teamId, matchCompetitionId).current.find(p => p.id === target.id);
+            if (!eligible) throw Error("Giocatore non presente nella rosa attuale.");
+            setWizardData(replaceTemporaryAttendance(wizardData, side, teamId, oldId, eligible));
+          }}
           homeTeam={
             homeTeam
           }

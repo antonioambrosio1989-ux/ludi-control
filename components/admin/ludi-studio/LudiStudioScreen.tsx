@@ -29,6 +29,7 @@ import {
 import AppShell from "@/components/ui/AppShell";
 import { useCompetition } from "@/src/contexts/CompetitionContext";
 import { useStandings } from "@/src/hooks/useStandings";
+import { standingsThroughMatchweek } from "@/src/services/standings/OfficialPenaltyStandingsClient";
 import {
   calculateStandings,
 } from "@/src/services/standings/StandingsCalculator";
@@ -518,6 +519,8 @@ export default function LudiStudioScreen() {
 
   const {
     standings,
+    officialPenaltyHistory,
+    error: standingsError,
     matches,
     reports,
     isLoading: standingsLoading,
@@ -764,6 +767,8 @@ export default function LudiStudioScreen() {
   const standingsAtSelectedMatchweek =
     useMemo(
       () => {
+        if(standingsError)return [];
+        if(officialPenaltyHistory)return standingsThroughMatchweek(officialPenaltyHistory,selectedMatchweek);
         const matchesThroughMatchweek =
           matches.filter(
             (match) =>
@@ -810,6 +815,8 @@ export default function LudiStudioScreen() {
         reports,
         selectedMatchweek,
         currentSeason?.competitionId,
+        officialPenaltyHistory,
+        standingsError,
         standings,
       ],
     );
@@ -1635,6 +1642,7 @@ export default function LudiStudioScreen() {
 
   async function downloadAsset() {
     if (!template) return;
+    if(templateType==="standings"&&(standingsLoading||standingsError)){setError("Classifica ufficiale non disponibile.");return;}
 
     setIsSaving(true);
     setError(null);
@@ -2290,6 +2298,7 @@ export default function LudiStudioScreen() {
                     }
                     disabled={
                       loading ||
+                      (templateType==="standings"&&Boolean(standingsError)) ||
                       isSaving ||
                       (
                         (
@@ -2309,6 +2318,7 @@ export default function LudiStudioScreen() {
                   </button>
                 </div>
 
+                {templateType==="standings"&&standingsError?<p role="alert" className="mt-3 rounded-[12px] bg-red-50 p-3 text-sm font-bold text-red-700">{standingsError}</p>:null}
                 {message ? <p className="mt-3 rounded-[12px] bg-emerald-50 p-3 text-sm font-bold text-emerald-800">{message}</p> : null}
                 {error ? <p className="mt-3 rounded-[12px] bg-red-50 p-3 text-sm font-bold text-red-700">{error}</p> : null}
               </div>

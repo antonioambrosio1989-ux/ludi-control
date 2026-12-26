@@ -70,7 +70,8 @@ import type {
  * ============================================================
  */
 
-export default function AdminGamesScreen() {
+export default function AdminGamesScreen({ section = "games" }: { section?: "games" | "voting" }) {
+  const isVoting = section === "voting";
   const router =
     useRouter();
 
@@ -359,6 +360,11 @@ export default function AdminGamesScreen() {
     }
   }
 
+  const sectionGames = useMemo(
+    () => games.filter((game) => (game.gameType === "votazioni") === isVoting),
+    [games, isVoting],
+  );
+
   const {
     orderedGames,
     isSavingGame,
@@ -467,11 +473,13 @@ export default function AdminGamesScreen() {
             </p>
 
             <h1 className="mt-1 text-3xl font-black uppercase tracking-[-0.03em] text-[#06142E] sm:text-4xl">
-              Games
+              {isVoting ? "Votazioni" : "Games"}
             </h1>
 
             <p className="mt-2 max-w-3xl text-sm font-bold leading-6 text-[#06142E]/45">
-              Gestisci Games Season, accessi individuali e catalogo permanente dei giochi.
+              {isVoting
+                ? "Gestisci le votazioni, le relative impostazioni e gli accessi."
+                : "Gestisci Games Season, accessi individuali e catalogo permanente dei giochi."}
             </p>
           </div>
 
@@ -481,7 +489,7 @@ export default function AdminGamesScreen() {
             </span>
 
             <span className="rounded-full border border-[#06142E]/10 bg-white px-4 py-2 text-[10px] font-black uppercase text-[#06142E]/45">
-              {games.length} giochi
+              {sectionGames.length} {isVoting ? "votazioni" : "giochi"}
             </span>
           </div>
         </header>
@@ -509,7 +517,7 @@ export default function AdminGamesScreen() {
         )}
 
 
-        <AdminGamesSeasonSection
+        {!isVoting && <AdminGamesSeasonSection
           managedGamesSeason={
             managedGamesSeason
           }
@@ -547,15 +555,14 @@ export default function AdminGamesScreen() {
           onDeleteGamesSeason={
             handleDeleteGamesSeason
           }
-        />
+        />}
 
-        <AdminFreeGameAccessSection games={games} seasonId={activeGamesSeason?.id ?? null} seasonEndsAt={toGamesDate(activeGamesSeason?.endsAt)?.toISOString() ?? null} />
+        {!isVoting && <AdminFreeGameAccessSection games={sectionGames} seasonId={activeGamesSeason?.id ?? null} seasonEndsAt={toGamesDate(activeGamesSeason?.endsAt)?.toISOString() ?? null} />}
 
-        <DeferredSection label="Catalogo Games">
+        <DeferredSection label={isVoting ? "Votazioni" : "Catalogo Games"}>
           <AdminGamesCatalogSection
-          games={
-            games
-          }
+          section={section}
+          games={sectionGames}
           orderedGames={
             orderedGames
           }
@@ -647,17 +654,19 @@ export default function AdminGamesScreen() {
         />
         </DeferredSection>
 
+        {isVoting && <AdminFreeGameAccessSection games={sectionGames} seasonId={activeGamesSeason?.id ?? null} seasonEndsAt={toGamesDate(activeGamesSeason?.endsAt)?.toISOString() ?? null} />}
+
         {/*
          * Nessun archivio Games Season.
          *
          * I documenti scaduti restano nel database come storico
          * tecnico, ma non vengono mostrati né riattivati.
          */}
-        <p className="pb-2 text-center text-[9px] font-bold text-[#06142E]/20">
+        {!isVoting && <p className="pb-2 text-center text-[9px] font-bold text-[#06142E]/20">
           {gamesSeasons.length > 0
             ? "Le Games Season scadute non vengono mostrate nell'area amministrativa."
             : ""}
-        </p>
+        </p>}
       </div>
     </AppShell>
   );

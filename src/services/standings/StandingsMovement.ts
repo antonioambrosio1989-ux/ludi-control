@@ -44,7 +44,9 @@ export function buildStandingsMovementMap({
   matches,
   reports,
   competitionId,
+  previousDeductions,
 }: {
+  previousDeductions?: (matchIds: ReadonlySet<string>) => ReadonlyMap<string,number>;
   standings:
     StandingRow[];
 
@@ -260,6 +262,7 @@ export function buildStandingsMovementMap({
         competitionId,
 
         teamIds,
+        penaltyDeductions: previousDeductions?.(previousMatchIds),
       },
     );
 

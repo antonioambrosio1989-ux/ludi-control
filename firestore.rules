@@ -630,6 +630,18 @@ service cloud.firestore {
       return 'sp_' + ('["' + seasonId + '","' + playerId + '"]').toUtf8().toBase64().replace('=+$', '');
     }
 
+    // M04: mirror IndividualDeletionTombstone.ts for the entire accepted ID domain.
+    // These documents are never readable or writable by a browser, even by admins.
+    match /individualPlayerSeasonTombstones/{path=**} { allow read, write: if false; }
+    match /individualPlayerDeletionArchives/{path=**} { allow read, write: if false; }
+    function individualSeasonReferenceAvailable(seasonId, playerId) {
+      return seasonId is string && playerId is string
+        && seasonId.size() > 0 && playerId.size() > 0
+        && (!(seasonId.matches('^[A-Za-z0-9_-]{1,180}$')
+           && playerId.matches('^[A-Za-z0-9_-]{1,180}$'))
+          || !existsAfter(/databases/$(database)/documents/individualPlayerSeasonTombstones/$(canonicalRegistryKey(seasonId, playerId))));
+    }
+
     function registryPath(seasonId, playerId) {
       return /databases/$(database)/documents/seasonPlayerKeys/$(canonicalRegistryKey(seasonId, playerId));
     }
@@ -672,6 +684,8 @@ service cloud.firestore {
         && validRegistryIds(request.resource.data.seasonId, request.resource.data.playerId)
         && request.resource.data.seasonPlayerId is string
         && request.resource.data.seasonPlayerId.matches('[A-Za-z0-9_-]{1,120}')
+        && individualSeasonReferenceAvailable(request.resource.data.seasonId, request.resource.data.playerId)
+        && playerMergeIdAvailable(request.resource.data.playerId)
         && keyId == canonicalRegistryKey(request.resource.data.seasonId, request.resource.data.playerId)
         && !exists(rosterPath(request.resource.data.seasonPlayerId))
         && existsAfter(rosterPath(request.resource.data.seasonPlayerId))
@@ -708,6 +722,7 @@ service cloud.firestore {
         ])
         && request.resource.data.status in ['active', 'inactive']
         && resource.data.status in ['active', 'inactive']
+        && individualSeasonReferenceAvailable(resource.data.seasonId, resource.data.playerId)
         // R5.5E: preserve inactive historical orphans, but never reactivate them.
         && (resource.data.status != 'inactive'
           || request.resource.data.status != 'active'
@@ -867,7 +882,8 @@ service cloud.firestore {
         if true;
 
       allow create, update: if playerMergeClientWritesUnlocked() && isAdmin()
-        && playerMergeReferenceAvailable(request.resource.data.playerId);
+        && playerMergeReferenceAvailable(request.resource.data.playerId)
+        && individualSeasonReferenceAvailable(request.resource.data.seasonId, request.resource.data.playerId);
       allow delete: if playerMergeClientWritesUnlocked() && isAdmin();
     }
 
@@ -900,7 +916,8 @@ service cloud.firestore {
           || request.resource.data.get('playerId', null) == ''
           || (request.resource.data.playerId is string
             && request.resource.data.playerId.matches('^[^[:space:]](.*[^[:space:]])?$')
-            && playerMergeReferenceAvailable(request.resource.data.playerId)));
+            && playerMergeReferenceAvailable(request.resource.data.playerId)
+            && individualSeasonReferenceAvailable(request.resource.data.seasonId, request.resource.data.playerId)));
       allow delete: if playerMergeClientWritesUnlocked() && isAdmin();
     }
 
@@ -1001,14 +1018,16 @@ service cloud.firestore {
     match /disciplinaryRecords/{documentId} {
       allow read: if isAdmin();
       allow create, update: if playerMergeClientWritesUnlocked() && isAdmin()
-        && playerMergeReferenceAvailable(request.resource.data.playerId);
+        && playerMergeReferenceAvailable(request.resource.data.playerId)
+        && individualSeasonReferenceAvailable(request.resource.data.seasonId, request.resource.data.playerId);
       allow delete: if playerMergeClientWritesUnlocked() && isAdmin();
     }
 
     match /disciplinarySuspensions/{documentId} {
       allow read: if isAdmin();
       allow create, update: if playerMergeClientWritesUnlocked() && isAdmin()
-        && playerMergeReferenceAvailable(request.resource.data.playerId);
+        && playerMergeReferenceAvailable(request.resource.data.playerId)
+        && individualSeasonReferenceAvailable(request.resource.data.seasonId, request.resource.data.playerId);
       allow delete: if playerMergeClientWritesUnlocked() && isAdmin();
     }
 

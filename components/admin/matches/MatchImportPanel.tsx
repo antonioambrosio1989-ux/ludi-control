@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import AppShell from "@/components/ui/AppShell";
 import CalendarReorganizationPreview, { type ReorganizationPreviewSnapshot } from "./CalendarReorganizationPreview";
+import { buildScheduleBoard, type BoardMark } from "@/src/services/calendar/LudiScheduleBoardStatus";
 import { getCalendarMatchweek } from "@/src/services/calendar/CalendarPlacement";
 import { requiresProtectedCalendar } from "@/src/services/calendar/CalendarRoutineOperations";
 import { optimizeLudiSchedule, LUDI_BYE_TEAM_ID, type OptimizedCalendar } from "@/src/services/calendar/LudiScheduleOptimizer";
@@ -660,7 +661,7 @@ export default function MatchImportPanel({
 
   const boardTeams = useMemo(() =>
     targetSeasonTeams.length % 2 === 1
-      ? [...targetSeasonTeams, { id: LUDI_BYE_TEAM_ID, name: "RIPOSO", shortName: "RIP" }]
+      ? [...targetSeasonTeams, { id: LUDI_BYE_TEAM_ID, name: "RIPOSO", shortName: "RIPOSO" }]
       : targetSeasonTeams,
     [targetSeasonTeams],
   );
@@ -1035,7 +1036,8 @@ export default function MatchImportPanel({
         await FirebaseMatchRepository.getBySeason(
           targetSeasonId,
         );
-      const matchesForByes = [...matches, ...getKnownLegacyByeMatches(matches)];
+      const regularMatches = matches.filter(match => !match.matchType || match.matchType === "regularSeason");
+      const matchesForByes = [...regularMatches, ...getKnownLegacyByeMatches(regularMatches)];
 
       // Il tabellone mostra virtualmente RIPOSO gia scontato da chi
       // aveva affrontato Bristol (o altre ritirate), senza riscrivere gare.
@@ -1048,12 +1050,9 @@ export default function MatchImportPanel({
           })
         : [];
       const virtualHistory: Match[] = historicByes
-        .filter((bye) => bye.sourceMatchId !== undefined)
         .filter((bye) => !matchesForByes.some((match) =>
-          match.status === "cancelled" &&
           match.matchweek === bye.matchweek &&
-          String(match.homeTeamId) === bye.teamId &&
-          String(match.awayTeamId) === LUDI_BYE_TEAM_ID))
+          pairKey(String(match.homeTeamId), String(match.awayTeamId)) === pairKey(bye.teamId, LUDI_BYE_TEAM_ID)))
         .map((bye) => ({
           id: `virtual-bye-${bye.matchweek}-${bye.teamId}`,
           seasonId: targetSeasonId,
@@ -1070,7 +1069,7 @@ export default function MatchImportPanel({
         }));
       setBoardMatches([
         ...matchesForByes.filter((match) => match.status !== "cancelled" ||
-          String(match.awayTeamId) === LUDI_BYE_TEAM_ID),
+          (String(match.homeTeamId) === LUDI_BYE_TEAM_ID || String(match.awayTeamId) === LUDI_BYE_TEAM_ID)),
         ...virtualHistory,
       ]);
 
@@ -2231,43 +2230,17 @@ function ScheduleBoard({
       ],
     );
 
-  const scheduledCounts =
-    useMemo(
-      () => {
-        const counts =
-          new Map<
-            string,
-            number
-          >();
-
-        for (
-          const match of
-          matches
-        ) {
-          const key =
-            pairKey(
-              String(
-                match.homeTeamId,
-              ),
-              String(
-                match.awayTeamId,
-              ),
-            );
-
-          counts.set(
-            key,
-            (counts.get(
-              key,
-            ) ?? 0) + 1,
-          );
-        }
-
-        return counts;
-      },
-      [
-        matches,
-      ],
-    );
+  const board = useMemo(
+    () => buildScheduleBoard(matches, orderedTeams.map(team => String(team.id))),
+    [matches, orderedTeams],
+  );
+  const marks: Record<BoardMark, { label: string; color: string }> = {
+    scheduled: { label: "Programmata / in corso", color: "text-black" },
+    played: { label: "Giocata", color: "text-green-700" },
+    postponed: { label: "Rinviata", color: "text-orange-700" },
+    walkover: { label: "A tavolino", color: "text-red-700" },
+    byeCompleted: { label: "Riposo scontato", color: "text-gray-500" },
+  };
 
   const selectedTeamIds =
     useMemo(
@@ -2316,53 +2289,6 @@ function ScheduleBoard({
     columnTeamId: string,
   ) {
     return `${rowTeamId}|${columnTeamId}`;
-  }
-
-  function isScheduledCell(
-    rowIndex: number,
-    columnIndex: number,
-    rowTeamId: string,
-    columnTeamId: string,
-  ) {
-    const count =
-      scheduledCounts.get(
-        pairKey(
-          rowTeamId,
-          columnTeamId,
-        ),
-      ) ?? 0;
-
-    if (
-      count <= 0
-    ) {
-      return false;
-    }
-
-    if (
-      !isDoubleRound
-    ) {
-      return (
-        rowIndex <
-        columnIndex
-      );
-    }
-
-    if (
-      count >= 2
-    ) {
-      return true;
-    }
-
-    /*
-     * Championship:
-     * la prima partita già prevista occupa la prima metà
-     * del tabellone; la seconda metà resta disponibile
-     * per il ritorno finché non viene programmato.
-     */
-    return (
-      rowIndex <
-      columnIndex
-    );
   }
 
   function togglePair(
@@ -2476,9 +2402,11 @@ function ScheduleBoard({
           Giallo = selezionata
         </span>
 
-        <span className="rounded-full border border-[#06142E]/20 bg-white px-3 py-2 text-[#06142E]">
-          X = già in calendario
-        </span>
+        {Object.entries(marks).map(([key, mark]) => (
+          <span key={key} className="rounded-full border border-[#06142E]/20 bg-white px-3 py-2 text-[#06142E]">
+            <span className={mark.color}>X</span> = {mark.label}
+          </span>
+        ))}
 
         <span className="rounded-full bg-black px-3 py-2 text-white">
           Nero = non utilizzabile
@@ -2581,15 +2509,8 @@ function ScheduleBoard({
                           rowIndex >
                             columnIndex;
 
-                        const scheduled =
-                          !sameTeam &&
-                          !mirroredBlocked &&
-                          isScheduledCell(
-                            rowIndex,
-                            columnIndex,
-                            rowTeamId,
-                            columnTeamId,
-                          );
+                        const entry = board.cell(rowIndex, columnIndex, rowTeamId, columnTeamId, isDoubleRound);
+                        const scheduled = Boolean(entry);
 
                         const key =
                           cellKey(
@@ -2629,16 +2550,17 @@ function ScheduleBoard({
                                 unavailable
                                   ? "cursor-not-allowed border-black bg-black text-black"
                                   : scheduled
-                                    ? "cursor-not-allowed border-[#06142E]/15 bg-[#06142E]/[0.06] text-[#06142E]"
+                                    ? `cursor-not-allowed border-[#06142E]/15 bg-[#06142E]/[0.06] ${entry ? marks[entry.mark].color : "text-black"}`
                                     : selected
                                       ? "border-amber-300 bg-amber-100 text-amber-900"
                                       : "border-[#06142E]/10 bg-white text-[#06142E]/30 hover:bg-[#06142E]/[0.03]"
                               }`}
+                              title={entry ? `${marks[entry.mark].label} · MW ${entry.matchweek}` : undefined}
                               aria-label={
                                 unavailable
                                   ? "Cella non utilizzabile"
                                   : scheduled
-                                    ? "Partita già prevista in calendario"
+                                    ? (entry ? `${marks[entry.mark].label} · MW ${entry.matchweek}` : "Partita già prevista in calendario")
                                     : selected
                                       ? "Deseleziona incrocio"
                                       : "Seleziona incrocio"
@@ -2660,6 +2582,11 @@ function ScheduleBoard({
         </table>
       </div>
 
+      {board.extraPairs > 0 && (
+        <p role="status" className="mt-3 text-xs font-bold text-red-700">
+          Attenzione: alcuni incroci hanno più di due gare registrate. Verificare il calendario.
+        </p>
+      )}
       {isDoubleRound && (
         <p className="mt-4 text-xs font-bold leading-5 text-[#06142E]/45">
           Championship: le due metà della matrice rappresentano i due cicli di incontri. La selezione di una cella non modifica la cella speculare.

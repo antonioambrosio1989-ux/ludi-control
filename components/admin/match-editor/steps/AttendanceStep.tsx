@@ -14,9 +14,10 @@ import {
 
 import {
   createTemporaryGoalkeeperId,
-  parseTemporaryGoalkeeperId,
-  parseTemporaryLineupGuestId,
+  isArchivedMatchPlayerId,
 } from "@/src/services/match/TemporaryMatchPlayer";
+
+import {classifyAttendanceRoster,createManualTemporaryPlayer,type AttendancePlayer} from "@/src/services/match/MatchAttendanceRoster";
 
 import type {
   SeasonPlayer,
@@ -26,22 +27,16 @@ import type {
   Team,
 } from "@/src/types/Team";
 
-type AttendanceRosterPlayer = {
-  id: string;
-  name: string;
-
-  role:
-    SeasonPlayer["role"];
-
-  shirtNumber?: number;
-  temporary?: boolean;
-};
+type AttendanceRosterPlayer = AttendancePlayer;
 
 type Props = {
   homeTeam?: Team;
   awayTeam?: Team;
 
   seasonId: string;
+  matchId: string;
+  competitionId?: string;
+  onReplaceTemporary: (side:TeamTab, oldId:string, target:AttendancePlayer)=>void;
 
   homeRoster:
     SeasonPlayer[];
@@ -78,6 +73,9 @@ type TeamTab =
 
 export default function AttendanceStep({
   seasonId,
+  matchId,
+  competitionId,
+  onReplaceTemporary,
 
   homeTeam,
   awayTeam,
@@ -201,101 +199,33 @@ export default function AttendanceStep({
       string | null
     >(null);
 
-  const currentRoster =
-    useMemo<
-      AttendanceRosterPlayer[]
-    >(() => {
-      const seasonRoster =
-        currentSeasonRoster.map(
-          (
-            seasonPlayer,
-          ) => {
-            const player =
-              players.find(
-                (
-                  currentPlayer,
-                ) =>
-                  String(
-                    currentPlayer.id,
-                  ) ===
-                  String(
-                    seasonPlayer.playerId,
-                  ),
-              );
+  const attendance=useMemo(()=>classifyAttendanceRoster(currentSeasonRoster,players,currentPresentPlayerIds,seasonId,String(currentTeam?.id??""),competitionId),[currentSeasonRoster,players,currentPresentPlayerIds,seasonId,currentTeam?.id,competitionId]);
+  const currentRoster=[...attendance.current,...attendance.temporary];
+  const [guestOpen,setGuestOpen]=useState(false);
+  const [guestFirst,setGuestFirst]=useState("");
+  const [guestLast,setGuestLast]=useState("");
+  const [guestRole,setGuestRole]=useState<"Difensore"|"Attaccante">("Attaccante");
+  const [guestError,setGuestError]=useState("");
+  const [replaceId,setReplaceId]=useState("");
+  const [replaceTarget,setReplaceTarget]=useState("");
+  const [replaceError,setReplaceError]=useState("");
+  const selectedGuest=attendance.temporary.find(p=>p.id===replaceId&&!isArchivedMatchPlayerId(p.id));
+  const replacementCandidates=attendance.current.filter(p=>p.role===selectedGuest?.role&&!currentPresentPlayerIds.includes(p.id));
 
-            return {
-              id:
-                seasonPlayer.playerId,
+  function addManualGuest(){
+    try{
+      if(!currentTeam)throw Error("Squadra non disponibile.");
+      const id=createManualTemporaryPlayer(String(currentTeam.id),matchId,guestFirst,guestLast,guestRole,crypto.randomUUID());
+      updateCurrentPresentPlayers([...currentPresentPlayerIds,id]);
+      setGuestFirst("");setGuestLast("");setGuestOpen(false);setGuestError("");
+    }catch(e){setGuestError(e instanceof Error?e.message:"Inserimento non riuscito.");}
+  }
 
-              name:
-                player
-                  ? `${player.firstName} ${player.lastName}`.trim()
-                  : "Giocatore senza nome",
-
-              role:
-                seasonPlayer.role,
-
-              shirtNumber:
-                seasonPlayer.shirtNumber,
-            };
-          },
-        );
-
-      const temporaryGoalkeepers =
-        currentPresentPlayerIds.flatMap(
-          (
-            playerId,
-          ) => {
-            const temporary =
-              parseTemporaryGoalkeeperId(
-                playerId,
-              );
-
-            if (
-              !temporary ||
-              String(
-                temporary.teamId,
-              ) !==
-                String(
-                  currentTeam?.id ??
-                    "",
-                )
-            ) {
-              return [];
-            }
-
-            return [
-              {
-                id:
-                  temporary.id,
-                name:
-                  temporary.name,
-                role:
-                  "Portiere" as const,
-                temporary:
-                  true,
-              },
-            ];
-          },
-        );
-
-      const temporaryLineupGuests = currentPresentPlayerIds.flatMap((playerId) => {
-        const guest = parseTemporaryLineupGuestId(playerId);
-        if (!guest || String(guest.teamId) !== String(currentTeam?.id ?? "")) return [];
-        return [{ id: guest.id, name: guest.name, role: guest.role, temporary: true }];
-      });
-
-      return [
-        ...seasonRoster,
-        ...temporaryGoalkeepers,
-        ...temporaryLineupGuests,
-      ];
-    }, [
-      currentSeasonRoster,
-      currentPresentPlayerIds,
-      currentTeam?.id,
-      players,
-    ]);
+  function switchTeam(team:TeamTab){
+    setActiveTeam(team);setGuestOpen(false);setGuestFirst("");setGuestLast("");setGuestError("");
+    setShowTemporaryGoalkeeperForm(false);setTemporaryGoalkeeperFirstName("");setTemporaryGoalkeeperLastName("");setTemporaryGoalkeeperError(null);
+    setReplaceId("");setReplaceTarget("");setReplaceError("");
+  }
 
   const canContinue =
     homePresentPlayerIds.length >
@@ -348,15 +278,11 @@ export default function AttendanceStep({
   }
 
   function selectAllCurrentTeam() {
-    updateCurrentPresentPlayers(
-      currentRoster.map(
-        (player) =>
-          player.id,
-      ),
-    );
+    updateCurrentPresentPlayers([...new Set([...currentPresentPlayerIds,...attendance.current.map(p=>p.id)])]);
   }
 
   function clearCurrentTeam() {
+    if ((attendance.historical.length || attendance.unresolved.length) && !window.confirm("Rimuovere anche le presenze storiche e i riferimenti già salvati?")) return;
     updateCurrentPresentPlayers(
       [],
     );
@@ -557,9 +483,7 @@ export default function AttendanceStep({
               homePresentPlayerIds.length
             }
             onClick={() =>
-              setActiveTeam(
-                "home",
-              )
+              switchTeam("home")
             }
           />
 
@@ -575,9 +499,7 @@ export default function AttendanceStep({
               awayPresentPlayerIds.length
             }
             onClick={() =>
-              setActiveTeam(
-                "away",
-              )
+              switchTeam("away")
             }
           />
         </div>
@@ -787,6 +709,7 @@ export default function AttendanceStep({
         <button
           type="button"
           onClick={() => {
+            setGuestOpen(false);
             setShowTemporaryGoalkeeperForm(
               (
                 currentValue,
@@ -864,6 +787,33 @@ export default function AttendanceStep({
             </button>
           </div>
         )}
+
+        <button type="button" className="mt-3 w-full rounded-[13px] border border-dashed border-amber-400/70 bg-amber-50 px-4 py-3 text-xs font-black uppercase text-amber-800"
+          onClick={()=>{setShowTemporaryGoalkeeperForm(false);setGuestError("");setGuestOpen(v=>!v)}}>{guestOpen?"Chiudi giocatore provvisorio":"+ Aggiungi giocatore provvisorio"}</button>
+        {guestOpen&&<div className="mt-3 space-y-3 rounded-[13px] border border-amber-200 bg-amber-50 p-4">
+          <p className="text-xs font-bold text-amber-800">Solo per questa partita. Nessun profilo o tesseramento verrà creato.</p>
+          <div className="grid grid-cols-2 gap-3"><input className="ludi-input min-w-0" aria-label="Nome provvisorio" placeholder="Nome" maxLength={60} value={guestFirst} onChange={e=>setGuestFirst(e.target.value)}/><input className="ludi-input min-w-0" aria-label="Cognome provvisorio" placeholder="Cognome" maxLength={60} value={guestLast} onChange={e=>setGuestLast(e.target.value)}/></div>
+          <select className="ludi-input" aria-label="Ruolo provvisorio" value={guestRole} onChange={e=>setGuestRole(e.target.value==="Difensore"?"Difensore":"Attaccante")}><option>Difensore</option><option>Attaccante</option></select>
+          {guestError&&<p role="alert" className="text-xs text-red-700">{guestError}</p>}
+          <button type="button" className="h-12 w-full rounded-[13px] bg-amber-500 text-sm font-black uppercase text-[#06142E]" onClick={addManualGuest}>Schiera giocatore provvisorio</button>
+        </div>}
+        {attendance.historical.length>0&&<div className="mt-3 rounded-xl bg-slate-100 p-3">
+          <h3 className="text-xs font-black">Presenze già registrate · fuori rosa attuale</h3>
+          {attendance.historical.map(p=><div key={p.id} className="mt-2 flex items-center justify-between gap-2 text-sm"><span>{p.name} · {p.role}</span><button type="button" className="text-xs font-bold text-red-700" onClick={()=>togglePlayer(p.id)}>Rimuovi presenza</button></div>)}
+        </div>}
+        {attendance.unresolved.length>0&&<div className="mt-3 rounded-xl bg-amber-50 p-3">
+          <h3 className="text-xs font-black text-amber-900">Presenze già registrate da verificare</h3>
+          <p className="text-xs text-amber-800">Non appartengono alla rosa selezionabile. Non vengono rimosse automaticamente.</p>
+          {attendance.unresolved.map(id=><div key={id} className="mt-2 flex items-center justify-between gap-2 text-xs"><span className="break-all">Riferimento {id}</span><button type="button" className="shrink-0 font-bold text-red-700" onClick={()=>togglePlayer(id)}>Rimuovi presenza</button></div>)}
+        </div>}
+        {attendance.temporary.some(p=>!isArchivedMatchPlayerId(p.id))&&<details className="mt-3 space-y-2 rounded-xl border border-slate-200 p-3">
+          <summary className="text-xs font-black">Sostituisci provvisorio con un tesserato</summary>
+          <p className="text-xs text-slate-600">Solo questo tabellino: conserva voto, gol, assist e cartellini. I premi settimanali già pubblicati non vengono modificati.</p>
+          <select className="ludi-input" aria-label="Provvisorio da sostituire" value={replaceId} onChange={e=>{setReplaceId(e.target.value);setReplaceTarget("");setReplaceError("")}}><option value="">Seleziona provvisorio</option>{attendance.temporary.filter(p=>!isArchivedMatchPlayerId(p.id)).map(p=><option key={p.id} value={p.id}>{p.name} · {p.role}</option>)}</select>
+          <select className="ludi-input" aria-label="Tesserato sostitutivo" value={replaceTarget} onChange={e=>setReplaceTarget(e.target.value)}><option value="">Seleziona tesserato dello stesso ruolo</option>{replacementCandidates.map(p=><option key={p.id} value={p.id}>{p.name}</option>)}</select>
+          {replaceError&&<p role="alert" className="text-xs text-red-700">{replaceError}</p>}
+          <button type="button" disabled={!selectedGuest||!replacementCandidates.some(p=>p.id===replaceTarget)} className="rounded-xl bg-[#06142E] px-3 py-2 text-xs font-bold text-white disabled:opacity-40" onClick={()=>{const target=replacementCandidates.find(p=>p.id===replaceTarget);if(!selectedGuest||!target)return;if(!window.confirm("Sostituire "+selectedGuest.name+" con "+target.name+" in questo tabellino?"))return;try{onReplaceTemporary(activeTeam,selectedGuest.id,target);setReplaceId("");setReplaceTarget("");setReplaceError("")}catch(e){setReplaceError(e instanceof Error?e.message:"Sostituzione non riuscita.")}}}>Sostituisci nel tabellino</button>
+        </details>}
 
         <div className="mt-5 space-y-5">
           <RoleGroup
@@ -956,9 +906,7 @@ export default function AttendanceStep({
             activeTeam ===
             "home"
           ) {
-            setActiveTeam(
-              "away",
-            );
+            switchTeam("away");
 
             return;
           }

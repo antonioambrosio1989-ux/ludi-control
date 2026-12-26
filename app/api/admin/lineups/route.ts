@@ -1,3 +1,5 @@
+import { assertLineupSeasonReferencesAvailable } from "@/src/services/player/IndividualDeletionLineupWriteGuard";
+import { SEASON_ARCHIVED_CODE, SEASON_ARCHIVED_MESSAGE } from "@/src/services/player/IndividualDeletionSeasonWriteGuard";
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue, type DocumentData, type DocumentReference, type Transaction } from "firebase-admin/firestore";
 import { createHash } from "node:crypto";
@@ -108,6 +110,7 @@ export async function POST(request: NextRequest) {
         const original = oldGuests.find((guest) => guest.id === guestId);
         if (!original || original.name !== expectedGuestName)
           throw new Error("Giocatore cambiato da un altro amministratore: aggiorna la schermata.");
+        await assertLineupSeasonReferencesAvailable(adminDb, tx, seasonId, { guestPlayers: [original] });
         const previousApproved = stringIds(oldSide.approvedGuestIds);
         if (previousApproved.includes(guestId)) return;
         if (typeof original.firstName === "string" && original.firstName.trim() && typeof original.lastName === "string" && original.lastName.trim())
@@ -183,6 +186,7 @@ export async function POST(request: NextRequest) {
         const existing = oldGuests.find((guest) => guest.id === guestId);
         if (!existing || existing.name !== expectedGuestName)
           throw new Error("Il nominativo è stato modificato: aggiorna la pagina prima di salvare.");
+        await assertLineupSeasonReferencesAvailable(adminDb, tx, seasonId, { guestPlayers: [existing] });
         const updatedGuests = oldGuests.map((guest) => guest.id === guestId
           ? { ...guest, name, lastName: formattedLast, firstName: formattedFirst || null, normalizedName,
                birthYear: cleanedBirthYear, role: role ?? guest.role ?? null, shirtNumber: cleanedShirtNumber }
@@ -346,6 +350,12 @@ export async function POST(request: NextRequest) {
             (await tx.get(adminDb.doc(`playerMergeTombstones/${selectedGoalkeeper}`))).exists)
           throw new Error(PLAYER_MERGE_MISSING);
       }
+      await assertLineupSeasonReferencesAvailable(adminDb, tx, seasonId, {
+        ...old, playerIds, guestPlayers: guests, goalkeeperId: selectedGoalkeeper || null,
+      });
+      if (requestSnap.exists) await assertLineupSeasonReferencesAvailable(adminDb, tx, seasonId, {
+        ...requestSnap.data(), playerIds, guestPlayers: guests, goalkeeperId: selectedGoalkeeper || null,
+      });
       const status = (playerIds as string[]).length + guests.length >= 5 ? "published" : "needs_review";
       const writes = lineupWrites(tx, new Map([[lineupRef.path, lineupSnap.data()], [requestRef.path, requestSnap.data()]]));
       const changedAt = FieldValue.serverTimestamp();
@@ -368,6 +378,8 @@ export async function POST(request: NextRequest) {
     });
     return NextResponse.json({ ok: true }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
+    if (error instanceof Error && error.message === SEASON_ARCHIVED_CODE)
+      return errorResponse(SEASON_ARCHIVED_MESSAGE, 409);
     if (error instanceof Error && error.message === PLAYER_MERGE_BUSY)
       return errorResponse("Unione o ripristino giocatori in corso: riprovare dopo la conclusione.", 409);
     if (error instanceof Error && error.message === PLAYER_MERGE_MISSING)

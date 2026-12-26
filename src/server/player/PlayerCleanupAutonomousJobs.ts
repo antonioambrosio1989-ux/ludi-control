@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { FieldPath, FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
 import { parseCleanupPreviewSelection } from "../../services/player/PlayerCleanupPreviewModel";
 import { assertFinalContext } from "./PlayerCleanupMaintenanceGate";
-import { assertExclusivePlayerWriteAvailable, PLAYER_WRITE_MUTEX } from "./PlayerWriteCoordination";
+import { assertExclusivePlayerWriteAvailable, assertPlayerWriteUnlocked, PLAYER_WRITE_MUTEX } from "./PlayerWriteCoordination";
 
 // A3D: emulator-only state machine. No HTTP entrypoint.
 // The caller must supply an authenticated UID, never one taken from a request body.
@@ -128,7 +128,7 @@ export async function createJob(db: Firestore, actor: string, id: string, input:
   if(assertAutonomousJobWorker(db)==="production")assertAutonomousJobIds(db,selection.playerIds);
   const selectionPayload=Buffer.from(JSON.stringify(selection),"utf8");
   return db.runTransaction(async tx => {
-    await active(db,tx,actor);
+    await active(db,tx,actor); await assertPlayerWriteUnlocked(db,tx);
     const snap = await tx.get(r);
     if (snap.exists) { const j = decode(snap.data(),id); owner(j,actor); same(j,b); return view(j); }
     const now = Date.now();
@@ -168,7 +168,7 @@ export async function listStoredJobs(db:Firestore,actor:string,afterId?:string):
 export async function confirmJob(db: Firestore, actor: string, id: string, input: JobBinding): Promise<JobView> {
   assertAutonomousJobContext(db); const b=binding(input);
   return db.runTransaction(async tx => {
-    await active(db,tx,actor); const j=await read(db,tx,id); owner(j,actor); same(j,b); fresh(j);
+    await active(db,tx,actor); await assertPlayerWriteUnlocked(db,tx); const j=await read(db,tx,id); owner(j,actor); same(j,b); fresh(j);
     if (j.status === "queued") return view(j);
     state(j,"awaiting_confirmation");
     tx.update(ref(db,id),{status:"queued"}); return view({...j,status:"queued"});
@@ -177,7 +177,7 @@ export async function confirmJob(db: Firestore, actor: string, id: string, input
 export async function cancelJob(db: Firestore, actor: string, id: string): Promise<JobView> {
   assertAutonomousJobContext(db);
   return db.runTransaction(async tx => {
-    await active(db,tx,actor); const j=await read(db,tx,id); owner(j,actor);
+    await active(db,tx,actor); await assertPlayerWriteUnlocked(db,tx); const j=await read(db,tx,id); owner(j,actor);
     if (j.status === "cancelled") return view(j);
     if (j.status !== "awaiting_confirmation" && j.status !== "queued") throw Error("JOB_INVALID_STATE");
     tx.update(ref(db,id),{status:"cancelled"}); return view({...j,status:"cancelled"});

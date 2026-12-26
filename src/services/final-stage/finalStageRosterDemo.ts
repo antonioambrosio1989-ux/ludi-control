@@ -1,3 +1,4 @@
+import { assertSeasonPlayerWritesAvailable } from "../player/IndividualDeletionSeasonWriteGuard";
 import { eligibleFinalStageMembership } from "./finalStageRosterEligibility";
 import { assertProductionOperationalDb, operationalSeasonIdentityAllowed, productionOperationalApiEnabled, productionPlayerCompetitionMatches, productionSeasonCompetitionId, type OperationalMode } from "../operations/productionOperationalEnvironment";
 import { FieldValue, type Firestore, type Transaction } from "firebase-admin/firestore";
@@ -87,6 +88,7 @@ async function writeFinalStageRoster(db: Firestore, request: Request, validId: I
     await assertPlayerMergeUnlocked(db, tx);
     await assertLocalUiShadowAbsent(db, tx, mode);
     await assertExistingRosterPlayers(db, tx, [...seen]);
+    await assertSeasonPlayerWritesAvailable(db, tx, seasonId, [...seen]);
     const seasonRef = db.doc(`seasons/${seasonId}`);
     const season = await tx.get(seasonRef);
     // Match explicit writable lifecycle states, while retaining stricter demo checks.
@@ -125,6 +127,7 @@ async function writeFinalStageRoster(db: Firestore, request: Request, validId: I
       throw new Error("FINAL_STAGE_DUPLICATE");
     const count = removed.length + players.length;
     if (count > 500) throw new Error("FINAL_STAGE_ATOMIC_LIMIT");
+    await assertSeasonPlayerWritesAvailable(db, tx, seasonId, removed.map(d => d.get("playerId")));
     if (!count) return { created: 0, removed: 0 };
     const rows = players.map(row => ({ seasonId, teamId: row.teamId, playerId: row.playerId,
       role: row.role, shirtNumber: row.shirtNumber ?? null,
@@ -180,6 +183,7 @@ async function editFinalStageRoster(db: Firestore, request: EditRequest, validId
     if (!existing.exists || existing.get("seasonId") !== request.seasonId || !validId(playerId))
       throw new Error("FINAL_STAGE_DEMO_REGISTRATION_NOT_FOUND");
     if (playerId !== request.expectedPlayerId) throw new Error("FINAL_STAGE_STALE_IDENTITY");
+    await assertSeasonPlayerWritesAvailable(db, tx, request.seasonId, [playerId]);
     const seasonRef = db.doc(`seasons/${request.seasonId}`);
     const season = await tx.get(seasonRef);
     if (!season.exists || !operationalSeasonIdentityAllowed(mode, season.get("synthetic")) ||

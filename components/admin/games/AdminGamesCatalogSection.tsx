@@ -20,6 +20,7 @@ import type {
 } from "@/src/types/GamesGame";
 
 type Props = {
+  section: "games" | "voting";
   games:
     GamesGame[];
 
@@ -151,6 +152,7 @@ type Props = {
 };
 
 export default function AdminGamesCatalogSection({
+  section,
   games,
   orderedGames,
   gamesError,
@@ -181,6 +183,8 @@ export default function AdminGamesCatalogSection({
   onCancelEditGame,
   onSaveGameEdit,
 }: Props) {
+  const isVoting = section === "voting";
+  const visibleOrderedGames = orderedGames.filter((game) => (game.gameType === "votazioni") === isVoting);
   const handleCancelGameOrder =
     onCancelGameOrder;
 
@@ -231,18 +235,18 @@ export default function AdminGamesCatalogSection({
             </p>
 
             <h2 className="mt-2 text-2xl font-black uppercase text-[#06142E]">
-              Giochi
+              {isVoting ? "Votazioni" : "Giochi"}
             </h2>
 
             <p className="mt-2 text-sm font-bold leading-6 text-[#06142E]/45">
-              I 5 Games sono già definiti e restano nel catalogo. Puoi modificarne impostazioni e ordine oppure azzerare i dati operativi per farli ripartire da zero.
+              {isVoting ? "Apri le votazioni per gestire le singole categorie, i candidati e i risultati." : "Modifica le impostazioni dei giochi oppure azzera i dati operativi per farli ripartire da zero."}
             </p>
           </div>
 
           <div className="mt-6">
             <div className="flex items-end justify-between gap-3">
               <p className="text-xs font-black uppercase text-[#06142E]">
-                Games disponibili
+                {isVoting ? "Votazioni disponibili" : "Games disponibili"}
               </p>
 
               <span className="text-xs font-black text-[#06142E]/35">
@@ -251,7 +255,7 @@ export default function AdminGamesCatalogSection({
             </div>
 
             <p className="mt-2 text-[9px] font-bold leading-4 text-[#06142E]/35">
-              Usa le frecce per preparare il nuovo ordine. Le modifiche vengono applicate al Catalogo pubblico solo quando premi &quot;Salva ordine&quot;.
+              Le frecce modificano la posizione nel catalogo pubblico complessivo, comprese le voci dell’altra sezione. Premi &quot;Salva ordine&quot; per applicare.
             </p>
 
             <div className="mt-3 grid grid-cols-2 gap-2">
@@ -300,19 +304,18 @@ export default function AdminGamesCatalogSection({
 
             {gamesLoading ? (
               <p className="mt-4 text-sm font-bold text-[#06142E]/45">
-                Caricamento giochi...
+                {isVoting ? "Caricamento votazioni..." : "Caricamento giochi..."}
               </p>
             ) : games.length ===
               0 ? (
               <p className="mt-4 text-sm font-bold text-[#06142E]/45">
-                Nessun gioco creato.
+                {isVoting ? "Nessuna votazione configurata." : "Nessun gioco creato."}
               </p>
             ) : (
               <div className="mt-4 grid items-start gap-3 xl:grid-cols-2">
-                {orderedGames.map(
+                {visibleOrderedGames.map(
                   (
                     game,
-                    gameIndex,
                   ) => (
                     <div
                       key={
@@ -354,6 +357,9 @@ export default function AdminGamesCatalogSection({
                               }
                             />
 
+                            <p className="text-[9px] font-bold text-[#06142E]/55">
+                              Posizione catalogo: {orderedGames.findIndex((item) => item.id === game.id) + 1}/{orderedGames.length}
+                            </p>
                             <div className="flex items-center gap-1.5">
                               <button
                                 type="button"
@@ -362,8 +368,7 @@ export default function AdminGamesCatalogSection({
                                 disabled={
                                   isSavingGame ||
                                   isSavingGameOrder ||
-                                  gameIndex ===
-                                    0
+                                  orderedGames[0]?.id === game.id
                                 }
                                 onClick={() => {
                                   void handleMoveGame(
@@ -386,9 +391,7 @@ export default function AdminGamesCatalogSection({
                                 disabled={
                                   isSavingGame ||
                                   isSavingGameOrder ||
-                                  gameIndex ===
-                                    orderedGames.length -
-                                      1
+                                  orderedGames[orderedGames.length - 1]?.id === game.id
                                 }
                                 onClick={() => {
                                   void handleMoveGame(

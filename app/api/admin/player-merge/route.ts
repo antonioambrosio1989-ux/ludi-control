@@ -6,6 +6,7 @@ import { inspectPlayerMergeOperations, recoverPlayerMergeLock } from "@/src/serv
 import { discoverPlayerMergeCollections, MergeScanBudget, MergeReadMetrics, isMergeQuotaError, mergeRootAndGroupReader, isRestoredMergeBackup } from "@/src/services/player/playerMergeCollectionInventory";
 import { readShadowRevision, prepareShadowIndex, stageShadowIndex, SHADOW_REVISION_PATH } from "@/src/services/player/playerMergeShadowIndex";
 import { restorePlayerMerge } from "@/src/services/player/playerMergeRestore";
+import { assertIndividualMergeAvailable } from "@/src/services/player/IndividualDeletionMergeGuard";
 import { validateMergeTransfers } from "@/src/services/player/playerMergeTransfers";
 import { isDeepStrictEqual } from "node:util";
 import { FieldValue, DocumentReference, type DocumentData, type QueryDocumentSnapshot } from "firebase-admin/firestore";
@@ -122,6 +123,7 @@ export async function POST(request: NextRequest) {
       required(typeof input.planDigest === "string" && /^[a-f0-9]{64}$/.test(input.planDigest),
         "Anteprima obbligatoria. Ripetere l'analisi.");
     if (input.action === "apply") lockToken = await acquirePlayerMergeLock(adminDb, "apply");
+    await assertIndividualMergeAvailable(adminDb, [sourceId, targetId], undefined, metrics);
     const targetRef=adminDb.doc(`players/${targetId}`), sourceRef=adminDb.doc(`players/${sourceId}`);
     const targetPrivateRef=adminDb.doc(`playerPrivateProfiles/${targetId}`),sourcePrivateRef=adminDb.doc(`playerPrivateProfiles/${sourceId}`);
     const [targetSnap,sourceSnap,targetPrivateSnap,sourcePrivateSnap]=await Promise.all([
@@ -327,6 +329,7 @@ export async function POST(request: NextRequest) {
       metrics.transactionAttempts++;
       metrics.checkDeadline();
       await requirePlayerMergeLock(adminDb, tx, lockToken, "apply");
+      await assertIndividualMergeAvailable(adminDb, [sourceId, targetId], tx, metrics);
       const reads=await Promise.all(planned.map(x=>tx.get(x.ref)));
       const guardReads=await Promise.all(guards.map(x=>tx.get(x.ref)));
       guards.forEach((x,i)=>required(x.before===null ? !guardReads[i].exists : guardReads[i].exists && isDeepStrictEqual(guardReads[i].data(),x.before),

@@ -1,4 +1,5 @@
 import "server-only";
+import { assertQuizReferencesCurrent } from "./IndividualQuizReferenceGuard";
 import { FieldValue, type Transaction } from "firebase-admin/firestore";
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import { createWeeklyQuizGenerationService } from "@/src/services/games/quiz/WeeklyQuizGenerationCore";
@@ -46,6 +47,7 @@ function createAdminRepository(assertOwnership: (transaction: Transaction) => Pr
       await adminDb.runTransaction(async (transaction) => {
         await assertOwnership(transaction);
         const previousQuestions = await transaction.get(ref.collection("questions"));
+        await assertQuizReferencesCurrent(adminDb, transaction, generated.questions);
         for (const doc of previousQuestions.docs) transaction.delete(doc.ref);
         transaction.set(ref, { ...generated.week, generatedAt: FieldValue.serverTimestamp(),
           createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() });
@@ -57,7 +59,12 @@ function createAdminRepository(assertOwnership: (transaction: Transaction) => Pr
     async publishWeek(id: string) {
       await adminDb.runTransaction(async (transaction) => {
         await assertOwnership(transaction);
-        transaction.update(adminDb.collection("gamesQuizWeeks").doc(id), {
+        const ref = adminDb.collection("gamesQuizWeeks").doc(id);
+        const week = await transaction.get(ref);
+        if (!week.exists || week.data()?.status !== "draft") throw new Error("Weekly Challenge non pubblicabile.");
+        const questions = await transaction.get(ref.collection("questions"));
+        await assertQuizReferencesCurrent(adminDb, transaction, questions.docs.map(doc => doc.data()));
+        transaction.update(ref, {
           status: "published", publishedAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
         });
       });

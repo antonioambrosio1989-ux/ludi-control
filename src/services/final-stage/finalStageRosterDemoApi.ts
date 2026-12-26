@@ -73,7 +73,7 @@ export async function handleFinalStageDemoApi(request: NextRequest, env: NodeJS.
     if (code === "OPERATIONAL_API_DISABLED") return respond(404, { error: "DEMO_ONLY" });
     if (code === "OPERATIONAL_COMPETITION_REQUIRED") return respond(409, { error: code });
     if (code === "FINAL_STAGE_INVALID_REQUEST" || code === "FINAL_STAGE_INVALID_ROW") return respond(400, { error: code });
-    if (/^FINAL_STAGE_[A-Z_]+$/.test(code) || code === "PLAYER_MERGE_BUSY" || code === "PLAYER_MERGE_MISSING")
+    if (/^FINAL_STAGE_[A-Z_]+$/.test(code) || code === "PLAYER_MERGE_BUSY" || code === "PLAYER_MERGE_MISSING" || code === "INDIVIDUAL_SEASON_ARCHIVED")
       return respond(409, { error: code });
     return respond(503, { error: "FINAL_STAGE_OPERATION_FAILED" });
   }

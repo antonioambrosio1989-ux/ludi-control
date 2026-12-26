@@ -332,6 +332,13 @@ export class TitlePlayoffCreationService {
      * ========================================================
      */
 
+    // Refresh the title candidates immediately before the existing write path.
+    const currentPreparation = await SeasonClosureService.prepareRegularSeasonClosure(normalizedSeasonId);
+    if (currentPreparation.status !== "titlePlayoffRequired" ||
+        currentPreparation.candidateTeamIds.some(id => !selectedTeams.has(id))) {
+      throw new Error("Classifica o spareggio cambiati: ricaricare la chiusura prima di procedere.");
+    }
+
     const matchId =
       await FirebaseMatchRepository
         .create({

@@ -27,6 +27,8 @@ import {
 import type {
   Match,
 } from "@/src/types/Match";
+import { parseOfficialPenaltyStandings } from "@/src/services/standings/OfficialPenaltyStandingsClient";
+import type { OfficialPenaltyStandings, OfficialPenaltyHistoryRow } from "@/src/services/standings/OfficialPenaltyStandings";
 import { guardWithdrawalStandings, parseWithdrawalStateResponse } from "@/src/services/withdrawal/WithdrawalClientStandingsGuard";
 import { applyClientWalkovers, parseClientWalkovers, type ClientWalkover } from "@/src/services/withdrawal/WithdrawalClientMaturedWalkovers";
 
@@ -37,6 +39,8 @@ import { applyClientWalkovers, parseClientWalkovers, type ClientWalkover } from 
  */
 
 type UseStandingsResult = {
+  officialPenaltyMovement: Record<string,"up"|"down"|"same"> | null;
+  officialPenaltyHistory: OfficialPenaltyHistoryRow[] | null;
   standings:
     StandingRow[];
 
@@ -424,6 +428,7 @@ const seasonTeamIds =
     seasonId: string;
     cancelledTeamIds: string[];
     maturedWalkovers: ClientWalkover[];
+    penaltyStandings: OfficialPenaltyStandings|null;
   } | null>(null);
   const [withdrawalErrorState, setWithdrawalError] = useState<{ seasonId: string; message: string } | null>(null);
   const withdrawalError =
@@ -445,8 +450,9 @@ const seasonTeamIds =
         const payload: unknown = await response.json();
         const ids = parseWithdrawalStateResponse(payload, seasonId);
         const maturedWalkovers = parseClientWalkovers(payload, seasonId);
+        const penaltyStandings = parseOfficialPenaltyStandings(payload, seasonId,true);
         if (!controller.signal.aborted) {
-          setWithdrawalState({seasonId, cancelledTeamIds: ids, maturedWalkovers});
+          setWithdrawalState({seasonId, cancelledTeamIds: ids, maturedWalkovers, penaltyStandings});
           setWithdrawalError(null);
         }
       } catch (error) {
@@ -570,6 +576,8 @@ const seasonTeamIds =
           return [];
         }
 
+        // Configured seasons use the same verified rows as the server summary.
+        if (withdrawalState && withdrawalState.seasonId===seasonId && withdrawalState.penaltyStandings) return withdrawalState.penaltyStandings.rows;
         return calculateStandings(
   lifecycleMatches,
   withdrawalProjection?.reports ?? [],
@@ -585,6 +593,7 @@ const seasonTeamIds =
       [
   lifecycleMatches,
   withdrawalProjection,
+  withdrawalState,
   seasonId,
   competitionId,
   seasonTeamIds,
@@ -618,6 +627,8 @@ const seasonTeamIds =
 
   return {
     standings,
+    officialPenaltyMovement: withdrawalProjection && withdrawalState && withdrawalState.seasonId===seasonId ? withdrawalState.penaltyStandings?.movement??null : null,
+    officialPenaltyHistory: withdrawalProjection && withdrawalState && withdrawalState.seasonId===seasonId ? withdrawalState.penaltyStandings?.history??null : null,
 
     matches:
       withdrawalProjection?.matches ?? [],

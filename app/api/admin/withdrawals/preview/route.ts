@@ -9,6 +9,9 @@ import { validateWithdrawalConfig } from "@/src/services/withdrawal/WithdrawalRe
 import type { WithdrawalPlayerReference } from "@/src/services/withdrawal/WithdrawalPlayerProjection";
 import type { CloudMatchReport } from "@/src/services/match/FirebaseMatchReportRepository";
 
+import { readOfficialPenaltySnapshot } from "@/src/server/standings/OfficialPenaltySnapshotServer";
+import { buildWithdrawalPenaltyPreview } from "@/src/services/withdrawal/WithdrawalPenaltyPreview";
+
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
@@ -118,9 +121,23 @@ export async function GET(request: NextRequest) {
     }
     if (!players.length) notes.push("Nessun giocatore valido trovato nella rosa stagionale.");
 
+    // The points table uses its own consistent official snapshot. Never
+    // silently display gross points when a configured penalty policy fails.
+    const penaltyPreview = await adminDb.runTransaction(async tx => {
+      const policy = await tx.get(adminDb.doc("standingsPenaltyPolicies/" + seasonId));
+      if (!policy.exists) return null;
+      const currentConfig = validateWithdrawalConfig(
+        (await tx.get(seasonRef.collection("withdrawalSettings").doc("official"))).data());
+      if (currentConfig.format !== config.format || currentConfig.totalMatchweeks !== config.totalMatchweeks ||
+          currentConfig.firstReturnMatchweek !== config.firstReturnMatchweek) {
+        throw Error("Configurazione ritiro cambiata: aggiornare l'anteprima.");
+      }
+      return buildWithdrawalPenaltyPreview(await readOfficialPenaltySnapshot(adminDb, tx, seasonId), teamId, currentConfig, week);
+    }, {readOnly: true});
     const preview = buildUnifiedWithdrawalPreview({
       seasonId, withdrawnTeamId: teamId, config, effectiveMatchweek: week,
       matches, reports, players, teamIds: currentTeams,
+      penaltyPreview: penaltyPreview ?? undefined,
       disciplinaryRecords: recordsSnap.docs.map(doc => mapDisciplinaryRecord(doc.id, doc.data())),
       disciplinarySuspensions: suspensionsSnap.docs.map(doc => mapDisciplinarySuspension(doc.id, doc.data())),
     });

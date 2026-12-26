@@ -1,5 +1,5 @@
 import "server-only";
-import { withVotingWrite } from "@/src/server/games/PlayerMergeGameWriteGuard";
+import { assertVotingReferencesCurrent, withVotingWrite } from "@/src/server/games/PlayerMergeGameWriteGuard";
 
 
 import {
@@ -324,6 +324,16 @@ export async function finalizeBestOfMonthAward(
           "BEST_OF_MONTH_PLAYER_REQUIRED",
         );
       }
+
+      if (currentPoll.seasonId !== initialPoll.seasonId ||
+          currentPoll.bestOfMonth?.monthKey !== initialPoll.bestOfMonth?.monthKey) {
+        throw new Error("BEST_OF_MONTH_CHANGED");
+      }
+      const currentWinner = currentAward.candidates.find(candidate => candidate.id === decision.winnerCandidateId);
+      if (!currentWinner || (currentWinner.playerId && currentWinner.playerId !== winnerPlayerId)) {
+        throw new Error("BEST_OF_MONTH_WINNER_NOT_FOUND");
+      }
+      await assertVotingReferencesCurrent(adminDb, transaction, [winnerPlayerId], currentPoll.seasonId);
 
       const existingAchievements =
         Array.isArray(

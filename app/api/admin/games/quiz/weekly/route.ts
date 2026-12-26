@@ -1,3 +1,4 @@
+import { assertQuizReferencesCurrent } from "@/src/server/games/quiz/IndividualQuizReferenceGuard";
 import { WeeklyQuizGenerationBusyError, withWeeklyQuizGenerationLock } from "@/src/server/games/quiz/WeeklyQuizGenerationLock";
 import {
   FieldValue,
@@ -295,7 +296,7 @@ async function handlePublish({ weekId }: { weekId: string }) {
   const data = snapshot.data() ?? {};
   return withWeeklyQuizGenerationLock(
     String(data.gamesSeasonId ?? ""), String(data.gameId ?? ""),
-    (assertOwnership) => handlePublishUnlocked({ weekId }, assertOwnership),
+    (assertOwnership) => handlePublishUnlocked({ weekId }, assertOwnership, String(data.gamesSeasonId ?? ""), String(data.gameId ?? "")),
   );
 }
 
@@ -304,7 +305,7 @@ async function handlePublishUnlocked({
 }: {
   weekId:
     string;
-}, assertOwnership: (transaction: Transaction) => Promise<void>) {
+}, assertOwnership: (transaction: Transaction) => Promise<void>, gamesSeasonId: string, gameId: string) {
   const reference =
     adminDb
       .collection(
@@ -374,6 +375,13 @@ async function handlePublishUnlocked({
 
   await adminDb.runTransaction(async (transaction) => {
     await assertOwnership(transaction);
+    const current = await transaction.get(reference);
+    if (!current.exists || current.data()?.status !== "draft" ||
+        current.data()?.gamesSeasonId !== gamesSeasonId || current.data()?.gameId !== gameId) {
+      throw new QuizHttpError(409, "Weekly Challenge modificata. Aggiornare la pagina.");
+    }
+    const currentQuestions = await transaction.get(reference.collection("questions"));
+    await assertQuizReferencesCurrent(adminDb, transaction, currentQuestions.docs.map(doc => doc.data()));
     transaction.update(reference, {
     status:
       "published",

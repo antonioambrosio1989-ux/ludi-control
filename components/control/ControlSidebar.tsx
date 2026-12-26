@@ -28,6 +28,7 @@ import {
   Images,
   Handshake,
   Gamepad2,
+  Vote,
   Crown,
   Target,
   Medal,
@@ -103,6 +104,12 @@ const groups:
       ],
     },
     {
+      label: "Votazioni",
+      items: [
+        { label: "Gestione votazioni", href: "/admin/votazioni", icon: Vote },
+      ],
+    },
+    {
       label: "Archivio",
       items: [
         { label: "Hall of Fame", href: "/admin/hall-of-fame", icon: Crown },
@@ -135,6 +142,10 @@ function isActive(
     return pathname ===
       "/admin";
   }
+
+  // Le URL storiche dei builder restano valide e appartengono a Votazioni.
+  const legacyVoting = /^\/admin\/games\/giochi\/[^/]+\/votazioni(?:\/|$)/.test(pathname);
+  if (legacyVoting) return href === "/admin/votazioni";
 
   return (
     pathname === href ||

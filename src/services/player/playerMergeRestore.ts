@@ -2,6 +2,7 @@ import { FieldValue, DocumentReference, type Timestamp, type Firestore, type Doc
 import { discoverPlayerMergeCollections, MergeScanBudget, MergeReadMetrics, scanMergePages, mergeRestoreQueries } from "./playerMergeCollectionInventory";
 import { readShadowRevision, prepareShadowIndex, stageShadowIndex, SHADOW_REVISION_PATH } from "./playerMergeShadowIndex";
 import { requirePlayerMergeLock } from "./playerMergeLock";
+import { assertIndividualMergeAvailable } from "./IndividualDeletionMergeGuard";
 import { canApplyMergeInDemo, mergePlanDigest, isLegacyPrivateNoOp } from "./playerMergeSafety";
 
 const roots = new Set(["players", "playerPrivateProfiles", "seasonPlayers", "seasonPlayerKeys",
@@ -53,6 +54,11 @@ export async function restorePlayerMerge(db: Firestore, uid: string, input: Reco
     const data = audit.data();
     required(audit.exists && data && data.version === "v3-d2c2" && data.status === "completed", "Audit non ripristinabile o gia ripristinato.");
     required(typeof data.targetPlayerId === "string" && typeof data.sourcePlayerId === "string" && data.targetPlayerId !== data.sourcePlayerId, "Identita audit non valida.");
+    await assertIndividualMergeAvailable(db, [data.sourcePlayerId, data.targetPlayerId], tx, metrics);
+    // The source marker must still be the original legacy merge marker (checked
+    // below); the target must not have acquired any global tombstone meanwhile.
+    const targetMarker = await tx.get(db.doc(`playerMergeTombstones/${data.targetPlayerId}`));
+    required(!targetMarker.exists, "Profilo principale eliminato o unificato: ripristino unione bloccato.");
     const paths: unknown = data.affectedPaths;
     required(Array.isArray(paths) && paths.length > 0 && paths.length <= 180 && paths.length === data.documentsAffected && paths.every(validPath) && new Set(paths).size === paths.length, "Percorsi audit non validi.");
     required(paths.includes(`players/${data.targetPlayerId}`) && paths.includes(`players/${data.sourcePlayerId}`), "Profili assenti dal backup.");

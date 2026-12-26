@@ -10,6 +10,8 @@ import {
   Sparkles,
   FileText,
   Video,
+  Images,
+  Vote,
   Trophy,
   UsersRound,
   Users,
@@ -113,6 +115,11 @@ const quickActions: QuickAction[] = [
    href: "/admin/video",
 },
   {
+    title: "Fotogallery",
+    icon: Images,
+    href: "/admin/fotogallery",
+  },
+  {
     title: "Calendario final stage",
     icon: Trophy,
     href: "/admin/fasi-finali/calendario",
@@ -141,6 +148,11 @@ const quickActions: QuickAction[] = [
   title: "Games",
   icon: Gamepad2,
   href: "/admin/games",
+},
+{
+  title: "Votazioni",
+  icon: Vote,
+  href: "/admin/votazioni",
 },
 {
     title: "Regolamento",

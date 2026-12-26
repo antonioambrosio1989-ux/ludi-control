@@ -11,7 +11,7 @@ import { adminDb } from "@/src/lib/firebaseAdmin";
 import { requireAdminApi } from "@/src/lib/requireAdminApi";
 import { prepareShadowIndex, stageShadowIndex } from "@/src/services/player/playerMergeShadowIndex";
 import { assertPlayerMergeUnlocked } from "@/src/services/player/playerMergeWriteGuard";
-import { normalizeMatchweekAwards, assertMatchweekAwardReferencesAvailable } from "@/src/services/matchweek/MatchweekAwardsPlayerMergeGuard";
+import { normalizeMatchweekAwards, assertSeasonMatchweekAwardReferencesAvailable } from "@/src/services/matchweek/MatchweekAwardsPlayerMergeGuard";
 
 import { goalOfTheWeekScorerIds, parseGoalOfTheWeek, sameGoalOfTheWeek } from "@/src/services/matchweek/GoalOfTheWeek";
 import { verifyWithdrawalPublishedSnapshot } from "@/src/services/withdrawal/WithdrawalPublishedBoundaryRules";
@@ -109,7 +109,7 @@ export async function POST(request: NextRequest) {
         throw new Error("STALE_AWARDS_CALENDAR");
       // Top-level replacements remove obsolete nested values, while fields not
       // supplied by the existing client (including legacy metadata) survive.
-      await assertMatchweekAwardReferencesAvailable(adminDb, tx, { ...before.data(), ...data });
+      await assertSeasonMatchweekAwardReferencesAvailable(adminDb, tx, String(data.seasonId), { ...before.data(), ...data });
       const write = { ...data, ...(freeze ? { calendarAwardMatchIds: resolved.ids, ...(resolved.range ? { calendarAwardDateRange: resolved.range } : {}) } : {}), createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp() };
       const shadow = await prepareShadowIndex(adminDb, tx);
       stageShadowIndex(adminDb, tx, shadow, [{path: ref.path, after: { ...before.data(), ...write }}]);
@@ -123,6 +123,7 @@ export async function POST(request: NextRequest) {
     if (code === "INVALID_AWARDS" || code === "INVALID_PUBLICATION") return reply({ code, error: "Dati dei premi o della pubblicazione non validi." }, 400);
     if (code === "STALE_AWARDS_CALENDAR") return reply({ code, error: "Calendario modificato o non ancora pubblicato. Aggiorna la giornata prima di assegnare i premi." }, 409);
     if (code === "PLAYER_MERGE_BUSY") return reply({ code, error: "Unione o ripristino giocatori in corso. Riprova dopo la conclusione." }, 409);
+    if (code === "INDIVIDUAL_SEASON_ARCHIVED") return reply({ code, error: "I premi contengono un giocatore archiviato in questa stagione. Ricarica e correggi i riferimenti." }, 409);
     if (code === "STALE_AWARDS_PLAYER") return reply({ code, error: "I premi contengono un giocatore unificato o archiviato. Aggiorna la pagina e correggi i riferimenti." }, 409);
     if (code === "AWARDS_TOO_LARGE") return reply({ code, error: "Troppi identificativi da verificare." }, 413);
     console.error("Matchweek awards operation failed", error);
@@ -184,7 +185,7 @@ export async function PATCH(request: NextRequest) {
         goalOfTheWeek: selection, ...frozen, createdAt: FieldValue.serverTimestamp(), updatedAt: FieldValue.serverTimestamp(),
       };
       const after = { ...existing, ...write };
-      await assertMatchweekAwardReferencesAvailable(adminDb, tx, after);
+      await assertSeasonMatchweekAwardReferencesAvailable(adminDb, tx, seasonId, after);
       const shadow = await prepareShadowIndex(adminDb, tx);
       stageShadowIndex(adminDb, tx, shadow, [{ path: ref.path, after }]);
       if (existing) tx.update(ref, write); else tx.create(ref, write);
@@ -198,7 +199,7 @@ export async function PATCH(request: NextRequest) {
     if (code === "STALE_AWARDS_CALENDAR") return reply({ error: "Calendario modificato o non ancora pubblicato. Ricarica la pagina." }, 409);
     if (code === "INVALID_GOTW_SCORER") return reply({ error: "Il giocatore non risulta marcatore di una gara ufficiale della Matchweek." }, 409);
     if (code === "STALE_GOTW") return reply({ error: "GOTW modificato da un altro amministratore. Ricarica la pagina." }, 409);
-    if (code === "PLAYER_MERGE_BUSY" || code === "STALE_AWARDS_PLAYER") return reply({ error: "Riferimenti giocatore non disponibili. Ricarica la pagina." }, 409);
+    if (code === "PLAYER_MERGE_BUSY" || code === "STALE_AWARDS_PLAYER" || code === "INDIVIDUAL_SEASON_ARCHIVED") return reply({ error: "Riferimenti giocatore non disponibili. Ricarica la pagina." }, 409);
     console.error("GOTW operation failed", error);
     return reply({ error: "Salvataggio GOTW non riuscito." }, 500);
   }

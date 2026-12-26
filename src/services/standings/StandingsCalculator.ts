@@ -25,9 +25,14 @@ export type StandingRow = {
   goalDifference: number;
 
   points: number;
+  /** Optional, only set for teams with a deduction. */
+  penaltyPoints?: number;
 };
 
 export type CalculateStandingsOptions = {
+  /** Validated complete season projection; never pass a partial audit. */
+  penaltyDeductions?: ReadonlyMap<string, number>;
+
   competitionId?:
     string;
 
@@ -818,6 +823,20 @@ export function calculateStandings(
    * ==========================================================
    */
 
+  // Apply once, after sporting results and before every tie-break.
+  // Never alter W/D/L, goals or head-to-head results.
+  if (options.penaltyDeductions) {
+    for (const [teamId, points] of options.penaltyDeductions) {
+      if (!Number.isSafeInteger(points) || points < 0)
+        throw new Error("Punti di penalizzazione non validi: " + teamId);
+      const row = rows.find(item => item.teamId === teamId);
+      if (!row) throw new Error("Squadra penalizzata non presente in classifica: " + teamId);
+      if (points > 0) {
+        row.points -= points;
+        row.penaltyPoints = points;
+      }
+    }
+  }
   return sortStandings(
     rows,
     results,

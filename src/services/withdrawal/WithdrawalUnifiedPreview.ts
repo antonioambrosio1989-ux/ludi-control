@@ -8,8 +8,11 @@ import { projectWithdrawalDiscipline, type DisciplineProjection } from './Withdr
 import { replayWithdrawalDiscipline, type ReplayResult } from './WithdrawalDisciplineReplay';
 import type { DisciplinarySuspension, PlayerDisciplinaryRecord } from '../../types/DisciplinaryRecord';
 
+import type { WithdrawalPenaltyPreview } from "./WithdrawalPenaltyPreview";
+
 export type UnifiedWithdrawalInput = WithdrawalSportingInput & {
   players: WithdrawalPlayerReference[];
+  penaltyPreview?: WithdrawalPenaltyPreview;
   disciplinaryRecords: PlayerDisciplinaryRecord[];
   disciplinarySuspensions: DisciplinarySuspension[];
 };
@@ -32,6 +35,7 @@ export type WithdrawalPlayerChange = {
 export type WithdrawalTeamChange = {
   teamId: string;
   pointsDelta: number;
+  penaltyPointsDelta?: number;
   playedDelta: number;
   goalsForDelta: number;
   goalsAgainstDelta: number;
@@ -43,6 +47,7 @@ export type UnifiedWithdrawalPreview = {
   disciplineAudit: DisciplineProjection;
   disciplineReplay: ReplayResult;
   teamChanges: WithdrawalTeamChange[];
+  netStandings?: { removedTeamIds: string[] };
   playerChanges: WithdrawalPlayerChange[];
   overview: {
     excludedMatches: number;
@@ -61,6 +66,10 @@ const sortedUnique = (items: string[]): string[] => [...new Set(items)].sort();
 
 export function buildUnifiedWithdrawalPreview(input: UnifiedWithdrawalInput): UnifiedWithdrawalPreview {
   const sporting = buildWithdrawalSportingProjection(input);
+  if (input.penaltyPreview) {
+    sporting.standingsBefore = input.penaltyPreview.before;
+    sporting.standingsAfter = input.penaltyPreview.after;
+  }
   const excludedMatchIds = [...sporting.excludedMatchIds];
   // Non utilizzare mai gli ID forniti dal browser per escludere partite: sono calcolati dalla policy ufficiale.
   const players = buildWithdrawalIndividualProjection({
@@ -98,6 +107,7 @@ export function buildUnifiedWithdrawalPreview(input: UnifiedWithdrawalInput): Un
     const change: WithdrawalTeamChange = {
       teamId: String(after.teamId),
       pointsDelta: after.points - before.points,
+      ...(input.penaltyPreview ? {penaltyPointsDelta: (after.penaltyPoints ?? 0) - (before.penaltyPoints ?? 0)} : {}),
       playedDelta: after.played - before.played,
       goalsForDelta: after.goalsFor - before.goalsFor,
       goalsAgainstDelta: after.goalsAgainst - before.goalsAgainst,
@@ -130,6 +140,7 @@ export function buildUnifiedWithdrawalPreview(input: UnifiedWithdrawalInput): Un
   ]);
   return {
     sporting, players, disciplineAudit, disciplineReplay, teamChanges, playerChanges,
+    ...(input.penaltyPreview ? {netStandings: {removedTeamIds: input.penaltyPreview.removedTeamIds}} : {}),
     overview: {
       excludedMatches: excludedMatchIds.length,
       excludedReports: sporting.excludedPublishedReportIds.length,

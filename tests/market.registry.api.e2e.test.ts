@@ -294,3 +294,28 @@ describe("V3-D2C1 stale registry identity", () => {
     expect((await key.get()).exists).toBe(false);
   });
 });
+
+describe("M04E4E3A - protezione B2 API reale", () => {
+  it("blocca create e createMany senza scritture parziali, consente altra stagione e ripristino", async () => {
+    const p = `${PREFIX}-create`, q = `${PREFIX}-multi-ok-1`;
+    const marker = db.doc(`individualPlayerSeasonTombstones/${registryId(seasonDraft,p)}`);
+    await marker.set({kind:"synthetic-marker"});
+    try {
+      const expected = {status:409,body:{error:expect.stringContaining("archiviato in questa stagione")}};
+      expect(await call("create",{input:input(p)})).toMatchObject(expected);
+      expect(await call("createMany",{inputs:[input(q),input(p)]})).toMatchObject(expected);
+      for (const id of [p,q]) {
+        expect((await db.doc(`seasonPlayerKeys/${registryId(seasonDraft,id)}`).get()).exists).toBe(false);
+        expect((await db.collection("seasonPlayers").where("seasonId","==",seasonDraft).where("playerId","==",id).get()).empty).toBe(true);
+      }
+      const other = await call("create",{input:input(p,seasonActive)});
+      expect(other.status).toBe(200);
+      createdPlayers.add(String(other.body.seasonPlayerId));
+      createdKeys.add(registryId(seasonActive,p));
+    } finally { await marker.delete(); }
+    const restored = await call("create",{input:input(p)});
+    expect(restored.status).toBe(200);
+    createdPlayers.add(String(restored.body.seasonPlayerId));
+    createdKeys.add(registryId(seasonDraft,p));
+  });
+});

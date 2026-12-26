@@ -129,6 +129,7 @@ export async function GET(request:NextRequest){
 }
 
 export async function POST(request:NextRequest){
+  if(productionWebConfigured()&&process.env.LUDI_LEGACY_CLEANUP_RETIRED==="1")return respond({error:"LEGACY_CLEANUP_RETIRED"},410);
   if(!enabled())return respond({error:"NOT_FOUND"},404);
   try{
     const {db,actor}=await authorize(request);

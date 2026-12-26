@@ -1,3 +1,4 @@
+import { assertSeasonPlayerWritesAvailable } from "../player/IndividualDeletionSeasonWriteGuard";
 import type { Firestore, Transaction } from "firebase-admin/firestore";
 import { isArchivedMatchPlayerId } from "../match/TemporaryMatchPlayer";
 
@@ -93,4 +94,12 @@ export async function assertMatchweekAwardReferencesAvailable(db: Firestore, tx:
   if (!ids.length) return;
   const markers = await tx.getAll(...ids.map(id => db.doc(`playerMergeTombstones/${id}`)));
   if (markers.some(marker => marker.exists)) throw new Error("STALE_AWARDS_PLAYER");
+}
+
+/** All player slots, including the independent GOTW selection. */
+export async function assertSeasonMatchweekAwardReferencesAvailable(
+  db: Firestore, tx: Transaction, seasonId: string, value: unknown,
+): Promise<void> {
+  await assertMatchweekAwardReferencesAvailable(db, tx, value);
+  await assertSeasonPlayerWritesAvailable(db, tx, seasonId, collectMatchweekAwardMergeableIds(value));
 }

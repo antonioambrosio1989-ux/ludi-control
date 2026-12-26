@@ -1,3 +1,4 @@
+import { getOfficialPenaltyStandings } from '@/src/server/standings/OfficialPenaltyStandingsServer';
 import { adminDb } from '@/src/lib/firebaseAdmin';
 import { mapMatch } from '@/src/lib/firestore/mappers/MatchDocumentMapper';
 import type { CloudMatchReport } from '@/src/services/match/FirebaseMatchReportRepository';
@@ -24,6 +25,7 @@ export async function GET(
       adminDb.collection('matchReports').where('seasonId', '==', seasonId).where('status', '==', 'published').get(),
     ]);
     if (!seasonDoc.exists) return Response.json({ error: 'Stagione non trovata.' }, { status: 404 });
+    const penaltyStandings = await getOfficialPenaltyStandings(adminDb,seasonId,true);
     const registrations = verifyWithdrawalPublishedSnapshot(
       seasonId, registrationSnapshot.docs.map(doc => ({ ...doc.data(), id: doc.id })),
     );
@@ -50,7 +52,7 @@ export async function GET(
     const cancelledTeamIds = registrations
       .filter(reg => reg.state === 'active' && reg.effectsApplied && reg.policy === 'void_all')
       .map(reg => reg.teamId).sort();
-    return Response.json({ seasonId, cancelledTeamIds, maturedWalkovers, verified: true }, {
+    return Response.json({ seasonId, cancelledTeamIds, maturedWalkovers, penaltyStandings, verified: true }, {
       headers: { 'Cache-Control': 'no-store' },
     });
   } catch (error) {

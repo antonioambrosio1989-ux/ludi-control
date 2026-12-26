@@ -374,7 +374,7 @@ export async function updateBestOfMonthConfig(
 
   const monthLabel = formatMonthLabel(monthKey);
 
-  await assertVotingReferencesCurrent(adminDb, adminDb, Object.values(awards).flatMap(award => award.candidates.map(candidate => candidate.playerId)));
+  await assertVotingReferencesCurrent(adminDb, adminDb, Object.values(awards).flatMap(award => award.candidates.map(candidate => candidate.playerId)), poll.seasonId);
   await adminDb.collection(POLLS).doc(pollId).update({
     bestOfMonthDecisions: FieldValue.delete(),
     bestOfMonth: {
@@ -430,7 +430,7 @@ export async function updateScorePredictionConfig(
     scorerOptions,
   );
 
-  await assertVotingReferencesCurrent(adminDb, adminDb, scorerOptions.map(candidate => candidate.playerId));
+  await assertVotingReferencesCurrent(adminDb, adminDb, scorerOptions.map(candidate => candidate.playerId), match.seasonId);
   await adminDb.collection(POLLS).doc(pollId).update({
     scorePrediction: {
       match,
@@ -494,7 +494,7 @@ export async function updateManOfTheMatchConfig(
         match.awayTeamId,
     });
 
-  await assertVotingReferencesCurrent(adminDb, adminDb, candidates.map(candidate => candidate.playerId));
+  await assertVotingReferencesCurrent(adminDb, adminDb, candidates.map(candidate => candidate.playerId), match.seasonId);
   await adminDb.collection(POLLS).doc(pollId).update({
     manOfTheMatch: { match, candidates } satisfies ManOfTheMatchConfig,
     ...competitionIdentityFromMatch(match),
@@ -1586,7 +1586,7 @@ export async function importBuildXiWorkbook(pollId: string, bytes: ArrayBuffer):
   for (const role of Object.keys(BUILD_XI_REQUIRED_ROLE_COUNTS) as BuildXiRole[]) {
     if (roleCounts[role] < BUILD_XI_REQUIRED_ROLE_COUNTS[role]) throw new Error(`NOT_ENOUGH_ROLE:${BUILD_XI_ROLE_LABELS[role]}`);
   }
-  await assertVotingReferencesCurrent(adminDb, adminDb, candidates.map(candidate => candidate.playerId));
+  await assertVotingReferencesCurrent(adminDb, adminDb, candidates.map(candidate => candidate.playerId), poll.seasonId);
   await adminDb.collection(POLLS).doc(pollId).update({
     candidates,
     candidateCount: candidates.length,
@@ -2321,6 +2321,21 @@ export async function changeVotingStatus(pollId: string, nextStatus: VotingStatu
         validatePollReadyForPublish(
           pollForValidation,
         );
+        // The stored candidate snapshot may predate an individual archive.
+        if (pollForValidation.type === "best_of_the_month" && pollForValidation.bestOfMonth) {
+          await assertVotingReferencesCurrent(adminDb, transaction,
+            Object.values(pollForValidation.bestOfMonth.awards).flatMap(award => award.candidates.map(candidate => candidate.playerId)),
+            pollForValidation.seasonId);
+        } else if (pollForValidation.type === "score_prediction" && pollForValidation.scorePrediction) {
+          await assertVotingReferencesCurrent(adminDb, transaction,
+            pollForValidation.scorePrediction.scorerOptions.map(candidate => candidate.playerId),
+            pollForValidation.scorePrediction.match.seasonId);
+        } else if (pollForValidation.type === "man_of_the_match" && pollForValidation.manOfTheMatch) {
+          await assertVotingReferencesCurrent(adminDb, transaction,
+            pollForValidation.manOfTheMatch.candidates.map(candidate => candidate.playerId),
+            pollForValidation.manOfTheMatch.match.seasonId);
+        }
+
 
         if (
           poll.type ===
@@ -2359,6 +2374,9 @@ export async function changeVotingStatus(pollId: string, nextStatus: VotingStatu
             refreshedCandidates:
               buildXiPublicationCandidates,
           });
+
+          await assertVotingReferencesCurrent(adminDb, transaction,
+            buildXiPublicationCandidates.map(candidate => candidate.playerId), poll.seasonId);
 
           matchBoundPollPatch = {
             ...matchBoundPollPatch,
@@ -2678,7 +2696,7 @@ export async function submitBuildXi(pollId: string, uid: string, lineup: BuildXi
       candidates,
     );
 
-    await assertVotingReferencesCurrent(adminDb, transaction, [lineup.goalkeeperId, ...lineup.defenderIds, ...lineup.midfielderIds, ...lineup.forwardIds]);
+    await assertVotingReferencesCurrent(adminDb, transaction, [lineup.goalkeeperId, ...lineup.defenderIds, ...lineup.midfielderIds, ...lineup.forwardIds], poll.seasonId);
     transaction.create(submissionReference, {
       votingId: pollId,
       gameId: poll.gameId,
@@ -2755,7 +2773,7 @@ export async function submitBestOfMonthVote(
       );
     }
 
-    await assertVotingReferencesCurrent(adminDb, transaction, award.candidates.filter(candidate => candidate.id === optionId).map(candidate => candidate.playerId));
+    await assertVotingReferencesCurrent(adminDb, transaction, award.candidates.filter(candidate => candidate.id === optionId).map(candidate => candidate.playerId), poll.seasonId);
     transaction.create(submissionReference, {
       votingId: pollId,
       gameId: poll.gameId,
@@ -2880,7 +2898,7 @@ export async function submitScorePrediction(
             .scorerOptions,
       });
 
-    await assertVotingReferencesCurrent(adminDb, transaction, [topScorerPlayerId, ...poll.scorePrediction.scorerOptions.filter(candidate => candidate.id === topScorerPlayerId).map(candidate => candidate.playerId)]);
+    await assertVotingReferencesCurrent(adminDb, transaction, [topScorerPlayerId, ...poll.scorePrediction.scorerOptions.filter(candidate => candidate.id === topScorerPlayerId).map(candidate => candidate.playerId)], poll.scorePrediction.match.seasonId);
     transaction.create(submissionReference, {
       votingId: pollId,
       gameId: poll.gameId,
@@ -3034,7 +3052,7 @@ export async function submitSingleChoiceVote(
       );
     }
 
-    await assertVotingReferencesCurrent(adminDb, transaction, candidates.filter(candidate => candidate.id === normalizedOptionId).map(candidate => candidate.playerId));
+    await assertVotingReferencesCurrent(adminDb, transaction, candidates.filter(candidate => candidate.id === normalizedOptionId).map(candidate => candidate.playerId), poll.type === "man_of_the_match" ? poll.manOfTheMatch?.match.seasonId ?? "" : undefined);
     transaction.create(submissionReference, {
       votingId: pollId,
       gameId: poll.gameId,

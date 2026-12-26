@@ -266,10 +266,10 @@ export default function AdminGameBuilderScreen({
             </div>
 
             <Link
-              href="/admin/games"
+              href={game.gameType === "votazioni" ? "/admin/votazioni" : "/admin/games"}
               className="shrink-0 rounded-[12px] bg-[#06142E]/[0.06] px-4 py-3 text-[10px] font-black uppercase text-[#06142E]"
             >
-              ← Games
+              ← {game.gameType === "votazioni" ? "Votazioni" : "Games"}
             </Link>
           </div>
         </header>

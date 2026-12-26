@@ -1,0 +1,14 @@
+import {registerHooks} from "node:module";
+import {test} from "node:test";
+import assert from "node:assert/strict";
+registerHooks({resolve(s,c,next){try{return next(s,c)}catch(e){if(e.code==="ERR_MODULE_NOT_FOUND"&&s.startsWith(".")&&!s.endsWith(".ts"))return next(s+".ts",c);throw e;}}});
+const {parsePenaltyAdminRequest:parse}=await import("../src/services/standings/PenaltyAdminContract.ts");
+const scope={seasonId:"league-one_2026-27",competitionId:"league-one"};
+const command={kind:"manual",expectedRevision:0,teamId:"b",points:2};
+const automatic={kind:"automatic",expectedRevision:0,lastMatches:3,pointsPerLoss:2,confirmation:"CONFERMA REGOLA"};
+const token="a".repeat(64);
+test("lettura e anteprima senza autorizzazione di scrittura",()=>{assert.deepEqual(parse({...scope,action:"inspect"}),{...scope,action:"inspect"});assert.deepEqual(parse({...scope,action:"preview",command}).command,command);});
+test("conferma manuale e automatica distinte",()=>{assert.equal(parse({...scope,action:"commit",command,token,approval:"CONFERMA"}).token,token);assert.equal(parse({...scope,action:"commit",command:automatic,token,approval:"CONFERMA REGOLA"}).approval,"CONFERMA REGOLA");});
+test("token e approvazioni non validi rifiutati",()=>{for(const t of ["", "a","A".repeat(64)])assert.throws(()=>parse({...scope,action:"commit",command,token:t,approval:"CONFERMA"}));assert.throws(()=>parse({...scope,action:"commit",command:automatic,token,approval:"CONFERMA"}));});
+test("campi extra, scope e azioni non validi rifiutati",()=>{for(const extra of [{seasonId:"../x"},{action:"delete"},{admin:true},{competitionId:"a/b"}])assert.throws(()=>parse({...scope,action:"inspect",...extra}));});
+test("comandi in revisione non valida e punti non interi rifiutati",()=>{for(const bad of [{points:1.2},{points:-1},{expectedRevision:-1},{seasonId:"else"}])assert.throws(()=>parse({...scope,action:"preview",command:{...command,...bad}}));});

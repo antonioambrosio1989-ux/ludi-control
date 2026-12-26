@@ -480,3 +480,32 @@ describe("Omonimi limitati alla competizione V2 FIX4", () => {
     });
   }
 });
+
+describe("M04E4E3B - B2 formazione",()=>{
+  const scoped=(sid:string,pid:string)=>tracked("individualPlayerSeasonTombstones/sp_"+Buffer.from(JSON.stringify([sid,pid])).toString("base64url"));
+  it("rifiuta tesserato archiviato anche se una rosa obsoleta lo indica attivo",async()=>{
+    const id=`scoped_${testId}`;
+    await seedLineup([]);
+    await tracked(`players/${id}`).set({competitionId});
+    await tracked(`seasonPlayers/scoped_${testId}`).set({seasonId,teamId,playerId:id,status:"active"});
+    const mark=scoped(seasonId,id);await mark.set({synthetic:true});
+    const body={...common(),playerIds:[id],expectedPlayerIds:[],goalkeeperId:id,expectedGoalkeeperId:null};
+    expect((await post(lineupPost,body)).status).toBe(409);
+    expect((await lineupRef.get()).get("home.playerIds")).toEqual([]);
+    expect((await requestRef.get()).get("playerIds")).toEqual([]);
+    expect((await db.collection("lineupAdminEdits").where("matchId","==",matchId).get()).empty).toBe(true);
+    await mark.delete();await scoped("different-season",id).set({synthetic:true});
+    expect((await post(lineupPost,body)).status).toBe(200);
+  });
+  it("blocca approvazione e selezione ospite con identità archiviata; ospite normale consentito",async()=>{
+    const id=`guest_${testId}`;
+    await seedLineup([guest(id,"Demo Guest")],{approvedGuestIds:[id]});
+    const mark=scoped(seasonId,id);await mark.set({synthetic:true});
+    const keeper={...common(),playerIds:[],expectedPlayerIds:[],goalkeeperId:id,expectedGoalkeeperId:null};
+    expect((await post(lineupPost,{...common(),action:"approve_guest",guestId:id,expectedGuestName:"Demo Guest"})).status).toBe(409);
+    expect((await post(lineupPost,keeper)).status).toBe(409);
+    expect((await lineupRef.get()).get("home.goalkeeperId")).toBeNull();
+    await mark.delete();
+    expect((await post(lineupPost,keeper)).status).toBe(200);
+  });
+});

@@ -43,6 +43,7 @@ import { useStandings } from "@/src/hooks/useStandings";
 import { useTeams } from "@/src/hooks/useTeams";
 import LineupRosterSuggestionsCard from "./LineupRosterSuggestionsCard";
 import AdminManualLineupsCard from "./AdminManualLineupsCard";
+import AdminManualLineupRequestsCard from "./AdminManualLineupRequestsCard";
 import AdminGamesNotificationsCard from "./AdminGamesNotificationsCard";
 import AppShell from "../ui/AppShell";
 import { OrganizerEngine } from "@/src/services/organizer/OrganizerEngine";
@@ -718,6 +719,7 @@ const isLoading =
           </div>
 
           <aside className="min-w-0 space-y-5">
+            <AdminManualLineupRequestsCard />
             <div id="manual-lineups"><AdminManualLineupsCard seasonId={currentSeasonId} /></div>
 
             <LineupRosterSuggestionsCard

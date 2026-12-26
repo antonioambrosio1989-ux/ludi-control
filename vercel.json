@@ -1,4 +1,9 @@
 {
+  "git": {
+    "deploymentEnabled": {
+      "release/migliorie-20261214": false
+    }
+  },
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "crons": [
     {

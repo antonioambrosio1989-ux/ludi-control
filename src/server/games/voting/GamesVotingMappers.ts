@@ -664,6 +664,7 @@ function readCandidateArray(
                   ),
               }
             : {}),
+          ...(record.coverUrl ? { coverUrl: String(record.coverUrl) } : {}),
           ...(record.videoUrl
             ? {
                 videoUrl: String(record.videoUrl),

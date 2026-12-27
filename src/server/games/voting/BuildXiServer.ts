@@ -1,11 +1,14 @@
 import "server-only";
 import { usesSeason202627Rating } from "@/src/services/rating/LudiRatingPolicy";
-import { getFreshOfficialSeasonRatings } from "@/src/server/public/PublicSeasonSummaryServer";
+import { buildXiAttendance, buildXiAttendanceKey, meetsBuildXiAttendance } from "@/src/services/games/voting/BuildXiExportEligibility";
+import { calculateFirebasePlayerStats } from "@/src/services/stats/FirebasePlayerStatsCalculator";
+import { getFreshBuildXiSportingData, getFreshOfficialSeasonRatings } from "@/src/server/public/PublicSeasonSummaryServer";
 import { assertGameWriteUnlocked, assertVotingReferencesCurrent, withVotingWrite } from "@/src/server/games/PlayerMergeGameWriteGuard";
 
 
 import { FieldValue } from "firebase-admin/firestore";
 import * as XLSX from "xlsx";
+import { amendedMonthlyWindow, mergePublishedMonthlyCandidates } from "@/src/services/games/voting/PublishedMonthlyEdit";
 
 import { adminDb } from "@/src/lib/firebaseAdmin";
 import {
@@ -351,47 +354,64 @@ export async function updateBestOfMonthConfig(
   },
 ): Promise<void> {
   return withVotingWrite(adminDb, async () => {
-  const poll = await getVotingPoll(pollId);
-  assertEditableType(poll, "best_of_the_month");
-  if (!poll.competitionId) throw new Error("ACTIVE_COMPETITION_REQUIRED");
-
-  const monthKey = input.monthKey.trim();
-  if (!/^\d{4}-\d{2}$/.test(monthKey)) throw new Error("INVALID_MONTH");
-  const opensAtMs = Number(input.opensAtMs);
-  if (!Number.isFinite(opensAtMs) || opensAtMs <= 0) throw new Error("INVALID_VOTING_WINDOW");
-  const closesAtMs = opensAtMs + THREE_DAYS_MS;
-
-  const awards = Object.fromEntries(
-    BEST_OF_MONTH_KEYS.map((key) => [
-      key,
-      {
-        key,
-        title: BEST_OF_MONTH_AWARD_LABELS[key],
+    const reference = adminDb.collection(POLLS).doc(pollId);
+    await adminDb.runTransaction(async tx => {
+      await assertGameWriteUnlocked(adminDb, tx);
+      const snapshot = await tx.get(reference);
+      if (!snapshot.exists) throw Error("VOTING_NOT_FOUND");
+      const data = snapshot.data() ?? {};
+      const poll = mapVotingPoll(snapshot.id, data);
+      if (poll.type !== "best_of_the_month") throw Error("INVALID_VOTING_TYPE");
+      const monthKey = input.monthKey.trim();
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey)) throw Error("INVALID_MONTH");
+      const opensAtMs = Number(input.opensAtMs);
+      if (!Number.isSafeInteger(opensAtMs) || opensAtMs <= 0 || !Number.isSafeInteger(opensAtMs+THREE_DAYS_MS)) throw Error("INVALID_VOTING_WINDOW");
+      if (poll.status === "published" || poll.status === "closed") {
+        const config = poll.bestOfMonth;
+        if (!config || monthKey !== config.monthKey ||
+            Object.values(poll.bestOfMonthDecisions ?? {}).some(decision => decision.status === "finalized")) throw Error("VOTING_NOT_EDITABLE");
+        if (poll.status === "closed" && opensAtMs !== config.opensAtMs) throw Error("VOTING_ALREADY_ENDED");
+        const window = amendedMonthlyWindow(config.opensAtMs,config.closesAtMs,opensAtMs,Date.now());
+        const rawAwards = asRecord(asRecord(data.bestOfMonth).awards);
+        const patch: Record<string, unknown> = {
+          "bestOfMonth.opensAtMs": window.opensAtMs,
+          "bestOfMonth.closesAtMs": window.closesAtMs,
+          updatedAt: FieldValue.serverTimestamp(),
+        };
+        for (const key of BEST_OF_MONTH_KEYS) {
+          const raw = asRecord(rawAwards[key]).candidates;
+          if (!Array.isArray(raw)) throw Error("PUBLISHED_CANDIDATES_LOCKED");
+          const next = normalizeCandidates(input.awards[key] ?? [],0);
+          const current = config.awards[key].candidates;
+          // Validate canonical identity, then preserve all raw fields (including any legacy metadata).
+          const changed = mergePublishedMonthlyCandidates(current, next, key === "player_of_the_month" ? "imageUrl" : "videoUrl");
+          if (raw.length !== changed.length) throw Error("PUBLISHED_CANDIDATES_LOCKED");
+          patch[`bestOfMonth.awards.${key}.candidates`] = raw.map((item,index) => {
+            const result = {...asRecord(item)};
+            for (const field of ["imageUrl","videoUrl","coverUrl"] as const) {
+              if (changed[index][field]) result[field] = changed[index][field];
+              else delete result[field];
+            }
+            return result;
+          });
+        }
+        tx.update(reference, patch);
+        return;
+      }
+      assertEditableType(poll, "best_of_the_month");
+      if (!poll.competitionId) throw new Error("ACTIVE_COMPETITION_REQUIRED");
+      const awards = Object.fromEntries(BEST_OF_MONTH_KEYS.map(key => [key, {
+        key, title: BEST_OF_MONTH_AWARD_LABELS[key],
         candidates: normalizeCandidates(input.awards[key] ?? [], 0),
-      },
-    ]),
-  ) as BestOfMonthConfig["awards"];
-
-  const monthLabel = formatMonthLabel(monthKey);
-
-  await assertVotingReferencesCurrent(adminDb, adminDb, Object.values(awards).flatMap(award => award.candidates.map(candidate => candidate.playerId)), poll.seasonId);
-  await adminDb.collection(POLLS).doc(pollId).update({
-    bestOfMonthDecisions: FieldValue.delete(),
-    bestOfMonth: {
-      monthKey,
-      monthLabel,
-      opensAtMs,
-      closesAtMs,
-      awards,
-    },
-    status:
-      isBestOfMonthConfigReady(
-        awards,
-      )
-        ? "ready"
-        : "setup",
-    updatedAt: FieldValue.serverTimestamp(),
-  });
+      }])) as BestOfMonthConfig["awards"];
+      await assertVotingReferencesCurrent(adminDb, tx, Object.values(awards).flatMap(award=>award.candidates.map(candidate=>candidate.playerId)), poll.seasonId);
+      tx.update(reference, {
+        bestOfMonthDecisions: FieldValue.delete(),
+        bestOfMonth:{monthKey,monthLabel:formatMonthLabel(monthKey),opensAtMs,closesAtMs:opensAtMs+THREE_DAYS_MS,awards},
+        status:isBestOfMonthConfigReady(awards) ? "ready" : "setup",
+        updatedAt:FieldValue.serverTimestamp(),
+      });
+    });
   });
 }
 
@@ -1103,6 +1123,7 @@ export async function getMatchVotingPlayerCandidates(
 
 export async function buildEligibleCandidates(
   pollId: string,
+  includeFut = true,
 ): Promise<
   Omit<
     BuildXiCandidate,
@@ -1168,7 +1189,10 @@ export async function buildEligibleCandidates(
       ),
     ]);
 
-  const officialRatings = await loadBuildXiOfficialRatings(poll.seasonId);
+  const [officialRatings, sporting] = await Promise.all([
+    includeFut ? loadBuildXiOfficialRatings(poll.seasonId) : Promise.resolve(undefined), getFreshBuildXiSportingData(poll.seasonId),
+  ]);
+  if (sporting.competitionId !== poll.competitionId) throw Error("BUILD_XI_SEASON_MISMATCH");
 
   const roster =
     seasonPlayers.filter(
@@ -1203,22 +1227,6 @@ export async function buildEligibleCandidates(
       ),
     );
 
-  const matchById =
-    new Map(
-      matches
-        .filter(
-          (entry) =>
-            entry.data.seasonId ===
-            poll.seasonId,
-        )
-        .map(
-          (entry) => [
-            entry.id,
-            entry.data,
-          ],
-        ),
-    );
-
   const competition =
     competitions.find(
       (entry) =>
@@ -1234,120 +1242,7 @@ export async function buildEligibleCandidates(
       ? competition.logoUrl.trim()
       : undefined;
 
-  const appearances =
-    new Map<
-      string,
-      number
-    >();
-
-  const available =
-    new Map<
-      string,
-      number
-    >();
-
-  for (
-    const report of
-      reports
-  ) {
-    const matchId =
-      String(
-        report.data.matchId ??
-          report.id,
-      );
-
-    const match =
-      matchById.get(
-        matchId,
-      );
-
-    if (
-      !match ||
-      report.data.status !==
-        "published"
-    ) {
-      continue;
-    }
-
-    const reportData =
-      asRecord(
-        report.data.data,
-      );
-
-    const homeTeamId =
-      String(
-        match.homeTeamId ??
-          "",
-      );
-
-    const awayTeamId =
-      String(
-        match.awayTeamId ??
-          "",
-      );
-
-    if (homeTeamId) {
-      available.set(
-        homeTeamId,
-        (
-          available.get(
-            homeTeamId,
-          ) ??
-          0
-        ) +
-          1,
-      );
-    }
-
-    if (awayTeamId) {
-      available.set(
-        awayTeamId,
-        (
-          available.get(
-            awayTeamId,
-          ) ??
-          0
-        ) +
-          1,
-      );
-    }
-
-    for (
-      const value of
-        readStringArray(
-          reportData.homePresentPlayerIds,
-        )
-    ) {
-      appearances.set(
-        value,
-        (
-          appearances.get(
-            value,
-          ) ??
-          0
-        ) +
-          1,
-      );
-    }
-
-    for (
-      const value of
-        readStringArray(
-          reportData.awayPresentPlayerIds,
-        )
-    ) {
-      appearances.set(
-        value,
-        (
-          appearances.get(
-            value,
-          ) ??
-          0
-        ) +
-          1,
-      );
-    }
-  }
+  const { appearances, available } = buildXiAttendance(sporting.matches, sporting.publishedReports);
 
   return roster
     .flatMap(
@@ -1381,21 +1276,11 @@ export async function buildEligibleCandidates(
           0;
 
         const playerAppearances =
-          appearances.get(
-            playerId,
-          ) ??
+          appearances.get(buildXiAttendanceKey(teamId, playerId)) ??
           0;
 
         if (
-          !player ||
-          !team ||
-          played <=
-            0 ||
-          playerAppearances <=
-            0 ||
-          playerAppearances /
-            played <
-            ELIGIBILITY_RATE
+          !player || !team || !meetsBuildXiAttendance(playerAppearances, played, ELIGIBILITY_RATE)
         ) {
           return [];
         }
@@ -1418,7 +1303,12 @@ export async function buildEligibleCandidates(
               "",
           );
 
-        const futSnapshot =
+        const averageVote = calculateFirebasePlayerStats({
+          playerId, matches: sporting.matches, reports: sporting.publishedReports,
+          teams: sporting.teams, role: originalRole,
+        }).stats.averageVote;
+
+        const futSnapshot = includeFut ?
           buildBuildXiFutSnapshot({
             officialRatings,
             playerId,
@@ -1444,7 +1334,7 @@ export async function buildEligibleCandidates(
             players,
             matchweekAwards,
             finalStagePlayers,
-          });
+          }) : {};
 
         return [
           {
@@ -1501,6 +1391,7 @@ export async function buildEligibleCandidates(
                   }
                 : {}
             ),
+            ...(typeof averageVote === "number" && Number.isFinite(averageVote) ? { averageVote } : {}),
             ...futSnapshot,
           },
         ];
@@ -1525,32 +1416,59 @@ export async function buildEligibleCandidates(
 export async function createBuildXiWorkbook(pollId: string): Promise<Buffer> {
   const poll = await getVotingPoll(pollId);
   if (poll.type !== "build_xi") throw new Error("BUILD_XI_ONLY");
-  const candidates = await buildEligibleCandidates(pollId);
-  const rows = candidates.map((candidate) => ({
-    "Nome giocatore": candidate.playerName,
-    Squadra: candidate.teamName,
-    "Ruolo giocatore": candidate.originalRole,
-    "Ruolo BUILD XI": "",
-    playerId: candidate.playerId,
-    seasonPlayerId: candidate.seasonPlayerId,
-    teamId: candidate.teamId,
-    appearances: candidate.appearances,
-    availableTeamMatches: candidate.availableTeamMatches,
-  }));
+  const candidates = await buildEligibleCandidates(pollId, false);
+  const saved = await adminDb.collection(POLLS).doc(pollId).get();
+  const configured = new Map<string, BuildXiRole>();
+  if (Array.isArray(saved.data()?.candidates)) {
+    for (const entry of saved.data()!.candidates) {
+      const role = parseBuildXiRole(entry.buildXiRole);
+      if (role) configured.set(String(entry.seasonPlayerId), role);
+    }
+  }
+  const roleOrder = Object.keys(BUILD_XI_ROLE_LABELS) as BuildXiRole[];
+  const rank = (role: string) => {
+    const parsed = parseBuildXiRole(role);
+    return parsed ? roleOrder.indexOf(parsed) : roleOrder.length;
+  };
+  candidates.sort((a,b) => rank(a.originalRole)-rank(b.originalRole) ||
+    a.teamName.localeCompare(b.teamName,"it") || a.playerName.localeCompare(b.playerName,"it"));
+  const rows = candidates.map(candidate => {
+    const suggested = configured.get(candidate.seasonPlayerId) ?? parseBuildXiRole(candidate.originalRole);
+    return {
+      "Nome giocatore": candidate.playerName,
+      Squadra: candidate.teamName,
+      "Ruolo giocatore": candidate.originalRole,
+      "Ruolo BUILD XI": suggested ? BUILD_XI_ROLE_LABELS[suggested] : "",
+      Presenze: candidate.appearances,
+      "Partite squadra": candidate.availableTeamMatches,
+      "% presenze": candidate.appearanceRate,
+      "Media voto": candidate.averageVote ?? "",
+      playerId: candidate.playerId,
+      seasonPlayerId: candidate.seasonPlayerId,
+      teamId: candidate.teamId,
+    };
+  });
   const sheet = XLSX.utils.json_to_sheet(rows, { header: [
     "Nome giocatore", "Squadra", "Ruolo giocatore", "Ruolo BUILD XI",
-    "playerId", "seasonPlayerId", "teamId", "appearances", "availableTeamMatches",
+    "Presenze", "Partite squadra", "% presenze", "Media voto",
+    "playerId", "seasonPlayerId", "teamId",
   ] });
+  for (let i=2;i<=rows.length+1;i++) {
+    if (sheet["G"+i]) sheet["G"+i].z = "0.00%";
+    if (sheet["H"+i]?.t === "n") sheet["H"+i].z = "0.00";
+  }
   sheet["!cols"] = [
     { wch: 30 }, { wch: 24 }, { wch: 20 }, { wch: 22 },
-    { hidden: true }, { hidden: true }, { hidden: true }, { hidden: true }, { hidden: true },
+    { wch: 12 }, { wch: 18 }, { wch: 14 }, { wch: 14 },
+    { hidden: true }, { hidden: true }, { hidden: true },
   ];
+  sheet["!autofilter"] = { ref: "A1:H"+(rows.length+1) };
   const instructions = XLSX.utils.aoa_to_sheet([
     ["BUILD XI", poll.title],
     ["Competizione", poll.competitionName],
     ["Stagione", poll.seasonName],
     ["Istruzioni", "Compila soltanto la colonna D scegliendo: Portiere, Difensore, Centrocampista o Attaccante."],
-    ["Eleggibilità", "Giocatori attivi con almeno il 60% delle presenze possibili e almeno una presenza."],
+    ["Eleggibilità", "Giocatori attivi con almeno il 60% delle gare con tabellino pubblicato della propria squadra (regular season). Media voto sui voti effettivi della regular season; vuoto se nessun voto."],
   ]);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, sheet, "Giocatori votabili");
@@ -3830,6 +3748,7 @@ function normalizeCandidates(input: VotingCandidate[], minimum: number): VotingC
       ...(candidate.description?.trim() ? { description: candidate.description.trim() } : {}),
       ...(candidate.imageUrl?.trim() ? { imageUrl: candidate.imageUrl.trim() } : {}),
       ...(candidate.videoUrl?.trim() ? { videoUrl: candidate.videoUrl.trim() } : {}),
+      ...(candidate.coverUrl?.trim() ? { coverUrl: candidate.coverUrl.trim() } : {}),
       ...(candidate.playerId?.trim() ? { playerId: candidate.playerId.trim() } : {}),
       ...(candidate.teamId?.trim() ? { teamId: candidate.teamId.trim() } : {}),
       ...(candidate.teamName?.trim() ? { teamName: candidate.teamName.trim() } : {}),

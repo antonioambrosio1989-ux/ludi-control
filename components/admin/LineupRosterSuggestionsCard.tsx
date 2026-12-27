@@ -4,10 +4,12 @@ import { useEffect, useState } from "react";
 import { collection, onSnapshot, query, where } from "firebase/firestore";
 import { db } from "@/src/lib/firebase";
 
-type Suggestion = { id: string; teamName: string; name: string };
+type Suggestion = { id: string; teamName: string; name: string; createdAtMs: number };
+const WINDOW_MS = 12 * 60 * 60 * 1000;
 
 export default function LineupRosterSuggestionsCard({ seasonId }: { seasonId?: string }) {
-  const [suggestions, setSuggestions] = useState<Suggestion[]>([]);
+  const [result, setResult] = useState<{ seasonId: string; suggestions: Suggestion[] } | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const [error, setError] = useState("");
   const currentSeasonId = seasonId?.trim() ?? "";
 
@@ -19,20 +21,40 @@ export default function LineupRosterSuggestionsCard({ seasonId }: { seasonId?: s
         const data = doc.data();
         if (data.status !== "pending" || typeof data.name !== "string" ||
             !data.name.trim() || typeof data.teamName !== "string" || !data.teamName.trim()) return [];
-        return [{ id: doc.id, name: data.name.trim(), teamName: data.teamName.trim() }];
+        const createdAtMs = typeof data.createdAt?.toMillis === "function" ? data.createdAt.toMillis() : NaN;
+        if (!Number.isFinite(createdAtMs)) return [];
+        return [{ id: doc.id, name: data.name.trim(), teamName: data.teamName.trim(), createdAtMs }];
       });
       pending.sort((a,b) => a.teamName.localeCompare(b.teamName, "it") || a.name.localeCompare(b.name,"it"));
-      setSuggestions(pending);
+      setResult({ seasonId: currentSeasonId, suggestions: pending });
+      setNow(Date.now());
       setError("");
     }, () => setError("Impossibile caricare i nuovi giocatori da verificare."));
   }, [currentSeasonId]);
 
+  const suggestions = (result?.seasonId === currentSeasonId ? result.suggestions : []).filter(item =>
+    item.createdAtMs <= now && now < item.createdAtMs + WINDOW_MS);
+  useEffect(() => {
+    const next = result?.suggestions.reduce((min, item) => {
+      const boundary = item.createdAtMs > now ? item.createdAtMs : item.createdAtMs + WINDOW_MS;
+      return boundary > now ? Math.min(min, boundary) : min;
+    }, Infinity) ?? Infinity;
+    if (!Number.isFinite(next)) return;
+    const timeout = setTimeout(() => setNow(Date.now()), Math.min(next - now, 2147483647));
+    return () => clearTimeout(timeout);
+  }, [result, now]);
+  useEffect(() => {
+    const refresh = () => setNow(Date.now());
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("focus", refresh);
+    return () => { document.removeEventListener("visibilitychange", refresh); window.removeEventListener("focus", refresh); };
+  }, []);
   if (!currentSeasonId || (!suggestions.length && !error)) return null;
   return (
     <section className="mb-5" aria-label="Nuovi giocatori da verificare">
       <div className="mb-3 flex items-end justify-between gap-3">
         <div>
-          <p className="text-[10px] font-black uppercase tracking-[0.16em] text-[#06142E]/35">Formazioni WhatsApp</p>
+          <p className="text-[10px] font-black uppercase tracking-[0.16em] text-[#06142E]/35">Convocazioni</p>
           <h2 className="mt-1 text-lg font-black uppercase text-[#06142E]">Nuovi giocatori da verificare</h2>
         </div>
         {!!suggestions.length && <span className="rounded-full bg-amber-100 px-3 py-1 text-[10px] font-black text-amber-800">{suggestions.length}</span>}

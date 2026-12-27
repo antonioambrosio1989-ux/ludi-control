@@ -1,5 +1,3 @@
-import AdminGamesScreen from "@/components/admin/games/AdminGamesScreen";
+import AdminVotingEntry from "@/components/admin/games/voting/AdminVotingEntry";
 
-export default function AdminVotingPage() {
-  return <AdminGamesScreen section="voting" />;
-}
+export default function AdminVotingPage() { return <AdminVotingEntry />; }

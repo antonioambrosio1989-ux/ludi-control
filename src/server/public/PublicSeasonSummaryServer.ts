@@ -102,6 +102,11 @@ async function loadPublicSeasonData(seasonId: string) {
   };
 }
 
+export async function getFreshBuildXiSportingData(seasonId: string) {
+  const { matches, publishedReports, teams, competitionId } = await loadPublicSeasonData(seasonId);
+  return { matches, publishedReports, teams, competitionId };
+}
+
 export const getPublicSeasonData = unstable_cache(
   loadPublicSeasonData,
   ["public-season-m03d3a"],

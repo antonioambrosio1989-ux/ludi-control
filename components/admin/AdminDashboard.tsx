@@ -41,6 +41,7 @@ import {
 
 import { useStandings } from "@/src/hooks/useStandings";
 import { useTeams } from "@/src/hooks/useTeams";
+import AdminCelebrationImagesCard from "./AdminCelebrationImagesCard";
 import LineupRosterSuggestionsCard from "./LineupRosterSuggestionsCard";
 import AdminManualLineupsCard from "./AdminManualLineupsCard";
 import AdminManualLineupRequestsCard from "./AdminManualLineupRequestsCard";
@@ -719,6 +720,7 @@ const isLoading =
           </div>
 
           <aside className="min-w-0 space-y-5">
+            {currentSeasonId && selectedCompetitionId && <AdminCelebrationImagesCard key={currentSeasonId+"-"+selectedCompetitionId} seasonId={currentSeasonId} competitionId={selectedCompetitionId} />}
             <AdminManualLineupRequestsCard />
             <div id="manual-lineups"><AdminManualLineupsCard seasonId={currentSeasonId} /></div>
 

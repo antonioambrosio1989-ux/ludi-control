@@ -42,11 +42,13 @@ async function checkFourByFive(file: File, kind: "image" | "video") {
 }
 
 export default function BestOfMonthCandidateBuilder({
-  awards, options, disabled, onChange, gameId, pollId, monthKey,
+  awards, options, disabled, identityLocked = false, onChange, gameId, pollId, monthKey, onUploading,
 }: {
   awards: Record<BestOfMonthAwardKey, VotingCandidate[]>;
   options: VotingCandidate[];
   disabled: boolean;
+  identityLocked?: boolean;
+  onUploading?: (busy: boolean) => void;
   onChange: (value: Record<BestOfMonthAwardKey, VotingCandidate[]>) => void;
   gameId: string;
   pollId: string;
@@ -66,7 +68,7 @@ export default function BestOfMonthCandidateBuilder({
   const [suggestionsError, setSuggestionsError] = useState<string | null>(null);
   const [refresh, setRefresh] = useState(0);
   useEffect(() => {
-    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey) || !idToken) return;
+    if (identityLocked || !/^\d{4}-(0[1-9]|1[0-2])$/.test(monthKey) || !idToken) return;
     const controller = new AbortController();
     let active = true;
     const load = async () => {
@@ -91,11 +93,11 @@ export default function BestOfMonthCandidateBuilder({
     };
     void load();
     return () => { active = false; controller.abort(); };
-  }, [gameId, pollId, monthKey, idToken, refresh]);
+  }, [gameId, pollId, monthKey, idToken, refresh, identityLocked]);
 
   function addMonthlySuggestion(suggestion: MonthlySuggestion) {
     const existing = awards.player_of_the_month.some(candidate => candidate.playerId === suggestion.playerId || candidate.id === suggestion.playerId);
-    if (existing || disabled) return;
+    if (existing || disabled || identityLocked) return;
     setCandidates("player_of_the_month", [
       ...awards.player_of_the_month,
       { id: suggestion.playerId, playerId: suggestion.playerId, label: suggestion.label,
@@ -119,10 +121,11 @@ export default function BestOfMonthCandidateBuilder({
 
   async function uploadMedia(key: BestOfMonthAwardKey, index: number, file: File, mediaRole: "primary" | "cover" = "primary") {
     const kind = key === "player_of_the_month" || mediaRole === "cover" ? "image" : "video";
+    if (disabled || uploading) return;
     if (!idToken) { setError("Sessione Admin non disponibile. Ricarica la pagina."); return; }
     if (!file.type.startsWith(kind + "/")) { setError(`Seleziona un file ${kind === "image" ? "immagine" : "video"}.`); return; }
     const uploadKey = `${key}-${index}-${mediaRole}`;
-    setUploading(uploadKey);
+    setUploading(uploadKey); onUploading?.(true);
     setError(null);
     try {
       await checkFourByFive(file, kind);
@@ -130,17 +133,17 @@ export default function BestOfMonthCandidateBuilder({
       const uploaded = files?.[0];
       const url = uploaded?.ufsUrl ?? uploaded?.url;
       if (!url) throw new Error("Caricamento non riuscito.");
-      if (kind === "image") replaceCandidate(key, index, { imageUrl: url });
+      if (kind === "image") replaceCandidate(key, index, mediaRole === "cover" && key === "player_of_the_month" ? { coverUrl: url } : { imageUrl: url });
       else replaceCandidate(key, index, { videoUrl: url });
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "Errore durante l'upload.");
-    } finally { setUploading(null); }
+    } finally { setUploading(null); onUploading?.(false); }
   }
 
   return (
     <div className="mt-5 space-y-5">
       {error && <p role="alert" className="rounded-xl bg-red-50 p-3 text-xs font-bold text-red-700">{error}</p>}
-      <section className="rounded-[18px] border border-[#06142E]/10 bg-white p-4">
+      {!identityLocked && <section className="rounded-[18px] border border-[#06142E]/10 bg-white p-4">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h3 className="text-sm font-black uppercase text-[#06142E]">I {MONTHLY_SUGGESTION_LIMIT} migliori del mese</h3>
@@ -204,7 +207,7 @@ export default function BestOfMonthCandidateBuilder({
           })}
         </div>
         <p className="mt-3 text-[10px] text-[#06142E]/50">I suggerimenti non modificano le nomination finché non premi Aggiungi. La foto 4:5 andrà caricata nel candidato.</p>
-      </section>
+      </section>}
 
       {AWARDS.map((key) => {
         const kind = key === "player_of_the_month" ? "image" : "video";
@@ -217,15 +220,16 @@ export default function BestOfMonthCandidateBuilder({
                 const teamPlayers = options.filter((player) => player.teamId === candidate.teamId);
                 const mediaUrl = kind === "image" ? candidate.imageUrl : candidate.videoUrl;
                 const busy = uploading === `${key}-${index}-primary`;
+                const coverUrl = kind === "image" ? candidate.coverUrl : candidate.imageUrl;
                 const coverBusy = uploading === `${key}-${index}-cover`;
                 return (
                   <div key={`${key}-${index}`} className="rounded-[14px] border border-[#06142E]/10 bg-white p-3">
                     <div className="mb-3 flex items-center justify-between">
                       <p className="text-[10px] font-black uppercase text-[#06142E]/40">Candidato {index + 1}</p>
-                      <button type="button" aria-label="Rimuovi candidato" disabled={disabled || Boolean(uploading)} onClick={() => setCandidates(key, awards[key].filter((_, i) => i !== index))} className="rounded-lg bg-red-50 p-2 text-red-700 disabled:opacity-40"><Trash2 size={16}/></button>
+                      <button type="button" aria-label="Rimuovi candidato" disabled={disabled || identityLocked || Boolean(uploading)} onClick={() => setCandidates(key, awards[key].filter((_, i) => i !== index))} className="rounded-lg bg-red-50 p-2 text-red-700 disabled:opacity-40"><Trash2 size={16}/></button>
                     </div>
                     <label className="block text-xs font-bold text-[#06142E]">1. Squadra
-                      <select className="admin-input mt-2" disabled={disabled || Boolean(uploading)} value={candidate.teamId ?? ""} onChange={(event) => {
+                      <select className="admin-input mt-2" disabled={disabled || identityLocked || Boolean(uploading)} value={candidate.teamId ?? ""} onChange={(event) => {
                         const teamId = event.target.value;
                         const teamName = teams.find(([id]) => id === teamId)?.[1] ?? "";
                         setCandidates(key, awards[key].map((current, i) => i === index ? { id: `draft-${key}-${index}`, label: "", teamId, teamName } : current));
@@ -235,7 +239,7 @@ export default function BestOfMonthCandidateBuilder({
                       </select>
                     </label>
                     <label className="mt-3 block text-xs font-bold text-[#06142E]">2. Giocatore
-                      <select className="admin-input mt-2" disabled={disabled || Boolean(uploading) || !candidate.teamId} value={candidate.playerId ?? ""} onChange={(event) => {
+                      <select className="admin-input mt-2" disabled={disabled || identityLocked || Boolean(uploading) || !candidate.teamId} value={candidate.playerId ?? ""} onChange={(event) => {
                         const player = teamPlayers.find((item) => item.playerId === event.target.value);
                         if (!player) return;
                         if (awards[key].some((other, i) => i !== index && other.playerId === player.playerId)) { setError("Questo giocatore è già candidato per il premio."); return; }
@@ -256,21 +260,22 @@ export default function BestOfMonthCandidateBuilder({
                         <input type="file" accept={kind === "image" ? "image/*" : "video/*"} className="sr-only" disabled={disabled || Boolean(uploading) || !candidate.playerId} onChange={(event) => {const file=event.target.files?.[0]; if(file) void uploadMedia(key,index,file);event.currentTarget.value="";}}/>
                       </label>
                       {mediaUrl && (kind === "image" ? <Image unoptimized width={192} height={240} src={mediaUrl} alt={`Foto ${candidate.label}`} className="mt-3 aspect-[4/5] max-h-60 rounded-xl object-cover"/> : <video src={mediaUrl} controls playsInline preload="metadata" className="mt-3 aspect-[4/5] max-h-72 rounded-xl object-contain"/>)}
-                      {kind === "video" ? (
+                      {(
                         <div className="mt-4 border-t border-[#06142E]/10 pt-4">
                           <p className="text-xs font-bold text-[#06142E]">4. Copertina 4:5 (solo anteprima)</p>
                           <label className={`mt-2 flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-xl bg-[#06142E] px-3 text-xs font-black text-white ${disabled || Boolean(uploading) || !candidate.playerId ? "pointer-events-none opacity-40" : ""}`}>
-                            <Upload size={15}/>{coverBusy ? "Caricamento copertina..." : candidate.imageUrl ? "Sostituisci copertina" : "Carica copertina"}
+                            <Upload size={15}/>{coverBusy ? "Caricamento copertina..." : coverUrl ? "Sostituisci copertina" : "Carica copertina"}
                             <input type="file" accept="image/*" className="sr-only" disabled={disabled || Boolean(uploading) || !candidate.playerId} onChange={(event) => {const file=event.target.files?.[0]; if(file) void uploadMedia(key,index,file,"cover");event.currentTarget.value="";}}/>
                           </label>
-                          {candidate.imageUrl ? <Image unoptimized width={192} height={240} src={candidate.imageUrl} alt={`Copertina ${candidate.label}`} className="mt-3 aspect-[4/5] max-h-60 rounded-xl object-cover"/> : <p className="mt-2 text-xs text-[#06142E]/45">Nessuna copertina caricata.</p>}
+                          {coverUrl ? <Image unoptimized width={192} height={240} src={coverUrl} alt={`Copertina ${candidate.label}`} className="mt-3 aspect-[4/5] max-h-60 rounded-xl object-cover"/> : <p className="mt-2 text-xs text-[#06142E]/45">Nessuna copertina caricata.</p>}
+                          {coverUrl && <button type="button" disabled={disabled || Boolean(uploading)} onClick={()=>replaceCandidate(key,index,kind==="image"?{coverUrl:undefined}:{imageUrl:undefined})} className="mt-2 text-xs font-bold text-red-700">Rimuovi copertina</button>}
                         </div>
-                      ) : null}
+                      )}
                     </div>
                   </div>
                 );
               })}
-              <button type="button" disabled={disabled || Boolean(uploading)} onClick={() => setCandidates(key, [...awards[key], { id: `draft-${key}-${Date.now()}`, label: "" }])} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#06142E]/10 text-xs font-black uppercase text-[#06142E] disabled:opacity-40"><Plus size={16}/> Aggiungi candidato</button>
+              <button type="button" disabled={disabled || identityLocked || Boolean(uploading)} onClick={() => setCandidates(key, [...awards[key], { id: `draft-${key}-${Date.now()}`, label: "" }])} className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-[#06142E]/10 text-xs font-black uppercase text-[#06142E] disabled:opacity-40"><Plus size={16}/> Aggiungi candidato</button>
             </div>
           </div>
         );

@@ -83,6 +83,7 @@ export default function AdminVotingPollBuilder({
       >
     >({});
 
+  const [monthlyUploading, setMonthlyUploading] = useState(false);
   const [monthKey, setMonthKey] = useState("");
   const [opensAtLocal, setOpensAtLocal] = useState("");
   const [monthlyAwards, setMonthlyAwards] = useState<Record<BestOfMonthAwardKey, VotingCandidate[]>>({
@@ -399,7 +400,10 @@ export default function AdminVotingPollBuilder({
   }
 
   async function saveBestOfMonth() {
-    const opensAtMs = opensAtLocal ? new Date(opensAtLocal).getTime() : Number.NaN;
+    if (monthlyUploading) return;
+    const previous = preview?.poll.bestOfMonth;
+    const opensAtMs = previous && toDateTimeLocal(previous.opensAtMs)===opensAtLocal ? previous.opensAtMs :
+      opensAtLocal ? new Date(opensAtLocal).getTime() : Number.NaN;
     await run(
       () => postAction({
         action: "best-of-month-config",
@@ -530,7 +534,11 @@ export default function AdminVotingPollBuilder({
             opensAtLocal={opensAtLocal}
             awards={monthlyAwards}
             playerOptions={preview.bestOfMonthPlayerOptions ?? []}
-            disabled={busy || !["setup", "ready"].includes(poll.status)}
+            disabled={busy || !["setup", "ready", "published", "closed"].includes(poll.status) || Object.values(poll.bestOfMonthDecisions ?? {}).some(decision => decision.status === "finalized")}
+            identityLocked={["published","closed"].includes(poll.status)}
+            scheduleLocked={poll.status === "closed" || (poll.status === "published" && Date.now() >= (poll.bestOfMonth?.closesAtMs ?? 0))}
+            uploading={monthlyUploading}
+            onUploading={setMonthlyUploading}
             onMonthChange={setMonthKey}
             onOpensChange={setOpensAtLocal}
             onAwardsChange={setMonthlyAwards}
@@ -685,6 +693,7 @@ function BestOfMonthBuilder({
   awards,
   playerOptions,
   disabled,
+  identityLocked, scheduleLocked, uploading, onUploading,
   onMonthChange,
   onOpensChange,
   onAwardsChange,
@@ -697,6 +706,10 @@ function BestOfMonthBuilder({
   awards: Record<BestOfMonthAwardKey, VotingCandidate[]>;
   playerOptions: VotingCandidate[];
   disabled: boolean;
+  identityLocked: boolean;
+  scheduleLocked: boolean;
+  uploading: boolean;
+  onUploading: (busy: boolean) => void;
   onMonthChange: (value: string) => void;
   onOpensChange: (value: string) => void;
   onAwardsChange: (value: Record<BestOfMonthAwardKey, VotingCandidate[]>) => void;
@@ -709,22 +722,23 @@ function BestOfMonthBuilder({
     <Panel title="Best Of The Month">
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Mese">
-          <input type="month" value={monthKey} disabled={disabled} onChange={(event) => onMonthChange(event.target.value)} className="admin-input" />
+          <input type="month" value={monthKey} disabled={disabled || identityLocked || uploading} onChange={(event) => onMonthChange(event.target.value)} className="admin-input" />
         </Field>
         <Field label="Apertura votazioni">
-          <input type="datetime-local" value={opensAtLocal} disabled={disabled} onChange={(event) => onOpensChange(event.target.value)} className="admin-input" />
+          <input type="datetime-local" value={opensAtLocal} disabled={disabled || scheduleLocked || uploading} onChange={(event) => onOpensChange(event.target.value)} className="admin-input" />
         </Field>
       </div>
       <div className="mt-3 rounded-[14px] bg-blue-50 px-4 py-3 text-xs font-bold text-blue-800">
         Chiusura automatica: {closesAt ? closesAt.toLocaleString("it-IT") : "3 giorni dopo l'apertura"}
       </div>
 
-      <BestOfMonthCandidateBuilder awards={awards} options={playerOptions} disabled={disabled} onChange={onAwardsChange} gameId={gameId} pollId={pollId} monthKey={monthKey} />
+      <BestOfMonthCandidateBuilder awards={awards} options={playerOptions} disabled={disabled} identityLocked={identityLocked} onUploading={onUploading} onChange={onAwardsChange} gameId={gameId} pollId={pollId} monthKey={monthKey} />
       <div className="mt-2 grid gap-2 sm:grid-cols-3">
         {BEST_OF_MONTH_KEYS.map((key) => <ShareLink key={key} gameId={gameId} pollId={pollId} awardKey={key} />)}
       </div>
 
-      <SaveButton disabled={disabled} onClick={onSave}>Salva mese e candidati</SaveButton>
+      {identityLocked && <p className="mt-3 text-xs font-bold text-[#06142E]/65">I candidati e i voti registrati non cambiano. Posticipare l’apertura sospende la raccolta fino alla nuova data.</p>}
+      <SaveButton disabled={disabled || uploading} onClick={onSave}>{identityLocked ? "Salva media e apertura" : "Salva mese e candidati"}</SaveButton>
     </Panel>
   );
 }

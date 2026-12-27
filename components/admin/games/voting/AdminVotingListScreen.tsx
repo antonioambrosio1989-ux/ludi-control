@@ -309,10 +309,10 @@ export default function AdminVotingListScreen({
       <main className="min-h-screen bg-white pb-28">
         <button
           type="button"
-          onClick={() => router.push("/admin/votazioni")}
+          onClick={() => router.push("/admin/votazioni/catalogo")}
           className="mb-5 flex items-center gap-2 text-xs font-black uppercase text-[#06142E]/55"
         >
-          <ChevronLeft size={17} /> Votazioni
+          <ChevronLeft size={17} /> Catalogo Games
         </button>
 
         <header>
@@ -326,90 +326,6 @@ export default function AdminVotingListScreen({
             Ogni categoria ha il proprio builder, la propria demo e la stessa interfaccia usata nel gioco reale.
           </p>
         </header>
-
-        <section className="mt-6 rounded-[22px] bg-[#F5F5F2] p-5">
-          <p className="text-[10px] font-black uppercase tracking-[0.16em] text-[#06142E]/35">
-            Nuova votazione
-          </p>
-          <h2 className="mt-1 text-xl font-black uppercase text-[#06142E]">
-            Crea votazione
-          </h2>
-
-          <label className="mt-4 block text-[10px] font-black uppercase text-[#06142E]/45">
-            Categoria
-            <select
-              value={votingType}
-              onChange={(event) => {
-                setVotingType(event.target.value as VotingType);
-                setCompetitionId("");
-              }}
-              className="mt-2 min-h-12 w-full rounded-[13px] bg-white px-4 text-sm font-bold normal-case text-[#06142E] outline-none"
-            >
-              {VOTING_TYPES.map((type) => (
-                <option key={type} value={type}>
-                  {VOTING_TYPE_LABELS[type]}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          {showCompetition ? (
-            <label className="mt-3 block text-[10px] font-black uppercase text-[#06142E]/45">
-              Competizione {votingType === "ceremony_award" ? "(facoltativa)" : ""}
-              <select
-                value={selectedCompetitionId}
-                disabled={competitionsLoading}
-                onChange={(event) => setCompetitionId(event.target.value)}
-                className="mt-2 min-h-12 w-full rounded-[13px] bg-white px-4 text-sm font-bold normal-case text-[#06142E] outline-none"
-              >
-                {votingType === "ceremony_award" ? (
-                  <option value="">Tutte le competizioni</option>
-                ) : (
-                  <option value="">Seleziona...</option>
-                )}
-                {activeCompetitions.map((competition) => (
-                  <option key={competition.id} value={competition.id}>
-                    {competition.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          ) : null}
-
-          <label className="mt-3 block text-[10px] font-black uppercase text-[#06142E]/45">
-            Titolo
-            <input
-              value={title}
-              onChange={(event) => setTitle(event.target.value)}
-              placeholder={titlePlaceholder(votingType)}
-              className="mt-2 min-h-12 w-full rounded-[13px] bg-white px-4 text-sm font-bold normal-case text-[#06142E] outline-none"
-            />
-          </label>
-
-          <label className="mt-3 block text-[10px] font-black uppercase text-[#06142E]/45">
-            Descrizione personalizzata
-            <textarea
-              value={description}
-              onChange={(event) => setDescription(event.target.value)}
-              rows={3}
-              placeholder={descriptionPlaceholder(votingType)}
-              className="mt-2 w-full resize-none rounded-[13px] bg-white px-4 py-3 text-sm font-bold normal-case leading-5 text-[#06142E] outline-none"
-            />
-          </label>
-
-          <div className="mt-3 rounded-[14px] bg-white px-4 py-3 text-xs font-bold leading-5 text-[#06142E]/50">
-            {typeHelp(votingType)}
-          </div>
-
-          <button
-            type="button"
-            disabled={!canCreate}
-            onClick={() => void createPoll()}
-            className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-[13px] bg-[#06142E] px-5 text-xs font-black uppercase text-white disabled:opacity-35"
-          >
-            <Plus size={17} /> {creating ? "Creazione..." : "Crea votazione"}
-          </button>
-        </section>
 
         {(error || success) && (
           <div className={`mt-5 rounded-[16px] p-4 text-sm font-bold ${
@@ -582,6 +498,90 @@ export default function AdminVotingListScreen({
             </div>
           )}
         </section>
+        <section className="mt-6 rounded-[22px] bg-[#F5F5F2] p-5">
+          <p className="text-[10px] font-black uppercase tracking-[0.16em] text-[#06142E]/35">
+            Nuova votazione
+          </p>
+          <h2 className="mt-1 text-xl font-black uppercase text-[#06142E]">
+            Crea votazione
+          </h2>
+
+          <label className="mt-4 block text-[10px] font-black uppercase text-[#06142E]/45">
+            Categoria
+            <select
+              value={votingType}
+              onChange={(event) => {
+                setVotingType(event.target.value as VotingType);
+                setCompetitionId("");
+              }}
+              className="mt-2 min-h-12 w-full rounded-[13px] bg-white px-4 text-sm font-bold normal-case text-[#06142E] outline-none"
+            >
+              {VOTING_TYPES.map((type) => (
+                <option key={type} value={type}>
+                  {VOTING_TYPE_LABELS[type]}
+                </option>
+              ))}
+            </select>
+          </label>
+
+          {showCompetition ? (
+            <label className="mt-3 block text-[10px] font-black uppercase text-[#06142E]/45">
+              Competizione {votingType === "ceremony_award" ? "(facoltativa)" : ""}
+              <select
+                value={selectedCompetitionId}
+                disabled={competitionsLoading}
+                onChange={(event) => setCompetitionId(event.target.value)}
+                className="mt-2 min-h-12 w-full rounded-[13px] bg-white px-4 text-sm font-bold normal-case text-[#06142E] outline-none"
+              >
+                {votingType === "ceremony_award" ? (
+                  <option value="">Tutte le competizioni</option>
+                ) : (
+                  <option value="">Seleziona...</option>
+                )}
+                {activeCompetitions.map((competition) => (
+                  <option key={competition.id} value={competition.id}>
+                    {competition.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          ) : null}
+
+          <label className="mt-3 block text-[10px] font-black uppercase text-[#06142E]/45">
+            Titolo
+            <input
+              value={title}
+              onChange={(event) => setTitle(event.target.value)}
+              placeholder={titlePlaceholder(votingType)}
+              className="mt-2 min-h-12 w-full rounded-[13px] bg-white px-4 text-sm font-bold normal-case text-[#06142E] outline-none"
+            />
+          </label>
+
+          <label className="mt-3 block text-[10px] font-black uppercase text-[#06142E]/45">
+            Descrizione personalizzata
+            <textarea
+              value={description}
+              onChange={(event) => setDescription(event.target.value)}
+              rows={3}
+              placeholder={descriptionPlaceholder(votingType)}
+              className="mt-2 w-full resize-none rounded-[13px] bg-white px-4 py-3 text-sm font-bold normal-case leading-5 text-[#06142E] outline-none"
+            />
+          </label>
+
+          <div className="mt-3 rounded-[14px] bg-white px-4 py-3 text-xs font-bold leading-5 text-[#06142E]/50">
+            {typeHelp(votingType)}
+          </div>
+
+          <button
+            type="button"
+            disabled={!canCreate}
+            onClick={() => void createPoll()}
+            className="mt-4 flex min-h-12 w-full items-center justify-center gap-2 rounded-[13px] bg-[#06142E] px-5 text-xs font-black uppercase text-white disabled:opacity-35"
+          >
+            <Plus size={17} /> {creating ? "Creazione..." : "Crea votazione"}
+          </button>
+        </section>
+
       </main>
     </AppShell>
   );

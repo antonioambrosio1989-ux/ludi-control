@@ -37,6 +37,7 @@ export type VotingCandidate = {
   description?: string;
   imageUrl?: string;
   videoUrl?: string;
+  coverUrl?: string;
   playerId?: string;
   teamId?: string;
   teamName?: string;
@@ -185,6 +186,7 @@ export type BuildXiCandidate = {
   appearances: number;
   availableTeamMatches: number;
   appearanceRate: number;
+  averageVote?: number;
   photoUrl?: string;
 
   /*

@@ -101,6 +101,7 @@ const groups:
       label: "Games",
       items: [
         { label: "Gestione Games", href: "/admin/games", icon: Gamepad2 },
+        { label: "Catalogo votazioni", href: "/admin/votazioni/catalogo", icon: Vote },
       ],
     },
     {

@@ -112,7 +112,7 @@ export default function BestOfMonthFinalizationPanel({
                   {(["refereeCandidateId", "organizer1CandidateId", "organizer2CandidateId"] as const).map((field, index) => (
                     <SelectCandidate
                       key={field}
-                      label={["Voto arbitro", "Voto organizzatore 1", "Voto organizzatore 2"][index]}
+                      label={["Voto arbitro", "Voto Antonio", "Voto Diego"][index]}
                       value={draft[field]}
                       candidates={candidates}
                       disabled={busy || !closed}
@@ -173,3 +173,4 @@ function SelectCandidate({
     </label>
   );
 }
+

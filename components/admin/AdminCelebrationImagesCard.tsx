@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useState } from "react";
 import { doc, onSnapshot, runTransaction } from "firebase/firestore";
-import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
-import { db, storage } from "@/src/lib/firebase";
-import { readCelebrationImages, celebrationRatio, CELEBRATION_MAX_BYTES, CELEBRATION_MAX_IMAGES, type CelebrationImage } from "@/src/services/home/CelebrationImages";
+import { db } from "@/src/lib/firebase";
+import { useFirebaseIdToken } from "@/src/hooks/useFirebaseIdToken";
+import { useUploadThing } from "@/src/utils/uploadthing";
+import { readCelebrationImages, celebrationUploadKey, isFreshCelebrationDraft, celebrationRatio, CELEBRATION_MAX_BYTES, CELEBRATION_MAX_IMAGES, type CelebrationImage } from "@/src/services/home/CelebrationImages";
 
 export default function AdminCelebrationImagesCard({ seasonId, competitionId }: { seasonId: string; competitionId: string }) {
   // Parent remounts this component on competition/season changes.
@@ -12,6 +13,11 @@ export default function AdminCelebrationImagesCard({ seasonId, competitionId }: 
   const [base, setBase] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const { idToken } = useFirebaseIdToken();
+  const { startUpload } = useUploadThing("celebrationImageUploader", {
+    headers: (): Record<string, string> => idToken ? { Authorization: `Bearer ${idToken}` } : {},
+  });
+  const [uploadedAt, setUploadedAt] = useState<Record<string, number>>({});
   useEffect(() => onSnapshot(doc(db, "seasons", seasonId), snap => {
     if (!snap.exists() || snap.data().competitionId !== competitionId) {
       setPublished(null); setError("Stagione non disponibile."); return;
@@ -27,7 +33,7 @@ export default function AdminCelebrationImagesCard({ seasonId, competitionId }: 
     setDraft(next);
   }
   async function upload(file: File, replaceId?: string) {
-    if (!published || busy || conflict || (!replaceId && images.length >= CELEBRATION_MAX_IMAGES)) return;
+    if (!published || busy || !idToken || conflict || (!replaceId && images.length >= CELEBRATION_MAX_IMAGES)) return;
     setBusy(true); setError("");
     try {
       if (!["image/jpeg", "image/png", "image/webp"].includes(file.type) || file.size > CELEBRATION_MAX_BYTES) throw Error("Usa JPG, PNG o WebP fino a 10 MB.");
@@ -36,10 +42,12 @@ export default function AdminCelebrationImagesCard({ seasonId, competitionId }: 
       bitmap.close();
       if (!ratio) throw Error("Formato ammesso: 1:1, 4:5 oppure 9:16.");
       const id = crypto.randomUUID();
-      const extension = file.type === "image/jpeg" ? "jpg" : file.type === "image/png" ? "png" : "webp";
-      const target = ref(storage, `media-templates/${competitionId}/celebrations/${seasonId}/${id}.${extension}`);
-      await uploadBytes(target, file, { contentType: file.type });
-      const url = await getDownloadURL(target);
+      const startedAt = Date.now();
+      const uploaded = (await startUpload([file]))?.[0];
+      const url = uploaded?.ufsUrl ?? uploaded?.url;
+      if (!uploaded || !url || celebrationUploadKey(url) !== uploaded.key)
+        throw Error("Caricamento non riuscito o URL immagine non valido.");
+      setUploadedAt(previous => ({ ...previous, [id]: startedAt }));
       const next = { id, url, ratio };
       const checked = readCelebrationImages([next]);
       if (checked.length !== 1) throw Error("URL immagine non valido.");
@@ -56,9 +64,17 @@ export default function AdminCelebrationImagesCard({ seasonId, competitionId }: 
         const snap = await tx.get(target);
         if (!snap.exists() || snap.data().competitionId !== competitionId ||
             JSON.stringify(readCelebrationImages(snap.data().celebrationImages)) !== base) throw Error("Immagini aggiornate altrove. Annulla e riprova.");
+        // Fresh drafts must be published well before the 24h orphan cleanup.
+        // Existing published references are not subject to this limit.
+        const existing = new Map(readCelebrationImages(snap.data().celebrationImages).map(item => [item.id, item.url]));
+        for (const item of draft) {
+          if (existing.get(item.id) === item.url) continue;
+          if (!isFreshCelebrationDraft(uploadedAt[item.id], Date.now()))
+            throw Error("Caricamento scaduto. Sostituisci l'immagine prima di pubblicare.");
+        }
         tx.update(target, { celebrationImages: draft });
       });
-      setPublished(draft); setBase(null); setDraft([]);
+      setPublished(draft); setBase(null); setDraft([]); setUploadedAt({});
     } catch (reason) { setError(reason instanceof Error ? reason.message : "Pubblicazione non riuscita."); }
     finally { setBusy(false); }
   }
@@ -71,16 +87,16 @@ export default function AdminCelebrationImagesCard({ seasonId, competitionId }: 
       <div className="flex flex-1 flex-wrap gap-2 text-xs font-bold">
         <button type="button" disabled={busy || conflict || !i} aria-label="Sposta prima" onClick={() => { const next = [...images]; [next[i-1],next[i]]=[next[i],next[i-1]]; change(next); }}>↑</button>
         <button type="button" disabled={busy || conflict || i===images.length-1} aria-label="Sposta dopo" onClick={() => { const next=[...images]; [next[i+1],next[i]]=[next[i],next[i+1]]; change(next); }}>↓</button>
-        <label className="cursor-pointer rounded-lg bg-slate-100 p-2">Sostituisci<input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" disabled={busy || conflict} onChange={e => { if(e.target.files?.[0]) void upload(e.target.files[0], image.id); e.currentTarget.value=""; }} /></label>
+        <label className="cursor-pointer rounded-lg bg-slate-100 p-2">Sostituisci<input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" disabled={busy || conflict || !idToken} onChange={e => { if(e.target.files?.[0]) void upload(e.target.files[0], image.id); e.currentTarget.value=""; }} /></label>
         <button type="button" className="text-red-700" disabled={busy || conflict} onClick={() => change(images.filter(item => item.id!==image.id))}>Rimuovi</button>
       </div>
     </div>)}
-    <label className="block rounded-xl border border-dashed p-4 text-center text-xs font-black text-[#06142E]">Carica immagine<input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" disabled={busy || !published || conflict || images.length >= CELEBRATION_MAX_IMAGES} onChange={e => { if(e.target.files?.[0]) void upload(e.target.files[0]); e.currentTarget.value=""; }} /></label>
+    <label className="block rounded-xl border border-dashed p-4 text-center text-xs font-black text-[#06142E]">Carica immagine<input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" disabled={busy || !published || !idToken || conflict || images.length >= CELEBRATION_MAX_IMAGES} onChange={e => { if(e.target.files?.[0]) void upload(e.target.files[0]); e.currentTarget.value=""; }} /></label>
     {conflict && <p role="alert" className="text-xs text-red-700">Immagini cambiate in un'altra sessione. Annulla le modifiche locali.</p>}
     {error && <p role="alert" className="text-xs text-red-700">{error}</p>}
     <div className="flex gap-2">
       <button type="button" disabled={busy || !published || base===null || conflict} className="flex-1 rounded-xl bg-[#06142E] p-3 text-xs font-black text-white disabled:opacity-40" onClick={()=>void publish()}>{busy ? "Attendi..." : "Pubblica"}</button>
-      <button type="button" disabled={busy || base===null} className="rounded-xl border p-3 text-xs font-bold disabled:opacity-40" onClick={()=>{setBase(null);setDraft([]);setError("");}}>Annulla</button>
+      <button type="button" disabled={busy || base===null} className="rounded-xl border p-3 text-xs font-bold disabled:opacity-40" onClick={()=>{setBase(null);setDraft([]);setUploadedAt({});setError("");}}>Annulla</button>
     </div>
   </section>;
 }

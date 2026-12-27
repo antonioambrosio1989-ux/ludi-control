@@ -1,3 +1,4 @@
+import { UploadThingError } from "uploadthing/server";
 import {
   createUploadthing,
   type FileRouter,
@@ -10,6 +11,8 @@ import {
 import {
   enqueueUploadedFileForCleanup,
 } from "@/src/lib/uploadThingCleanupQueue";
+
+import { CELEBRATION_MAX_BYTES } from "@/src/services/home/CelebrationImages";
 
 const uploadThing =
   createUploadthing();
@@ -457,6 +460,21 @@ export const ourFileRouter = {
       .onUploadComplete(async ({ file, metadata }) =>
         trackCompletedUpload({ file, source: "ludi-week", uploadedBy: metadata.uploadedBy }),
       ),
+
+  celebrationImageUploader: uploadThing({ image: { maxFileSize: "16MB", maxFileCount: 1 } })
+    .middleware(async ({ req, files }) => {
+      const admin = await requireUploadThingAdmin(req);
+      // UploadThing accepts power-of-two route sizes; enforce the 10 MiB
+      // application limit before issuing the upload URL.
+      if (files.length !== 1 || !["image/jpeg", "image/png", "image/webp"].includes(files[0].type)
+          || !Number.isSafeInteger(files[0].size) || files[0].size <= 0
+          || files[0].size > CELEBRATION_MAX_BYTES)
+        throw new UploadThingError("Usa JPG, PNG o WebP fino a 10 MB.");
+      return { uploadedBy: admin.uid };
+    })
+    .onUploadComplete(async ({ file, metadata }) =>
+      trackCompletedUpload({ file, source: "celebration-image", uploadedBy: metadata.uploadedBy }),
+    ),
 
   newsImageUploader: uploadThing({ image: { maxFileSize: "16MB", maxFileCount: 1 } })
     .middleware(async ({ req }) => {

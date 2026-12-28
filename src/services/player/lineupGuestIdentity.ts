@@ -1,7 +1,18 @@
 /** Pure identity decision. Never infer that two people are the same from a name/year. */
+// Only the web lineup server generates this match/team-scoped identifier.
+export const isPresidentWebLineupGuest = (value: unknown): boolean =>
+  typeof value === "string" && /^guest_web_[a-f0-9]{32}$/.test(value);
+
 export type IdentityCandidate = { id: string; competitionId: string; birthYear: number | null };
 export type IdentityChoice = { kind: "existing"; playerId: string } | { kind: "new"; birthYear: number };
 export type IdentityResolution = { kind: "choose" } | { kind: "existing"; playerId: string; birthYear: number | null } | { kind: "new"; birthYear: number | null };
+// N18: explicit new homonyms from president links can only be kept for this
+// match by the approval action. The separate roster action owns registration.
+export function mayCreateProfileOnTemporaryApproval(guestId: unknown,
+  resolution: IdentityResolution, rawChoice: unknown): boolean {
+  return !isPresidentWebLineupGuest(guestId) && resolution.kind === "new" && rawChoice !== undefined;
+}
+
 export const normalizeIdentityPart = (value: string) => value.trim().toLocaleLowerCase("it")
   .normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
 

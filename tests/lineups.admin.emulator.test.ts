@@ -509,3 +509,71 @@ describe("M04E4E3B - B2 formazione",()=>{
     expect((await post(lineupPost,keeper)).status).toBe(200);
   });
 });
+
+describe("N18 — convocati dei presidenti restano provvisori", () => {
+  const guestId = () => "guest_web_" + testId;
+  async function snapshotRegistry() {
+    // All registry collections are isolated in the local demo project.
+    const collections = ["players", "playerPrivateProfiles", "playerIdentityKeys", "seasonPlayers", "seasonPlayerKeys"];
+    return Promise.all(collections.map(async name => {
+      const snap = await db.collection(name).get();
+      return snap.docs.map(doc => [doc.id, doc.data()]).sort((a,b) => String(a[0]).localeCompare(String(b[0])));
+    }));
+  }
+  for (const hasHomonym of [false, true]) {
+    it(`approva manualmente senza creare profili, con omonimo: ${hasHomonym}`, async () => {
+      if (hasHomonym) {
+        const id = "homonym_" + testId;
+        await tracked(`players/${id}`).set({competitionId, firstName:"Giovanni", lastName:"Allocca"});
+        await tracked(`playerPrivateProfiles/${id}`).set({birthYear:1998});
+      }
+      const gid = guestId();
+      await seedLineup([guest(gid, "Giovanni Allocca", {firstName:"Giovanni",lastName:"Allocca",role:"Portiere"})], {
+        goalkeeperId:gid, goalkeeper:{kind:"guest",guestPlayerId:gid}, status:"published",
+      });
+      const registryBefore = await snapshotRegistry();
+      const payload = {...common(),action:"approve_lineup_guest",guestId:gid,expectedGuestName:"Giovanni Allocca"};
+      const preview = await post(registryPost,{...payload,identityPreview:true});
+      expect(preview.status).toBe(200);
+      expect(preview.body.code).toBe("IDENTITY_PREVIEW");
+      expect((await lineupRef.get()).get("home.approvedGuestIds")).toEqual([]);
+      expect(await snapshotRegistry()).toEqual(registryBefore);
+      if (hasHomonym) {
+        const ambiguous = await post(registryPost,payload);
+        expect(ambiguous.status).toBe(409);
+        const duplicate = await post(registryPost,{...payload,identity:{kind:"new",birthYear:1998}});
+        expect(duplicate.status).toBe(409);
+      }
+      const approval = await post(registryPost,{...payload,identity:{kind:"new",birthYear:2000}});
+      expect(approval.status).toBe(200);
+      expect(approval.body.playerId).toBe("");
+      expect(await snapshotRegistry()).toEqual(registryBefore);
+      const side = (await lineupRef.get()).get("home");
+      expect(side.approvedGuestIds).toEqual([gid]);
+      expect(side.playerIds).toEqual([]);
+      expect(side.guestPlayers).toEqual([expect.objectContaining({id:gid,birthYear:2000})]);
+      expect(side.goalkeeperId).toBe(gid);
+      expect((await requestRef.get()).get("approvedGuestIds")).toEqual([gid]);
+      expect((await requestRef.get()).get("playerIds")).toEqual([]);
+      // Explicit subsequent roster registration is still available.
+      const registered = await post(registryPost,{...payload,action:"register_lineup_guest",identity:{kind:"new",birthYear:2000}});
+      expect(registered.status).toBe(200);
+      expect(typeof registered.body.playerId).toBe("string");
+      expect(registered.body.playerId).not.toBe("");
+      expect((await lineupRef.get()).get("home.playerIds")).toEqual([registered.body.playerId]);
+      expect((await lineupRef.get()).get("home.guestPlayers")).toEqual([]);
+      expect((await db.collection("seasonPlayers").where("seasonId","==",seasonId).get()).size).toBe(1);
+    });
+  }
+  it("approva un nuovo nominativo senza omonimi anche senza scelta di identità", async () => {
+    const gid = guestId();
+    await seedLineup([guest(gid, "Giovanni Allocca", {firstName:"Giovanni",lastName:"Allocca",role:"Difensore"})]);
+    const before = await snapshotRegistry();
+    const response = await post(registryPost,{...common(),action:"approve_lineup_guest",guestId:gid,expectedGuestName:"Giovanni Allocca"});
+    expect(response.status).toBe(200);
+    expect(response.body.playerId).toBe("");
+    expect(await snapshotRegistry()).toEqual(before);
+    expect((await lineupRef.get()).get("home.approvedGuestIds")).toEqual([gid]);
+  });
+
+});

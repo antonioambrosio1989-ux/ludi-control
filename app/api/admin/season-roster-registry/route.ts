@@ -3,7 +3,7 @@ import { prepareShadowIndex, stageShadowIndex, shadowIndexEnabled } from "@/src/
 import { assertPlayerMergeUnlocked, assertExistingRosterPlayers, PLAYER_MERGE_BUSY, PLAYER_MERGE_MISSING } from "@/src/services/player/playerMergeWriteGuard";
 import { NextRequest, NextResponse } from "next/server";
 import { FieldValue, type Transaction, type QueryDocumentSnapshot } from "firebase-admin/firestore";
-import { resolveLineupIdentity, normalizeIdentityPart, type IdentityCandidate } from "@/src/services/player/lineupGuestIdentity";
+import { resolveLineupIdentity, normalizeIdentityPart, mayCreateProfileOnTemporaryApproval, type IdentityCandidate } from "@/src/services/player/lineupGuestIdentity";
 import { summarizeIdentityReports } from "@/src/services/player/lineupIdentityReportHistory";
 import { buildStablePublicPlayerAlias } from "@/src/services/player/publicPlayerAlias";
 import { createHash } from "node:crypto";
@@ -347,8 +347,10 @@ async function registerLineupGuest(body: Record<string, unknown>, adminUid: stri
     const keyRef = adminDb.collection("seasonPlayerKeys").doc(registryId(seasonId as string, playerId));
     if (temporaryOnly) {
       // Approval preserves the temporary match ID. No seasonPlayers/key writes.
-      // An explicit new homonym creates a profile, but never a roster entry.
-      const createProfile = resolution.kind === "new" && body.identity !== undefined;
+      // N18: for a president's web guest, even an explicitly confirmed homonym
+      // remains match-only. Only register_lineup_guest can register a profile.
+      // Keep the older explicit profile-registration path for non-web guests.
+      const createProfile = mayCreateProfileOnTemporaryApproval(guest.id, resolution, body.identity);
       if (existingPlayerId) {
         const existingMemberships = await tx.get(adminDb.collection("seasonPlayers").where("seasonId", "==", seasonId).where("playerId", "==", existingPlayerId));
         if (existingMemberships.docs.some(row => row.get("status") === "active"))

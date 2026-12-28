@@ -7,7 +7,7 @@ import {
 import { db, auth } from "@/src/lib/firebase";
 import { FirebaseSeasonPlayerRepository } from "@/src/services/player/FirebaseSeasonPlayerRepository";
 import { FirebasePlayerRepository } from "@/src/services/player/FirebasePlayerRepository";
-import type { IdentityChoice } from "@/src/services/player/lineupGuestIdentity";
+import { isPresidentWebLineupGuest, type IdentityChoice } from "@/src/services/player/lineupGuestIdentity";
 
 type MatchItem = {
   id: string; date: string; time: string;
@@ -216,7 +216,7 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
     if ((identity || confirmUnmatched) && identityPrompt && !identityPrompt.writesAllowed) {
       const candidate = identity?.kind === "existing" ? identityPrompt.candidates.find(item => item.id === identity.playerId && item.selectable) : undefined;
       if (identity?.kind === "existing" && !candidate) return;
-      const previewChoice = candidate ? `${candidate.lastName} ${candidate.firstName} (profilo esistente)` : identity?.kind === "new" ? `Nuovo omonimo, anno ${identity.birthYear}` : "Nessun omonimo: conferma nuovo nominativo";
+      const previewChoice = candidate ? `${candidate.lastName} ${candidate.firstName} (profilo esistente)` : identity?.kind === "new" ? `${isPresidentWebLineupGuest(guestId) ? "Omonimo provvisorio" : "Nuovo omonimo"}, anno ${identity.birthYear}` : "Nessun omonimo: conferma nuovo nominativo";
       setError(""); setSuccess("");
       setIdentityPrompt({...identityPrompt, previewChoice});
       return;
@@ -483,14 +483,17 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
           </div>}
         {!!guests.length && <div className="mt-3 space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-3">
           <p className="text-xs font-black text-amber-900">Giocatori provvisori della partita</p>
-          <p className="text-xs text-amber-800">Correggi i dati e scegli se inserire il giocatore nella rosa, approvarlo solo per questa partita o eliminare la voce errata.</p>
+          <p className="text-xs text-amber-800">Correggi i dati e scegli se inserire il giocatore nella rosa, approvarlo solo per questa partita o eliminare la voce errata. I nominativi aggiunti dai presidenti restano provvisori finché non vengono inseriti in lista.</p>
           {guests.map((value) => {
             const guest = sideData(value);
             const guestId = asString(guest.id);
             if (!guestId) return null;
+            const presidentGuest = isPresidentWebLineupGuest(guestId);
+            const temporaryWebChoice = presidentGuest && identityPrompt?.mode === "temporary";
             return <div key={guestId} className="rounded-lg border border-amber-200 bg-white p-2">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="w-full text-sm font-bold text-[#06142E]">{asString(guest.name) || "Senza nome"}{guestId === goalkeeperId ? " (GK)" : ""}</span>
+                {presidentGuest && <span className="text-xs font-bold text-amber-800">Provvisorio · convocazione presidente</span>}
                 <button type="button" disabled={busy || dirty || !!identityPrompt || !!editingGuestId}
                   onClick={() => void insertGuestInRoster(guestId)}
                   className="rounded-lg border border-green-700 px-3 py-2 text-xs font-bold text-green-800 disabled:opacity-40">
@@ -501,7 +504,7 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
                   className="rounded-lg bg-green-700 px-3 py-2 text-xs font-bold text-white disabled:opacity-40">
                   Approva per questa partita
                 </button>}
-                {approvedGuestIds.includes(guestId) && <span className="text-xs font-bold text-green-700">Approvato</span>}
+                {approvedGuestIds.includes(guestId) && <span className="text-xs font-bold text-green-700">{presidentGuest ? "Provvisorio approvato" : "Approvato"}</span>}
                 <button type="button" disabled={busy || dirty || !!identityPrompt} onClick={() => beginGuestEdit(guest)}
                   className="rounded-lg border px-3 py-2 text-xs font-bold disabled:opacity-40">Modifica nominativo</button>
                 <button type="button" disabled={busy || dirty || !!identityPrompt} onClick={() => void deleteGuest(guestId)}
@@ -514,9 +517,9 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
                     <button type="button" disabled={busy} onClick={() => { closeIdentityPrompt(); setError(""); }}
                       className="rounded-lg border bg-white px-3 py-2 text-xs font-bold">Annulla</button>
                   </div>
-                  <p className="text-xs">{identityPrompt.candidates.length > 0 ? "Il nominativo è già presente nella competizione selezionata. Seleziona lo stesso giocatore oppure registra un nuovo omonimo." : "Nessun omonimo trovato nella competizione selezionata per questo nome e cognome. Verifica i dati prima di confermare."}</p>
+                  <p className="text-xs">{identityPrompt.candidates.length > 0 ? "Il nominativo è già presente nella competizione selezionata. Seleziona lo stesso giocatore oppure verifica un nuovo omonimo." : "Nessun omonimo trovato nella competizione selezionata per questo nome e cognome. Verifica i dati prima di confermare."}</p>
                   {!identityPrompt.writesAllowed && <p className="rounded-lg border border-amber-300 bg-white p-2 text-xs text-amber-900">Modalità anteprima: puoi provare la scelta, ma nessuna modifica verrà salvata. La registrazione effettiva richiede un ambiente con scritture abilitate.</p>}
-                  {identityPrompt.mode === "temporary" && <p className="text-xs font-bold">Solo questa partita: nessuna iscrizione in rosa. Il tabellino manterrà l'identificativo temporaneo.</p>}
+                  {identityPrompt.mode === "temporary" && <p className="text-xs font-bold">{temporaryWebChoice ? "Solo questa partita: nessun nuovo profilo e nessuna iscrizione in rosa. Il tabellino manterrà l’identificativo provvisorio." : "Solo questa partita: nessuna iscrizione in rosa. Il tabellino manterrà l’identificativo temporaneo."}</p>}
                   {identityPrompt.candidates.map(candidate => <div key={candidate.id} className="space-y-2 rounded-lg border bg-white p-3">
                     <div className="flex items-center gap-3">
                       {candidate.photoUrl && /* eslint-disable-next-line @next/next/no-img-element */
@@ -543,9 +546,9 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
                   {identityPrompt.candidates.length === 0 ? <button type="button" disabled={busy || dirty}
                     onClick={() => void (identityPrompt.mode === "temporary" ? approveGuest : insertGuestInRoster)(guestId, undefined, true)}
                     className="w-full rounded-lg bg-green-700 px-3 py-2 text-sm font-bold text-white disabled:opacity-40">{identityPrompt.mode === "temporary" ? "Conferma approvazione per questa partita" : "Conferma inserimento nuovo giocatore"}</button> : !registerNewIdentity ? <button type="button" disabled={busy} onClick={() => {setRegisterNewIdentity(true); setError("");}}
-                    className="w-full rounded-lg border border-[#06142E] bg-white px-3 py-2 text-sm font-bold">Registra nuovo giocatore</button> :
+                    className="w-full rounded-lg border border-[#06142E] bg-white px-3 py-2 text-sm font-bold">{temporaryWebChoice ? "Conferma omonimo provvisorio" : "Registra nuovo giocatore"}</button> :
                     <div className="space-y-2 rounded-lg border bg-white p-3">
-                      <p className="text-xs font-bold">Nuovo profilo indipendente</p>
+                      <p className="text-xs font-bold">{temporaryWebChoice ? "Omonimo provvisorio per questa partita" : "Nuovo profilo indipendente"}</p>
                       <label className="block text-xs font-bold">Anno di nascita (obbligatorio)
                         <input type="number" min="1900" max={currentYear} step="1" value={newIdentityYear}
                           onChange={event => setNewIdentityYear(event.target.value)} disabled={busy} className="mt-1 w-full rounded-lg border p-2 text-sm" />
@@ -553,7 +556,7 @@ export default function AdminManualLineupsCard({ seasonId }: { seasonId?: string
                       <p className="text-xs">Gli omonimi già registrati rimangono invariati, anche se non hanno un anno di nascita.</p>
                       <button type="button" disabled={busy || dirty || !/^\d{4}$/.test(newIdentityYear) || Number(newIdentityYear) < 1900 || Number(newIdentityYear) > currentYear}
                         onClick={() => void (identityPrompt.mode === "temporary" ? approveGuest : insertGuestInRoster)(guestId, {kind: "new", birthYear: Number(newIdentityYear)})}
-                        className="rounded-lg bg-[#06142E] px-3 py-2 text-xs font-bold text-white disabled:opacity-40">Conferma nuovo giocatore</button>
+                        className="rounded-lg bg-[#06142E] px-3 py-2 text-xs font-bold text-white disabled:opacity-40">{temporaryWebChoice ? "Approva solo per questa partita" : "Conferma nuovo giocatore"}</button>
                     </div>}
                   {identityPrompt.previewChoice && <p role="status" className="rounded-lg border bg-white p-2 text-xs font-bold">Scelta di prova: {identityPrompt.previewChoice}. Non salvata; i vincoli di iscrizione saranno verificati al salvataggio effettivo.</p>}
                   {error && <p role="alert" className="text-xs text-red-700">{error}</p>}

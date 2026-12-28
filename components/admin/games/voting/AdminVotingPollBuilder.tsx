@@ -21,6 +21,7 @@ import {
 import { useRouter } from "next/navigation";
 
 import AppShell from "@/components/ui/AppShell";
+import { BUILD_XI_CONFIGURATION_ELIGIBILITY_RATE } from "@/src/services/games/voting/BuildXiRules";
 import ScorePredictionPosterUploader from "./ScorePredictionPosterUploader";
 import BestOfMonthCandidateBuilder from "./BestOfMonthCandidateBuilder";
 import BestOfMonthFinalizationPanel from "./BestOfMonthFinalizationPanel";
@@ -658,7 +659,10 @@ function BuildXiBuilder({
         ))}
       </div>
       <p className="mt-3 text-[10px] font-bold text-[#06142E]/40">
-        {preview.poll.candidateCount} giocatori configurati · soglia presenze 60%
+        {preview.poll.candidateCount} giocatori configurati · soglia presenze {Math.round(preview.poll.eligibilityRate * 100)}%
+        {editable && preview.poll.eligibilityRate !== BUILD_XI_CONFIGURATION_ELIGIBILITY_RATE
+          ? ` · nuovo Excel: ${Math.round(BUILD_XI_CONFIGURATION_ELIGIBILITY_RATE * 100)}%`
+          : null}
       </p>
       {editable ? (
         <div className="mt-4 grid grid-cols-2 gap-2">

@@ -205,7 +205,9 @@ export default function FutPlayerCard({
 
         <FutTextElement
           layout={
-            layout.elements.name
+            variant === "compact" && playerName.length > 10 && layout.elements.name.fontSize !== undefined
+              ? { ...layout.elements.name, fontSize: layout.elements.name.fontSize * Math.max(0.52, 10 / playerName.length) }
+              : layout.elements.name
           }
           textColor={
             textColor
@@ -475,6 +477,10 @@ function getFutRoleLabel(
     )
   ) {
     return "ATT";
+  }
+
+  if (normalized.includes("centr")) {
+    return "CEN";
   }
 
   return "PL";

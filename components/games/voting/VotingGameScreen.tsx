@@ -20,6 +20,7 @@ import { useRouter } from "next/navigation";
 
 import TeamLogo from "@/components/common/TeamLogo";
 import FutPlayerCard from "@/components/players/FutPlayerCard";
+import { buildXiCardName, formatBuildXiAverageVote } from "@/src/services/games/voting/BuildXiPresentation";
 import {
   getDefaultFutCardLayout,
 } from "@/src/application/fut/FutCardLayoutDefaults";
@@ -2618,7 +2619,7 @@ function Pitch({
     ];
 
   return (
-    <div className="relative mt-6 overflow-hidden rounded-[28px] border-4 border-white bg-gradient-to-b from-[#178447] to-[#0d6535] p-3 shadow-[0_20px_45px_rgba(6,20,46,0.22)]">
+    <div className="relative mt-6 overflow-hidden rounded-[24px] border-2 border-white bg-gradient-to-b from-[#178447] to-[#0d6535] px-1 py-3 sm:px-3 shadow-[0_20px_45px_rgba(6,20,46,0.22)]">
       <div className="pointer-events-none absolute inset-0 bg-[repeating-linear-gradient(to_bottom,rgba(255,255,255,0.025)_0%,rgba(255,255,255,0.025)_12.5%,rgba(0,0,0,0.025)_12.5%,rgba(0,0,0,0.025)_25%)]" />
 
       <svg
@@ -2686,14 +2687,14 @@ function Pitch({
         </g>
       </svg>
 
-      <div className="relative flex min-h-[650px] flex-col justify-between py-4">
+      <div className="relative flex min-h-[650px] flex-col justify-between gap-5 py-4">
         {rows.map(
           (row) => (
             <div
               key={
                 row.role
               }
-              className="flex justify-around gap-1"
+              className="flex justify-center gap-1.5"
             >
               {Array.from(
                 {
@@ -2736,11 +2737,12 @@ function Pitch({
                           index,
                         )
                       }
-                      className="flex w-[23%] min-w-0 flex-col items-center disabled:cursor-default"
+                      className="flex min-w-0 flex-col items-center disabled:cursor-default"
+                      style={{ width: row.count === 4 ? "calc((100% - 1.125rem) / 4)" : "calc((100% - 0.75rem) / 3)", maxWidth: row.count === 4 ? 124 : 140 }}
                     >
                       {player ? (
                         hasFut ? (
-                          <div className="w-full max-w-[78px]">
+                          <div className="w-full">
                             <FutPlayerCard
                               card={
                                 player.futCard!
@@ -2748,21 +2750,12 @@ function Pitch({
                               rating={
                                 player.futRating!
                               }
-                              playerName={
-                                player.playerName
-                                  .split(
-                                    /\s+/,
-                                  )
-                                  .at(
-                                    -1,
-                                  ) ??
-                                player.playerName
-                              }
+                              playerName={buildXiCardName(player)}
                               playerPhotoUrl={
                                 player.photoUrl
                               }
                               role={
-                                player.originalRole
+                                BUILD_XI_ROLE_LABELS[player.buildXiRole]
                               }
                               teamName={
                                 player.teamName
@@ -2786,7 +2779,7 @@ function Pitch({
                             />
                           </div>
                         ) : (
-                          <div className="flex h-16 w-14 items-center justify-center overflow-hidden rounded-[12px] border-2 border-[#FFD45A] bg-white">
+                          <div className="flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded-[12px] border-2 border-[#FFD45A] bg-white">
                             {player.photoUrl ? (
                               <img
                                 src={
@@ -2806,12 +2799,12 @@ function Pitch({
                           </div>
                         )
                       ) : (
-                        <div className="flex h-16 w-14 items-center justify-center overflow-hidden rounded-[12px] border-2 border-dashed border-white/70 bg-white/15">
+                        <div className="flex aspect-[3/4] w-full items-center justify-center overflow-hidden rounded-[12px] border-2 border-dashed border-white/70 bg-white/15">
                           <Plus className="text-white" />
                         </div>
                       )}
 
-                      <span className="mt-1 line-clamp-2 max-w-full rounded bg-[#06142E]/75 px-2 py-1 text-center text-[8px] font-black uppercase text-white">
+                      <span className="mt-1 line-clamp-2 max-w-full rounded bg-[#06142E]/75 px-1 py-1 text-center text-[10px] font-black uppercase text-white">
                         {
                           player?.playerName ??
                           BUILD_XI_ROLE_LABELS[
@@ -2940,21 +2933,12 @@ function PlayerPicker({
                         rating={
                           candidate.futRating!
                         }
-                        playerName={
-                          candidate.playerName
-                            .split(
-                              /\s+/,
-                            )
-                            .at(
-                              -1,
-                            ) ??
-                          candidate.playerName
-                        }
+                        playerName={buildXiCardName(candidate)}
                         playerPhotoUrl={
                           candidate.photoUrl
                         }
                         role={
-                          candidate.originalRole
+                          BUILD_XI_ROLE_LABELS[candidate.buildXiRole]
                         }
                         teamName={
                           candidate.teamName
@@ -2997,6 +2981,10 @@ function PlayerPicker({
                     </div>
                   )}
 
+                  <p className="mt-1 text-sm font-black tabular-nums text-[#06142E]">
+                    <span className="sr-only">Media voto: </span>
+                    {formatBuildXiAverageVote(candidate.averageVote)}
+                  </p>
                   <p className="mt-1 w-full truncate text-xs font-black uppercase text-[#06142E]">
                     {
                       candidate.playerName

@@ -180,6 +180,8 @@ export type BuildXiCandidate = {
   seasonPlayerId: string;
   teamId: string;
   playerName: string;
+  firstName?: string;
+  lastName?: string;
   teamName: string;
   originalRole: string;
   buildXiRole: BuildXiRole;

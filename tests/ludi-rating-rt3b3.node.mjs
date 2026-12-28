@@ -49,7 +49,8 @@ test("new publication freezes new rating without mutating original candidate or 
 test("all modern paths use official source; legacy diagnostic not used in modern season",()=>{
  const read=p=>readFileSync(new URL("../"+p,import.meta.url),"utf8");
  const server=read("src/server/games/voting/BuildXiServer.ts");
- assert.equal((server.match(/const officialRatings = await loadBuildXiOfficialRatings\(poll.seasonId\)/g)||[]).length,2);
+ assert.equal((server.match(/const officialRatings = await loadBuildXiOfficialRatings\(poll.seasonId\)/g)||[]).length,1);
+ assert.ok(server.includes("includeFut ? loadBuildXiOfficialRatings(poll.seasonId) : Promise.resolve(undefined)"));
  assert.equal((server.match(/buildBuildXiFutSnapshot\(\{\s*officialRatings,/g)||[]).length,2);
  assert.ok(server.includes('poll.status !==\n      "ready"'));
  assert.ok(server.includes("getFreshOfficialSeasonRatings(seasonId)"));

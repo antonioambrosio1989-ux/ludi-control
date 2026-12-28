@@ -5,6 +5,9 @@ import {
   type BuildXiRole,
 } from "@/src/types/GamesVoting";
 
+// New configurations only. Existing published snapshots keep their stored rate.
+export const BUILD_XI_CONFIGURATION_ELIGIBILITY_RATE = 0.5;
+
 const BUILD_XI_ROLES:
   BuildXiRole[] = [
     "goalkeeper",

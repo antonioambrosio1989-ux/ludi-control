@@ -1,4 +1,5 @@
 import "server-only";
+import { buildXiNameFields, withLegacyBuildXiName } from "@/src/services/games/voting/BuildXiPresentation";
 import { usesSeason202627Rating } from "@/src/services/rating/LudiRatingPolicy";
 import { buildXiAttendance, buildXiAttendanceKey, meetsBuildXiAttendance } from "@/src/services/games/voting/BuildXiExportEligibility";
 import { calculateFirebasePlayerStats } from "@/src/services/stats/FirebasePlayerStatsCalculator";
@@ -73,6 +74,7 @@ import {
 import {
   assertBuildXiCandidateSnapshot,
   assertBuildXiLineup,
+  BUILD_XI_CONFIGURATION_ELIGIBILITY_RATE,
 } from "@/src/services/games/voting/BuildXiRules";
 import {
   assertBuildXiPublicationSnapshotUnchanged,
@@ -292,7 +294,7 @@ export async function createVotingPoll(input: {
     displayOrder: nextDisplayOrder,
     candidateCount: 0,
     roleCounts: emptyRoleCounts(),
-    eligibilityRate: ELIGIBILITY_RATE,
+    eligibilityRate: input.type === "build_xi" ? BUILD_XI_CONFIGURATION_ELIGIBILITY_RATE : ELIGIBILITY_RATE,
     createdBy: input.createdBy,
     createdAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
@@ -1280,7 +1282,7 @@ export async function buildEligibleCandidates(
           0;
 
         if (
-          !player || !team || !meetsBuildXiAttendance(playerAppearances, played, ELIGIBILITY_RATE)
+          !player || !team || !meetsBuildXiAttendance(playerAppearances, played, BUILD_XI_CONFIGURATION_ELIGIBILITY_RATE)
         ) {
           return [];
         }
@@ -1342,6 +1344,7 @@ export async function buildEligibleCandidates(
             seasonPlayerId:
               entry.id,
             teamId,
+            ...buildXiNameFields({ firstName, lastName }),
             playerName:
               `${firstName} ${lastName}`.trim() ||
               String(
@@ -1430,12 +1433,17 @@ export async function createBuildXiWorkbook(pollId: string): Promise<Buffer> {
     const parsed = parseBuildXiRole(role);
     return parsed ? roleOrder.indexOf(parsed) : roleOrder.length;
   };
-  candidates.sort((a,b) => rank(a.originalRole)-rank(b.originalRole) ||
+  const configuredRank = (candidate: typeof candidates[number]) => {
+    const role = configured.get(candidate.seasonPlayerId);
+    return role ? roleOrder.indexOf(role) : rank(candidate.originalRole);
+  };
+  candidates.sort((a,b) => configuredRank(a)-configuredRank(b) ||
     a.teamName.localeCompare(b.teamName,"it") || a.playerName.localeCompare(b.playerName,"it"));
   const rows = candidates.map(candidate => {
     const suggested = configured.get(candidate.seasonPlayerId) ?? parseBuildXiRole(candidate.originalRole);
     return {
-      "Nome giocatore": candidate.playerName,
+      "Nome": candidate.firstName ?? "",
+      "Cognome": candidate.lastName ?? "",
       Squadra: candidate.teamName,
       "Ruolo giocatore": candidate.originalRole,
       "Ruolo BUILD XI": suggested ? BUILD_XI_ROLE_LABELS[suggested] : "",
@@ -1449,26 +1457,26 @@ export async function createBuildXiWorkbook(pollId: string): Promise<Buffer> {
     };
   });
   const sheet = XLSX.utils.json_to_sheet(rows, { header: [
-    "Nome giocatore", "Squadra", "Ruolo giocatore", "Ruolo BUILD XI",
+    "Nome", "Cognome", "Squadra", "Ruolo giocatore", "Ruolo BUILD XI",
     "Presenze", "Partite squadra", "% presenze", "Media voto",
     "playerId", "seasonPlayerId", "teamId",
   ] });
   for (let i=2;i<=rows.length+1;i++) {
-    if (sheet["G"+i]) sheet["G"+i].z = "0.00%";
-    if (sheet["H"+i]?.t === "n") sheet["H"+i].z = "0.00";
+    if (sheet["H"+i]) sheet["H"+i].z = "0.00%";
+    if (sheet["I"+i]?.t === "n") sheet["I"+i].z = "0.00";
   }
   sheet["!cols"] = [
-    { wch: 30 }, { wch: 24 }, { wch: 20 }, { wch: 22 },
+    { wch: 22 }, { wch: 26 }, { wch: 24 }, { wch: 20 }, { wch: 22 },
     { wch: 12 }, { wch: 18 }, { wch: 14 }, { wch: 14 },
     { hidden: true }, { hidden: true }, { hidden: true },
   ];
-  sheet["!autofilter"] = { ref: "A1:H"+(rows.length+1) };
+  sheet["!autofilter"] = { ref: "A1:I"+(rows.length+1) };
   const instructions = XLSX.utils.aoa_to_sheet([
     ["BUILD XI", poll.title],
     ["Competizione", poll.competitionName],
     ["Stagione", poll.seasonName],
-    ["Istruzioni", "Compila soltanto la colonna D scegliendo: Portiere, Difensore, Centrocampista o Attaccante."],
-    ["Eleggibilità", "Giocatori attivi con almeno il 60% delle gare con tabellino pubblicato della propria squadra (regular season). Media voto sui voti effettivi della regular season; vuoto se nessun voto."],
+    ["Istruzioni", "Compila soltanto la colonna E scegliendo: Portiere, Difensore, Centrocampista o Attaccante."],
+    ["Eleggibilità", "Giocatori attivi con almeno il 50% delle gare con tabellino pubblicato della propria squadra (regular season). Media voto sui voti effettivi della regular season; vuoto se nessun voto."],
   ]);
   const workbook = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(workbook, sheet, "Giocatori votabili");
@@ -1509,6 +1517,7 @@ export async function importBuildXiWorkbook(pollId: string, bytes: ArrayBuffer):
     candidates,
     candidateCount: candidates.length,
     roleCounts,
+    eligibilityRate: BUILD_XI_CONFIGURATION_ELIGIBILITY_RATE,
     buildXiTieBreakDecisions:
       FieldValue.delete(),
     buildXiTieBreakUpdatedAt:
@@ -1519,7 +1528,7 @@ export async function importBuildXiWorkbook(pollId: string, bytes: ArrayBuffer):
     snapshotCreatedAt: FieldValue.serverTimestamp(),
     updatedAt: FieldValue.serverTimestamp(),
   });
-  return { ...poll, candidateCount: candidates.length, roleCounts, status: "ready" };
+  return { ...poll, candidateCount: candidates.length, roleCounts, eligibilityRate: BUILD_XI_CONFIGURATION_ELIGIBILITY_RATE, status: "ready" };
   });
 }
 
@@ -2339,6 +2348,27 @@ export async function changeVotingStatus(pollId: string, nextStatus: VotingStatu
   });
 }
 
+// Only the returned runtime is enriched; persistent candidates and votes remain untouched.
+async function enrichLegacyBuildXiNames(candidates: BuildXiCandidate[]): Promise<BuildXiCandidate[]> {
+  const ids = [...new Set(candidates.filter(candidate => !candidate.lastName?.trim())
+    .map(candidate => candidate.playerId).filter(id => typeof id === "string" && id.length > 0 && !id.includes("/")))];
+  if (!ids.length) return candidates;
+  try {
+    const profiles = new Map<string, { firstName?: unknown; lastName?: unknown }>();
+    for (let offset = 0; offset < ids.length; offset += 100) {
+      const snapshots = await adminDb.getAll(...ids.slice(offset, offset + 100).map(id => adminDb.collection("players").doc(id)),
+        { fieldMask: ["firstName", "lastName"] });
+      for (const snapshot of snapshots) {
+        if (snapshot.exists) profiles.set(snapshot.id, { firstName: snapshot.get("firstName"), lastName: snapshot.get("lastName") });
+      }
+    }
+    return candidates.map(candidate => withLegacyBuildXiName(candidate, profiles.get(candidate.playerId)));
+  } catch {
+    // A transient profile-read failure must not block an already published vote.
+    return candidates;
+  }
+}
+
 export async function getPublishedVotingRuntime(pollId: string, uid: string) {
   const snapshot = await adminDb.collection(POLLS).doc(pollId).get();
   if (!snapshot.exists) throw new Error("VOTING_NOT_FOUND");
@@ -2383,9 +2413,12 @@ export async function getPublishedVotingRuntime(pollId: string, uid: string) {
       ),
   };
 
-  const candidates = Array.isArray(data.candidates)
+  const storedCandidates = Array.isArray(data.candidates)
     ? data.candidates as BuildXiCandidate[]
     : [];
+  const candidates = poll.type === "build_xi"
+    ? await enrichLegacyBuildXiNames(storedCandidates)
+    : storedCandidates;
 
   if (
     poll.type ===

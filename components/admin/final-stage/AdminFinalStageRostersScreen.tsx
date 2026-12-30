@@ -7,6 +7,10 @@ import {
 } from "react";
 
 import AppShell from "@/components/ui/AppShell";
+import { FirebaseMatchRepository } from "@/src/services/match/FirebaseMatchRepository";
+import { FirebaseMatchReportRepository, type CloudMatchReport } from "@/src/services/match/FirebaseMatchReportRepository";
+import { buildFinalStageAttendance, isRegularAttendanceMatch } from "@/src/services/final-stage/FinalStageAttendance";
+
 
 import {
   FirebaseFinalStagePlayerRepository,
@@ -146,6 +150,64 @@ const currentSeasonId =
     setSelectedTeamId,
   ] =
     useState("");
+
+  const [attendance, setAttendance] = useState<{
+    seasonId: string;
+    revision: number;
+    result?: ReturnType<typeof buildFinalStageAttendance>;
+    error?: string;
+  } | null>(null);
+  const [attendanceRevision, setAttendanceRevision] = useState(0);
+
+  // Una lettura per stagione, non una richiesta per giocatore o squadra.
+  useEffect(() => {
+    if (!currentSeasonId) return;
+    let active = true;
+    const seasonId = currentSeasonId;
+    async function loadAttendance() {
+      try {
+        const [matches, reports] = await Promise.all([
+          FirebaseMatchRepository.getBySeason(seasonId),
+          FirebaseMatchReportRepository.getPublishedBySeason(seasonId),
+        ]);
+        if (!active) return;
+        const knownReportIds = new Set(reports.map(report => String(report.matchId)));
+        // I tabellini legacy possono non avere seasonId: recupero mirato,
+        // solo per partite concluse non coperte dalla query della stagione.
+        const missing = matches.filter(match =>
+          isRegularAttendanceMatch(match, seasonId) &&
+          (match.status === "played" || match.status === "walkover") &&
+          !knownReportIds.has(String(match.id)),
+        );
+        const recovered: CloudMatchReport[] = [];
+        for (let i = 0; i < missing.length; i += 8) {
+          if (!active) return;
+          const batch = await Promise.all(missing.slice(i, i + 8).map(match =>
+            FirebaseMatchReportRepository.getByMatchId(String(match.id)),
+          ));
+          recovered.push(...batch.flatMap(report => report ? [report] : []));
+        }
+        if (!active) return;
+        setAttendance({
+          seasonId, revision: attendanceRevision,
+          result: buildFinalStageAttendance(seasonId, matches, [...reports, ...recovered]),
+        });
+      } catch {
+        if (active) setAttendance({
+          seasonId, revision: attendanceRevision,
+          error: "Impossibile caricare le presenze ufficiali.",
+        });
+      }
+    }
+    void loadAttendance();
+    return () => { active = false; };
+  }, [currentSeasonId, attendanceRevision]);
+
+  const currentAttendance = attendance?.seasonId === currentSeasonId &&
+    attendance?.revision === attendanceRevision ? attendance : null;
+  const teamAttendance = currentAttendance?.result?.byTeam.get(selectedTeamId);
+  const attendanceIncomplete = currentAttendance?.result?.incompleteTeams.has(selectedTeamId) ?? false;
+  const attendanceAvailable = Boolean(currentAttendance?.result) && !attendanceIncomplete;
 
   const [
     selectedPlayerIds,
@@ -1042,6 +1104,21 @@ const sortedTeams =
                   </div>
                 </div>
 
+                <div className="mt-4 rounded-xl bg-slate-50 p-3 text-xs font-bold text-slate-600">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[#06142E]">Presenze regular season con questa squadra</p>
+                    <button type="button" className="rounded-lg px-2 py-1 text-[#0B5FFF] disabled:opacity-40"
+                      disabled={!currentAttendance}
+                      onClick={() => setAttendanceRevision(value => value + 1)}>
+                      Aggiorna
+                    </button>
+                  </div>
+                  <p className="mt-1">P: con voto · SV: senza voto (incluse presenze a tavolino) · TOT: totali</p>
+                  {!currentAttendance && <p role="status" className="mt-2">Caricamento presenze...</p>}
+                  {currentAttendance?.error && <p role="alert" className="mt-2 text-red-700">{currentAttendance.error}</p>}
+                  {attendanceIncomplete && <p role="alert" className="mt-2 text-red-700">Presenze non verificabili: tabellini mancanti o incoerenti. Controlla prima di decidere gli ammessi.</p>}
+                </div>
+
                 {/* LOADING */}
 
                 {rosterLoading ? (
@@ -1087,7 +1164,7 @@ const sortedTeams =
                             key={
                               seasonPlayer.id
                             }
-                            className="flex cursor-pointer items-center gap-4 py-4 first:pt-0 last:pb-0"
+                            className="flex cursor-pointer items-center gap-2.5 py-4 first:pt-0 last:pb-0 sm:gap-4"
                           >
                             {/* CHECKBOX */}
 
@@ -1140,6 +1217,11 @@ const sortedTeams =
                                     )
                                   }
                                 </span>
+                              </div>
+                              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs font-bold tabular-nums text-[#06142E]">
+                                <span className="rounded-md bg-slate-100 px-2 py-1">P {attendanceAvailable ? teamAttendance?.get(playerId)?.p ?? 0 : "—"}</span>
+                                <span className="rounded-md bg-slate-100 px-2 py-1">SV {attendanceAvailable ? teamAttendance?.get(playerId)?.sv ?? 0 : "—"}</span>
+                                <span className="rounded-md bg-[#06142E] px-2 py-1 text-white">TOT {attendanceAvailable ? teamAttendance?.get(playerId)?.total ?? 0 : "—"}</span>
                               </div>
                             </div>
 

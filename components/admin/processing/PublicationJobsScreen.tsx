@@ -11,9 +11,18 @@ import {
   doc,
   getDoc,
   onSnapshot,
+  query,
+  where,
 } from "firebase/firestore";
 
 import AppShell from "@/components/ui/AppShell";
+import TeamLogo from "@/components/common/TeamLogo";
+import { useTeams } from "@/src/hooks/useTeams";
+import {
+  readPublicationFixture,
+  resolvePublicationFixture,
+  type PublicationFixture,
+} from "@/src/services/match/PublicationJobPresentation";
 import { useCompetition } from "@/src/contexts/CompetitionContext";
 import { PublishMatchService } from "@/src/application/match-publishing/PublishMatchService";
 import { PublishFinalStageMatchService } from "@/src/application/match-publishing/PublishFinalStageMatchService";
@@ -292,8 +301,49 @@ async function retryFinalStageJob(job: PublicationJob) {
   );
 }
 
+// Presentation only: one season-scoped listener per phase, not one read per job.
+function usePublicationFixtures(seasonId: string, phase: PublicationPhase, enabled: boolean) {
+  const [snapshot, setSnapshot] = useState<{
+    seasonId: string;
+    fixtures: Map<string, PublicationFixture>;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!seasonId || !enabled) return;
+    let active = true;
+    const collectionName = phase === "regular" ? "matches" : "finalStageMatches";
+    const unsubscribe = onSnapshot(
+      query(collection(db, collectionName), where("seasonId", "==", seasonId)),
+      (result) => {
+        if (!active) return;
+        const fixtures = new Map<string, PublicationFixture>();
+        for (const document of result.docs) {
+          const fixture = readPublicationFixture(document.id, document.data());
+          if (fixture.seasonId === seasonId) fixtures.set(fixture.id, fixture);
+        }
+        setSnapshot({ seasonId, fixtures });
+      },
+      () => {
+        if (active) setSnapshot({ seasonId, fixtures: new Map() });
+      },
+    );
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [seasonId, phase, enabled]);
+
+  return enabled && snapshot?.seasonId === seasonId
+    ? snapshot.fixtures
+    : EMPTY_FIXTURES;
+}
+
+const EMPTY_FIXTURES = new Map<string, PublicationFixture>();
+
 export default function PublicationJobsScreen() {
   const { currentSeason } = useCompetition();
+  const { teams } = useTeams();
+  const teamById = useMemo(() => new Map(teams.map(team => [team.id, team])), [teams]);
 
   const [jobs, setJobs] = useState<PublicationJob[]>([]);
   const [isLoading, setIsLoading] = useState(true);
@@ -367,6 +417,15 @@ export default function PublicationJobsScreen() {
       });
   }, [currentSeason?.id, jobs]);
 
+  const seasonId = String(currentSeason?.id ?? "").trim();
+  const regularFixtures = usePublicationFixtures(
+    seasonId, "regular", visibleJobs.some(job => job.phase === "regular"),
+  );
+  const finalFixtures = usePublicationFixtures(
+    seasonId, "final", visibleJobs.some(job => job.phase === "final"),
+  );
+  const fixtures = { regular: regularFixtures, final: finalFixtures };
+
   const recoverableCount = visibleJobs.filter(
     (job) =>
       job.status === "failed" ||
@@ -428,7 +487,7 @@ export default function PublicationJobsScreen() {
         </p>
       </header>
 
-      <section className="mb-4 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+      <section className="mb-4 grid min-w-0 grid-cols-2 gap-3">
         <div className="flex h-full min-w-0 flex-col rounded-[16px] border border-[#06142E]/8 bg-white p-4">
           <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#06142E]/40">
             Elaborazioni
@@ -438,7 +497,7 @@ export default function PublicationJobsScreen() {
           </p>
         </div>
 
-        <div className="rounded-[13px] bg-white p-4 shadow-[0_10px_24px_rgba(6,20,46,0.08)]">
+        <div className="min-w-0 rounded-[16px] border border-[#06142E]/8 bg-white p-4">
           <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#06142E]/40">
             Da verificare
           </p>
@@ -450,7 +509,7 @@ export default function PublicationJobsScreen() {
 
       {message && (
         <div
-          className={`mb-4 rounded-[13px] p-4 text-sm font-bold ${
+          className={`mb-4 min-w-0 rounded-[13px] p-4 text-sm font-bold [overflow-wrap:anywhere] ${
             message.type === "success"
               ? "bg-emerald-50 text-emerald-800"
               : "bg-red-50 text-red-700"
@@ -481,28 +540,23 @@ export default function PublicationJobsScreen() {
           </p>
         </section>
       ) : (
-        <div className="grid min-w-0 gap-4 xl:grid-cols-2 2xl:grid-cols-3">
+        <div className="grid w-full min-w-0 grid-cols-1 gap-4 xl:grid-cols-2 2xl:grid-cols-3">
           {visibleJobs.map((job) => {
             const retrying = retryingJobId === job.id;
             const canRetry = job.status !== "completed";
+            const fixture = resolvePublicationFixture(job, fixtures, teamById);
 
             return (
               <section
                 key={job.id}
-                className="rounded-[13px] bg-white p-4 shadow-[0_10px_24px_rgba(6,20,46,0.08)]"
+                className="flex w-full min-w-0 max-w-full flex-col rounded-[18px] border border-[#06142E]/8 bg-white p-4 shadow-[0_10px_24px_rgba(6,20,46,0.08)]"
               >
-                <div className="flex items-start justify-between gap-3">
-                  <div className="min-w-0">
-                    <p className="text-[10px] font-black uppercase tracking-[0.14em] text-[#06142E]/40">
-                      {getPhaseLabel(job.phase)}
-                    </p>
-                    <p className="mt-1 truncate text-base font-black text-[#06142E]">
-                      Partita {job.matchId}
-                    </p>
-                  </div>
-
+                <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                  <p className="min-w-0 text-[10px] font-black uppercase tracking-[0.12em] text-[#06142E]/50">
+                    {getPhaseLabel(job.phase)}
+                  </p>
                   <span
-                    className={`shrink-0 rounded-full px-3 py-1 text-[10px] font-black uppercase ring-1 ${getStatusClassName(
+                    className={`max-w-full rounded-full px-3 py-1 text-[10px] font-black uppercase ring-1 ${getStatusClassName(
                       job.status,
                     )}`}
                   >
@@ -510,8 +564,24 @@ export default function PublicationJobsScreen() {
                   </span>
                 </div>
 
+                {fixture ? (
+                  <div className="mt-4 grid min-w-0 grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-start gap-2 text-center">
+                    {[fixture.home, fixture.away].map((team, index) => (
+                      <div key={index} className={`min-w-0 ${index === 0 ? "col-start-1" : "col-start-3"} row-start-1 flex flex-col items-center gap-2`}>
+                        <TeamLogo key={team.id + (team.logoUrl ?? "")} logoUrl={team.logoUrl} teamName={team.name} size={40} />
+                        <p className="w-full text-sm font-black leading-tight text-[#06142E] [overflow-wrap:anywhere]">
+                          {team.name}
+                        </p>
+                      </div>
+                    ))}
+                    <span className="col-start-2 row-start-1 self-center text-xs font-black text-[#06142E]/35">VS</span>
+                  </div>
+                ) : (
+                  <p className="mt-4 text-sm font-black text-[#06142E]">Partita · squadre non disponibili</p>
+                )}
+
                 <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
-                  <div className="rounded-[10px] bg-[#06142E]/5 p-3">
+                  <div className="min-w-0 rounded-[10px] bg-[#06142E]/5 p-3">
                     <p className="font-bold text-[#06142E]/40">
                       Versione
                     </p>
@@ -520,7 +590,7 @@ export default function PublicationJobsScreen() {
                     </p>
                   </div>
 
-                  <div className="rounded-[10px] bg-[#06142E]/5 p-3">
+                  <div className="min-w-0 rounded-[10px] bg-[#06142E]/5 p-3">
                     <p className="font-bold text-[#06142E]/40">
                       Tentativi
                     </p>
@@ -540,18 +610,23 @@ export default function PublicationJobsScreen() {
                     <p className="text-[10px] font-black uppercase tracking-[0.12em] text-red-700/60">
                       Errore
                     </p>
-                    <p className="mt-1 break-words text-xs font-bold text-red-700">
+                    <p className="mt-1 text-xs font-bold text-red-700 [overflow-wrap:anywhere]">
                       {job.error}
                     </p>
                   </div>
                 )}
+
+                <details className="mt-3 min-w-0 text-[11px] text-[#06142E]/60">
+                  <summary className="cursor-pointer font-bold">ID partita</summary>
+                  <p className="mt-1 select-all font-mono [overflow-wrap:anywhere]">{job.matchId}</p>
+                </details>
 
                 {canRetry && (
                   <button
                     type="button"
                     disabled={Boolean(retryingJobId)}
                     onClick={() => void retryJob(job)}
-                    className="mt-auto min-h-11 w-full rounded-[12px] bg-[#06142E] px-4 text-xs font-black uppercase tracking-[0.08em] text-white transition disabled:cursor-not-allowed disabled:opacity-40"
+                    className="mt-4 min-h-11 w-full rounded-[12px] bg-[#06142E] px-4 text-xs font-black uppercase tracking-[0.08em] text-white transition disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     {retrying
                       ? "Elaborazione..."

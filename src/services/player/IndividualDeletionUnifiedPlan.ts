@@ -80,6 +80,7 @@ export function planIndividualDeletionUnified(e:IndividualDeletionEvidence,mode:
     const aliases=[pid,...removed];
     changes.push(...base.changes,...operations.changes);
     const matchIds=new Map<string,string>();
+    const historicalResidualParents=new Set<string>();
     for(const entry of operations.entries){
       path=entry.path;
       if(preserved.has(entry.action)){retained.push({path,action:entry.action});continue;}
@@ -110,6 +111,35 @@ export function planIndividualDeletionUnified(e:IndividualDeletionEvidence,mode:
         }
       }
       check(id(team)&&role(reg.role)&&perf.teamId===team&&(perf.role===undefined||perf.role===reg.role),"D4_TEAM_ROLE");
+      // N25A: only a superseded, empty performance left after a correction.
+      // Never synthesize attendance, clear a real event, or touch the current report.
+      const parentPath=root+"/"+mid;
+      const homeIds=payload.homePresentPlayerIds,awayIds=payload.awayPresentPlayerIds;
+      if(group&&positive(r.version)&&positive(parent.version)&&r.version<parent.version&&
+        Array.isArray(homeIds)&&Array.isArray(awayIds)&&!homeIds.includes(pid)&&!awayIds.includes(pid)){
+        check(root==="matchReports"&&home!==away&&[home,away].includes(team)&&
+          homeIds.every(id)&&awayIds.every(id)&&
+          payload.matchId===mid&&["played","finished"].includes(String(payload.status))&&
+          [payload.homeScore,payload.awayScore].every(v=>typeof v==="number"&&Number.isSafeInteger(v)&&v>=0)&&
+          Array.isArray(payload.goals)&&payload.goals.every(plain),"D1_ATTENDANCE_AMBIGUOUS");
+        check(perf.playerId===pid&&perf.status==="rated"&&(perf.vote===undefined||perf.vote===null)&&
+          ["goals","assists","yellowCards","redCards"].every(k=>perf[k]===0)&&
+          (perf.directRedCards===undefined||perf.directRedCards===0)&&
+          (perf.goalsConceded===undefined||reg.role==="Portiere"&&perf.goalsConceded===0)&&
+          Object.keys(perf).every(k=>["playerId","teamId","status","vote","role","goals","assists","yellowCards","redCards","directRedCards","goalsConceded"].includes(k)),
+          "D1_ATTENDANCE_AMBIGUOUS");
+        check(plain(parent.data)&&!aliases.some(a=>contains(parent,a)),"D1_ATTENDANCE_AMBIGUOUS");
+        const job=sourceDocs.get("matchPublicationJobs/regular_"+mid);
+        check(job&&job.status==="completed"&&job.matchId===mid&&job.seasonId===sid&&job.version===parent.version,"D4_PUBLICATION_JOB");
+        const performances={...payload.performances};
+        delete performances[pid];
+        const after={...r,data:{...payload,performances}};
+        check(!aliases.some(a=>contains(after,a)),"D1_UNKNOWN_REFERENCE");
+        historicalResidualParents.add(parentPath);
+        changes.push({path,before:r,after});
+        warnings.push({path,reason:"N25A_RESIDUO_STORICO_VUOTO_ARCHIVIATO"});
+        continue;
+      }
       const projection=projectIndividualDeletedPlayer({player:{playerId:pid,competitionId:cid,name},
         match:{matchId:mid,seasonId:sid,competitionId:cid,homeTeamId:home,awayTeamId:away,phase},
         verifiedTeamId:team,verifiedRole:reg.role,report:group?{...r,status:"published"}:r});
@@ -122,7 +152,7 @@ export function planIndividualDeletionUnified(e:IndividualDeletionEvidence,mode:
       reports.push({path,temporaryId:projection.temporaryId});
       for(const reason of projection.warnings)warnings.push({path,reason});
     }
-    for(const parentPath of matchIds.keys()){
+    for(const parentPath of new Set([...matchIds.keys(),...historicalResidualParents])){
       path=parentPath;
       const parent=sourceDocs.get(path)!;
       const [root,mid]=path.split("/");

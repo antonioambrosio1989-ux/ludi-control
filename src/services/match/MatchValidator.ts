@@ -8,7 +8,7 @@ export type MatchValidationPlayer = {
   id: string | number;
   name: string;
   team: string | number;
-  role: "Portiere" | "Difensore" | "Attaccante";
+  role?: "Portiere" | "Difensore" | "Attaccante"; // historical profile may lack a roster role
 };
 
 export type MatchValidationSeverity =

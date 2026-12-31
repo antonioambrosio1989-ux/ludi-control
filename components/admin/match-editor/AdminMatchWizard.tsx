@@ -246,6 +246,7 @@ const [
 
   const [publishedReportId, setPublishedReportId] = useState<string | null>(null);
   const [loadedPublishedVersion, setLoadedPublishedVersion] = useState<number | undefined>(undefined);
+  const [publishedReviewBaseline, setPublishedReviewBaseline] = useState<MatchWizardData | undefined>(undefined);
   const editingPublishedReport = publishedReportId === matchId;
 
   const [
@@ -676,6 +677,7 @@ async function loadStoredReport() {
   let canAutosave = true;
   setDraftLoaded(false);
   setLoadedPublishedVersion(undefined);
+  setPublishedReviewBaseline(undefined);
 
   setCloudSyncStatus("loading");
   setCloudSyncError(null);
@@ -697,6 +699,7 @@ async function loadStoredReport() {
         if (cloudReport) {
           setPublishedReportId(cloudReport.status === "published" ? matchId : null);
           setLoadedPublishedVersion(cloudReport.status === "published" ? Number(cloudReport.version ?? 0) : undefined);
+          setPublishedReviewBaseline(cloudReport.status === "published" ? structuredClone(cloudReport.data) : undefined);
           setWizardData(
             (currentData) => ({
               ...currentData,
@@ -2044,6 +2047,8 @@ requiresExtraTimeBeforePenalties={
         match && (
           <ReviewStep
             match={wizardMatch}
+            publishedBaseline={!isFinalStage && editingPublishedReport && publishedReviewBaseline?.matchId === matchId ? publishedReviewBaseline : undefined}
+            competitionId={matchCompetitionId}
             homeTeam={
               homeTeam
             }

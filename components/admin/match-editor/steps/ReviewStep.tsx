@@ -1,6 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
+import { resolvePublishedReviewPlayers } from "@/src/services/match/PublishedReviewPlayers";
 import { displayMatchPair } from "@/src/services/match/MatchDisplayOrientation";
 
 import TeamLogo from "@/components/common/TeamLogo";
@@ -30,7 +31,7 @@ type ReviewPlayer = {
   name: string;
   teamId: string;
   teamName: string;
-  role: SeasonPlayer["role"];
+  role?: SeasonPlayer["role"];
 };
 
 type Props = {
@@ -43,6 +44,8 @@ type Props = {
   awayRoster: SeasonPlayer[];
 
   data: MatchWizardData;
+  publishedBaseline?: MatchWizardData;
+  competitionId?: string;
   requiresWinner?: boolean;
   requiresExtraTimeBeforePenalties?:
   boolean;
@@ -64,6 +67,8 @@ export default function ReviewStep({
   homeRoster,
   awayRoster,
   data,
+  publishedBaseline,
+  competitionId,
   requiresWinner = false,
   requiresExtraTimeBeforePenalties =
   false,
@@ -90,7 +95,7 @@ export default function ReviewStep({
       awayTeam?.name ??
       "Squadra ospite";
 
-    return [
+    const known = [
       ...buildReviewPlayers({
         roster: homeRoster,
         teamName:
@@ -116,7 +121,17 @@ export default function ReviewStep({
           awayTeamName,
       }),
     ];
+    // Existing published attendance is historical evidence, not a new roster entry.
+    return [...known, ...resolvePublishedReviewPlayers({
+      match, current: data, baseline: publishedBaseline, competitionId, profiles: players,
+      knownIds: known.map(player => player.id),
+      teamNames: { home: homeTeamName, away: awayTeamName },
+    })];
   }, [
+    match,
+    data,
+    publishedBaseline,
+    competitionId,
     homeRoster,
     awayRoster,
     homeTeam?.name,
